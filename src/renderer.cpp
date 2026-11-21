@@ -2057,8 +2057,11 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
   replaceTexture(rec, m_apLightInjection, createTexture(rec, "Atmosphere AP Light Injection", TextureType::Tex3D,
     Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
   // R32F: kApNoSurface (1e30) does not fit a half.
-  replaceTexture(rec, m_apTileDepth, createTexture(rec, "Atmosphere AP Tile Depth", TextureType::Tex2D,
-    Format::R32Float, grid.x, grid.y, 1, 1));
+  for (uint32_t i = 0; i < 2; ++i) {
+    replaceTexture(rec, m_apTileDepth[i], createTexture(rec,
+      i == 0 ? "Atmosphere AP Tile Depth 0" : "Atmosphere AP Tile Depth 1", TextureType::Tex2D,
+      Format::R32Float, grid.x, grid.y, 1, 1));
+  }
   const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
   rec.gpu().clearTexture(m_apLightInjection.handle, zero);
   m_apHistoryValid = false;
@@ -2200,19 +2203,20 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   rec.barrier();
 
   // ---- tile depth: the deepest surface of every column's screen tile ----
+  // Paired with the lighting history: the spare one keeps the previous frame's.
+  const uint32_t current = m_apHistoryIndex ^ 1u;
   {
     GpuZone inner(rec.gpu(), "Atmosphere AP Tile Depth");
     rec.bindConstants(AP_TILE_DEPTH_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
     rec.bindConstants(AP_TILE_DEPTH_SURFACE_ARGS, surfaceArgs, sizeof(surfaceArgs));
     rec.bindTexture(AP_TILE_DEPTH_LINEAR_VIEW_Z, depth);
-    rec.bindTexture(AP_TILE_DEPTH_OUTPUT, m_apTileDepth);
+    rec.bindTexture(AP_TILE_DEPTH_OUTPUT, m_apTileDepth[current]);
     rec.setPass(PassId::aerial_perspective_tile_depth);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
   }
   rec.barrier();
 
   // ---- froxel lighting: previous history -> current ----
-  const uint32_t current = m_apHistoryIndex ^ 1u;
   {
     GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Lighting");
     const bool traced = m_inputs.opaqueTlas != 0
@@ -2232,18 +2236,21 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     rec.bindTexture(AP_LIGHTING_INJECTION, m_apLightInjection);
     rec.bindTexture(AP_LIGHTING_LINEAR_VIEW_Z, depth);
     rec.bindConstants(AP_LIGHTING_SURFACE_ARGS, surfaceArgs, sizeof(surfaceArgs));
+    rec.bindTexture(AP_LIGHTING_TILE_DEPTH, m_apTileDepth[current]);
+    rec.bindTexture(AP_LIGHTING_HISTORY_TILE_DEPTH, m_apTileDepth[m_apHistoryIndex]);
     // ApLightingArgs (aerial_perspective_froxel_lighting.comp.slang).
     struct {
       uint32_t skyEveryFrameWithoutSun, penumbraEveryFrame;
       float disagreementWeight, edgeMargin;
       float revealAge;
-      uint32_t pad5, pad6, pad7;
+      uint32_t revealUncovered, pad6, pad7;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
     lightingArgs.disagreementWeight = std::clamp(m_settings.aerialPerspectiveDisagreementWeight, 0.0f, 1.0f);
     lightingArgs.edgeMargin = std::clamp(m_settings.aerialPerspectiveEdgeHistoryMargin, 0.0f, 0.5f);
     lightingArgs.revealAge = float(std::clamp(m_settings.aerialPerspectiveRevealHistoryFrames, 0, 255));
+    lightingArgs.revealUncovered = m_settings.aerialPerspectiveFastReveal ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
@@ -2282,7 +2289,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     rec.bindTexture(AP_INTEGRATE_CLOUD_SHADOW_MAP, m_cloudShadowMap);
     rec.bindSampler(AP_INTEGRATE_CLOUD_SAMPLER, cloudSampler);
     rec.bindTexture(AP_INTEGRATE_OUTPUT, m_apNearScatter);
-    rec.bindTexture(AP_INTEGRATE_TILE_DEPTH, m_apTileDepth);
+    rec.bindTexture(AP_INTEGRATE_TILE_DEPTH, m_apTileDepth[current]);
     rec.bindBuffer(AP_INTEGRATE_FAR_USAGE, m_apFarUsage);
     rec.setPass(PassId::aerial_perspective_froxel_integrate);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);

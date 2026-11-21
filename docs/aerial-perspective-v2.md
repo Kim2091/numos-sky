@@ -167,7 +167,13 @@ One participating medium, evaluated identically by both volumes:
     reprojects outside the previous grid's sides by at most `aerialPerspectiveEdgeHistoryMargin`
     (default 0.15 of the screen) is clamped onto the grid and takes that edge history as a prior, its
     age capped at `aerialPerspectiveRevealHistoryFrames` (default 4), so it re-converges in a few
-    frames instead of starting fresh. Reset on out-of-frustum (past that margin, or in depth), camera cut, a change of Scene Shadows or any setting that moves the grid. The
+    frames instead of starting fresh. A froxel whose history centre lay behind every surface of its
+    tile last frame (past the previous tile depth's sample limit, 4.2.2) holds the air in front of
+    that surface; once it is in front of this frame's tile limit again it takes the same capped age
+    (`aerialPerspectiveFastReveal`, default on), so a door, a corner or a vehicle leaves no ghost in
+    the haze. While it stays hidden its age is untouched: only the filtered reads of neighboring
+    columns see it, and a low age would add noise there. The tile depth is double-buffered with the
+    history for this. Reset on out-of-frustum (past that margin, or in depth), camera cut, a change of Scene Shadows or any setting that moves the grid. The
     fog settings do not reset it: the history holds lighting only. (The local light it stores is
     weighted with the medium's phase mixture at the sample, so a fog change re-weights it over the
     history length.)

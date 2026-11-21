@@ -92,13 +92,22 @@ struct ApLightingArgs {
   // How far outside the previous grid, in screen UV, a froxel's reprojection may land and still take
   // the nearest edge history as a prior (aged at most revealAge). 0 = off: such froxels start fresh.
   float edgeMargin;
-  // The age cap of history that only approximates this froxel (an edge prior), so that it converges
-  // again in a few frames. 0 = no cap.
+  // The age cap of history that only approximates this froxel (an edge prior, or one a surface hid
+  // last frame), so that it converges again in a few frames. 0 = no cap.
   float revealAge;
-  uint pad5;
+  // 1: a froxel whose history a surface hid last frame, and that is visible now, takes revealAge.
+  uint revealUncovered;
   uint pad6;
   uint pad7;
 };
+
+// The deepest visible surface of each froxel column's screen tile (aerial_perspective_tile_depth), this
+// frame and the frame the history was written in.
+layout(binding = AP_LIGHTING_TILE_DEPTH)
+Texture2D<float> tileDepth;
+
+layout(binding = AP_LIGHTING_HISTORY_TILE_DEPTH)
+Texture2D<float> historyTileDepth;
 
 // A visibility estimate built from 0/1 rays has variance v (1 - v): largest in a penumbra, nearly
 // none where the history says fully lit or fully shadowed.
@@ -281,8 +290,21 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     // Last frame's light in this frame's pre-exposure (exactly 1 unless radianceScale stepped).
     previous.rgb *= args.radianceScaleHistoryRatio;
   }
+  // A froxel whose history lay behind every surface of its tile last frame holds the air in front of
+  // that surface (4.2.2), not its own. Once a surface stops hiding it, it takes the reveal age, so the
+  // stale value goes in a few frames instead of at the history floor. While it stays hidden its age is
+  // left alone: only reads of neighboring columns see it, and they would see the extra noise.
+  bool uncovered = false;
+  if (historyValid && !edgeHistory && lightingArgs.revealUncovered != 0u) {
+    const float nearFace = apFroxelSliceToDepth(float(froxel.z) / gridSize.z, args);
+    const bool hiddenNow = nearFace > apSurfaceSampleLimit(tileDepth.Load(int3(froxel.xy, 0)), args);
+    const uint2 previousColumn = min(uint2(prevUvw.xy * gridSize.xy), uint2(gridSize.xy) - 1u);
+    const float previousLimit = apSurfaceSampleLimit(historyTileDepth.Load(int3(previousColumn, 0)), args);
+    uncovered = !hiddenNow && apFroxelSliceToDepth(prevUvw.z, args) > previousLimit;
+  }
   const float historyAge = historyValid ? floor(previousAux.g * 255.0f + 0.5f) : 0.0f;
-  const float age = edgeHistory && lightingArgs.revealAge > 0.0f ? min(historyAge, lightingArgs.revealAge) : historyAge;
+  const float age = (edgeHistory || uncovered) && lightingArgs.revealAge > 0.0f
+    ? min(historyAge, lightingArgs.revealAge) : historyAge;
   const float newAge = min(age + 1.0f, 255.0f);
   const float weight = max(1.0f / newAge, args.apHistoryWeightMin);
   // The two visibilities are each sampled every other frame, so each blends at half the rate.
