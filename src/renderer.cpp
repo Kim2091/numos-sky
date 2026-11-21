@@ -1278,6 +1278,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apLocalLightIntensity = std::max(m_settings.aerialPerspectiveLocalLightIntensity, 0.0f);
     args.apLocalLightTileMaxCount = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightTileMaxCount, 1,
       static_cast<int>(AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)));
+    args.apUpsampleDepthTolerance = std::clamp(m_settings.aerialPerspectiveUpsampleDepthTolerance, 0.0f, 1.0f);
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
   }
 
@@ -3937,6 +3938,7 @@ void Renderer::Impl::publishOutputs() {
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;
   o.apFroxelAux = m_apFroxelAux[m_apAuxOutputIndex].handle;
   o.apLightInjection = m_apLightInjection.handle;
+  o.apTileDepth = m_apTileDepth[m_apHistoryIndex].handle;
   o.groundLevelWorldUnits = m_groundLevelWorldUnits;
   o.luxPerUnit = luxPerUnit(m_settings);
   o.nightGain = m_nightGains.night;

@@ -397,7 +397,9 @@ struct AtmosphereArgs {
   // Lights one screen tile's glow list may hold (rtx.atmosphere.aerialPerspectiveLocalLightTileMaxCount,
   // clamped to AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE by the cull pass).
   uint  apLocalLightTileMaxCount;
-  uint  padAp0;
+  // Relative depth tolerance of the composite's depth-aware near-field upsample
+  // (rtx.atmosphere.aerialPerspectiveUpsampleDepthTolerance; 0 = plain bilinear).
+  float apUpsampleDepthTolerance;
   uint  padAp1;
   uint  padAp2;
 };

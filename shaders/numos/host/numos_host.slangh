@@ -184,10 +184,20 @@ struct NumosAirComposite
   vec3  airT;           // far-field transmittance over the same span (beyond)
 };
 
-NumosAirComposite numosEvaluateAir(
+// The screen UV and forward distance the near field is read at.
+vec2 numosAirNearCoord(Camera camera, uint2 pixelCoordinate, bool primaryMiss, float viewDistance, out float forward)
+{
+  const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
+  const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
+  forward = primaryMiss ? 1e30f : viewDistance * max(abs(ray.viewDirection.z), 1e-6f);
+  return screenUV;
+}
+
+// `nearScatterAtPixel` is the near field's in-scatter at the pixel (apSampleNear, depth-aware or not).
+NumosAirComposite numosEvaluateAirImpl(
   Camera camera,
   AtmosphereArgs args,
-  Texture3D<float4> apNearScatter,
+  vec3 nearScatterAtPixel,
   Texture3D<float4> apFarScatter,
   Texture3D<float4> apFarTransmittance,
   Texture3D<float4> apFroxelAux,
@@ -206,7 +216,7 @@ NumosAirComposite numosEvaluateAir(
   const float forward = primaryMiss ? 1e30f : viewDistance * forwardPerDistance;
   const float rangeDistance = args.apFroxelRange / forwardPerDistance;
   NumosAirComposite c;
-  c.nearS = apSampleNear(apNearScatter, apSampler, screenUV, forward, args).rgb
+  c.nearS = nearScatterAtPixel
     + apLocalLightAirlight(apLights, apLightClusters, apFroxelAux, apSampler, args, screenUV, ray.worldDirection,
                            forwardPerDistance, args.apStartDistance,
                            primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
@@ -241,6 +251,53 @@ NumosAirComposite numosEvaluateAir(
     c.airT = saturate(farT * c.invFarTRange);
   }
   return c;
+}
+
+// With the tile depth: the depth-aware near-field upsample (aerialPerspectiveUpsampleDepthTolerance).
+NumosAirComposite numosEvaluateAir(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> apNearScatter,
+  Texture2D<float> apTileDepth,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> apFroxelAux,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance)
+{
+  float forward;
+  const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
+  const vec3 nearS = apSampleNear(apNearScatter, apTileDepth, apSampler, screenUV, forward, args).rgb;
+  return numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
+                              apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate, primaryMiss,
+                              viewDistance);
+}
+
+// Without the tile depth: plain bilinear near field.
+NumosAirComposite numosEvaluateAir(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> apNearScatter,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> apFroxelAux,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance)
+{
+  float forward;
+  const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
+  const vec3 nearS = apSampleNear(apNearScatter, apSampler, screenUV, forward, args).rgb;
+  return numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
+                              apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate, primaryMiss,
+                              viewDistance);
 }
 
 // Lays an evaluated composite over `radianceOutput`. airInScatter and airTransmittance report what it
@@ -368,7 +425,47 @@ vec3 apDebugViewColor(
   return apDebugVisibilityColor(saturate(sun ? aux.a : aux.r));
 }
 
-// apCompositeAir, then the debug view (rtx.atmosphere.aerialPerspectiveDebugView) over its result.
+// The composite with the depth-aware near-field upsample (FrameOutputs::apTileDepth), then the debug
+// view (rtx.atmosphere.aerialPerspectiveDebugView) over its result.
+void numosApplyAerialPerspective(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> apNearScatter,
+  Texture2D<float> apTileDepth,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> apFroxelAux,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput)
+{
+  if (args.apFroxelSizeX == 0u || hostSkyOverride)
+  {
+    return;
+  }
+  vec3 airInScatter;
+  vec3 airTransmittance;
+  const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apTileDepth, apFarScatter,
+                                               apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler,
+                                               pixelCoordinate, primaryMiss, viewDistance);
+  numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
+  if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
+  {
+    radianceOutput = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss,
+                                      viewDistance, airInScatter, airTransmittance)
+                   * args.apDebugRadianceScale;
+  }
+}
+
+// apCompositeAir (plain bilinear near field), then the debug view over its result.
 void numosApplyAerialPerspective(
   Camera camera,
   AtmosphereArgs args,

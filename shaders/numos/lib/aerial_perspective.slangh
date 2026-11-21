@@ -484,6 +484,46 @@ vec4 apSampleNear(Texture3D<float4> nearScatter, SamplerState volumeSampler, vec
   return vec4(max(v.rgb, vec3(0.0f)) * slice.y, lerp(1.0f, v.a, slice.y));
 }
 
+// As apSampleNear, with the four bilinear column taps also weighted by how well each column's tile
+// depth (aerial_perspective_tile_depth) covers the pixel's: a column whose deepest surface lies in
+// front of the pixel carried its last visible slice past that surface (4.2.2), so its value there
+// is not the air in front of this pixel. Its weight falls to 0 as its deepest surface comes
+// args.apUpsampleDepthTolerance (relative) in front of the pixel's depth. The pixel's own column
+// always covers it, so the weights never all vanish. A tolerance of 0 is plain bilinear.
+vec4 apSampleNear(Texture3D<float4> nearScatter, Texture2D<float> tileDepth, SamplerState volumeSampler,
+                  vec2 screenUv, float forwardDistance, AtmosphereArgs args) {
+  const float tolerance = args.apUpsampleDepthTolerance;
+  if (!(tolerance > 0.0f)) {
+    return apSampleNear(nearScatter, volumeSampler, screenUv, forwardDistance, args);
+  }
+  const vec2 slice = apCumulativeSliceCoord(apFroxelDepthToSlice(min(forwardDistance, args.apFroxelRange), args),
+                                            args.apFroxelSlices);
+  const vec2 grid = vec2(max(args.apFroxelSizeX, 1u), max(args.apFroxelSizeY, 1u));
+  const vec2 g = screenUv * grid - 0.5f;
+  const vec2 base = floor(g);
+  const vec2 f = g - base;
+  vec4 sum = vec4(0.0f);
+  float weightSum = 0.0f;
+  [unroll]
+  for (uint k = 0u; k < 4u; ++k) {
+    const vec2 offset = vec2(float(k & 1u), float(k >> 1u));
+    const vec2 column = clamp(base + offset, vec2(0.0f), grid - 1.0f);
+    const vec2 bilinear = lerp(1.0f - f, f, offset);
+    const float deepest = tileDepth.Load(int3(int2(column), 0));
+    const float shortfall = max(forwardDistance - deepest, 0.0f) / max(forwardDistance, 1e-6f);
+    const float w = bilinear.x * bilinear.y * saturate(1.0f - shortfall / tolerance);
+    if (w > 0.0f) {
+      sum += w * nearScatter.SampleLevel(volumeSampler, vec3((column + 0.5f) / grid, slice.x), 0);
+      weightSum += w;
+    }
+  }
+  if (!(weightSum > 1e-6f)) {
+    return apSampleNear(nearScatter, volumeSampler, screenUv, forwardDistance, args);
+  }
+  const vec4 v = sum / weightSum;
+  return vec4(max(v.rgb, vec3(0.0f)) * slice.y, lerp(1.0f, v.a, slice.y));
+}
+
 // ============================================================================
 // Debug view (rtx.atmosphere.aerialPerspectiveDebugView, docs/aerial-perspective-v2.md 4.9)
 // ============================================================================

@@ -277,6 +277,15 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
   visibility of the last slice in front of it, so the cumulative volume stays continuous for the
   neighboring columns' filtered reads. The integration up to a pixel never read past the slice
   holding the pixel's depth (`apCumulativeSliceCoord` blends slice k-1 with k); that is unchanged.
+* **Depth-aware upsample** (`aerialPerspectiveUpsampleDepthTolerance`, default 0.1). The composite
+  reads the integrated volume at the pixel's depth through the 8 px columns. Plain bilinear lets a
+  column on a near wall, which carries its last visible slice past the wall, lend that value to the
+  sky or far pixels beside the silhouette: a halo about one froxel wide (in the silhouette case
+  above, a dark rim). The `numosApplyAerialPerspective` overload that takes `apTileDepth`
+  (`FrameOutputs::apTileDepth`) weights each of the four bilinear column taps by how well the
+  column's tile depth covers the pixel: 1 while the column's deepest surface lies at or past the
+  pixel's depth, falling to 0 once it lies the tolerance (relative) in front of it. The pixel's own
+  column always covers it. No jitter. The old overload stays plain bilinear.
 * **Reads that stop at a surface.** The per-pixel lamp glow's local-light visibility and debug views
   1, 2, 6 and 7 read the aux volume with `apFroxelSliceCoordBefore`: the filtered read may blend
   toward the slice in front of the one holding the pixel's surface, never the one behind it.
@@ -520,7 +529,7 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | hidden depth (skip on) | 32.4 K columns | 9 tile depth texels (25 with the local-light filter at radius 1) | 0 |
 | froxel integrate | 32.4 K columns | 1 + 8 tile depth texels, 96 slices x (2 LUT taps + 1 D_sun tap + fog + 9 sky taps) | 0 |
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
-| composite | per pixel | 2 near taps + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile | 0 |
+| composite | per pixel | 2 near taps (4 near and 4 tile depth taps depth-aware) + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile | 0 |
 
 Rays per frame: ~3.1 M plus one per froxel that has a light in its cluster, against Remix's
 ~2.3 M (plus its four ReSTIR passes, which this design does not have) and the old AP's up to
