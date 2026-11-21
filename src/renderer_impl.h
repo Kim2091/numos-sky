@@ -163,10 +163,11 @@ struct Renderer::Impl {
     uint32_t x = 0, y = 0, z = 0;
     float range = 0.0f;  // world units, forward distance
   };
-  // Everything the froxel history depends on besides the camera.
+  // Everything the froxel history depends on besides the camera. The history holds lighting only
+  // (visibilities and local light per unit scattering coefficient), so the medium is not part of it.
   struct ApHistoryKey {
     uint32_t x, y, z;
-    float range, unitsPerKm, fogExtinction, fogScaleHeight;
+    float range, unitsPerKm;
     // Traced and untraced visibility mean different things; neither may inherit the other's.
     uint32_t sceneShadow;
   };

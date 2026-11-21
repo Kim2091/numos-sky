@@ -145,7 +145,10 @@ One participating medium, evaluated identically by both volumes:
     in-scatter (section 4.6).
   * **temporal**: reproject the froxel centre with the previous camera, trilinear history read,
     weight `max(1 / (age + 1), 1 / aerialPerspectiveHistoryFrames)` (default 32 frames), reset on
-    out-of-frustum, camera cut or any setting that moves the grid.
+    out-of-frustum, camera cut, a change of Scene Shadows or any setting that moves the grid. The
+    fog settings do not reset it: the history holds lighting only. (The local light it stores is
+    weighted with the medium's phase mixture at the sample, so a fog change re-weights it over the
+    history length.)
   * **Fresh froxels** (no history: just entered the frustum, or reset). Until 2026-10-15 a fresh
     froxel started from sun and sky visibility 1 ("unoccluded") and traced only the term its
     alternation turn asked for, so the other term stayed at 1 until its next turn and then decayed

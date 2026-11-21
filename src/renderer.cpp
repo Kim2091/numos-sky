@@ -2073,8 +2073,7 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   AtmosphereArgs args = getCloudArgs();
 
   // History is only meaningful for the same grid over consecutive frames.
-  const ApHistoryKey key { grid.x, grid.y, grid.z, args.apFroxelRange, args.apWorldUnitsPerKm,
-                           args.fogExtinctionPerKm, args.fogScaleHeightKm, args.apSceneShadow };
+  const ApHistoryKey key { grid.x, grid.y, grid.z, args.apFroxelRange, args.apWorldUnitsPerKm, args.apSceneShadow };
   const bool historyUsable = m_apHistoryValid && !m_inputs.cameraCut
     && m_apLastFrame + 1u == m_inputs.frameIndex && std::memcmp(&key, &m_apHistoryKey, sizeof(key)) == 0;
   args.apHistoryReset = historyUsable ? 0u : 1u;
