@@ -11,7 +11,8 @@
 // One thread per froxel. Each frame it takes one jittered sample inside its froxel and adds it to
 // the froxel's history:
 //   * one environment ray, alternating per froxel and frame between the sun (scene visibility of
-//     the sun) and the sky (a cosine-distributed upper-hemisphere ray: how much sky the point sees);
+//     the sun) and the sky (a cosine-distributed upper-hemisphere ray: how much sky the point sees),
+//     or the sky every frame while the sun is below the horizon;
 //   * one local light from the froxel's cull cluster, picked by unshadowed luminance, with one shadow ray;
 //   * the host's local-light injection, if it supplies one.
 // Only lighting is stored, never the medium: cloud shadow, sun transmittance, phase and density are
@@ -77,6 +78,18 @@ Texture2D<float> sceneLinearViewZ;
 
 layout(binding = AP_LIGHTING_SURFACE_ARGS)
 ConstantBuffer<ApSurfaceArgs> surfaceArgs;
+
+// The lighting pass's own switches (Renderer::Impl::dispatchAerialPerspectiveNear).
+struct ApLightingArgs {
+  // 1: while the sun ray is skipped (sun below the horizon), every frame is a sky turn.
+  uint skyEveryFrameWithoutSun;
+  uint pad0;
+  uint pad1;
+  uint pad2;
+};
+
+layout(binding = AP_LIGHTING_PARAMS)
+ConstantBuffer<ApLightingArgs> lightingArgs;
 
 uint apHash(uint x) {
   x ^= x >> 16;
@@ -193,7 +206,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // The two visibilities are each sampled every other frame, so each blends at half the rate.
   const float alternateWeight = age < 1.0f ? 1.0f : min(max(2.0f / (newAge + 1.0f), 2.0f * args.apHistoryWeightMin), 1.0f);
   // The sky visibility has its own, longer floor: in shaded air it is a small share of rare hits.
-  const float skyWeight = age < 1.0f ? 1.0f : min(max(2.0f / (newAge + 1.0f), 2.0f * args.apSkyHistoryWeightMin), 1.0f);
+  const float skyAlternateWeight = age < 1.0f ? 1.0f : min(max(2.0f / (newAge + 1.0f), 2.0f * args.apSkyHistoryWeightMin), 1.0f);
 
   // ---- sun and sky visibility ----
   // A froxel without history (it just entered the frustum, or the history was reset) has no
@@ -213,13 +226,19 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const bool isZUp = args.isZUp != 0u;
     const bool flip = args.flipUpAxis != 0u;
     const bool fresh = age < 1.0f;
-    const bool sunTurn = fresh || ((froxel.x + froxel.y + froxel.z + args.apFrameIndex) & 1u) == 0u;
-    const bool skyTurn = fresh || !sunTurn;
     const vec3 sunDirYUp = normalize(args.sunDirection);
+    // A sun below the horizon contributes nothing whatever the scene does, so its ray is skipped.
+    const bool sunTraced = sunDirYUp.y > -0.1f;
+    const bool sunParity = ((froxel.x + froxel.y + froxel.z + args.apFrameIndex) & 1u) == 0u;
+    // Without a sun ray to alternate with, the sky takes every frame and blends at the single rate.
+    const bool skyEveryFrame = !sunTraced && lightingArgs.skyEveryFrameWithoutSun != 0u;
+    const bool sunTurn = fresh || sunParity;
+    const bool skyTurn = fresh || !sunParity || skyEveryFrame;
+    const float skyWeight = fresh ? 1.0f
+      : skyEveryFrame ? max(1.0f / newAge, args.apSkyHistoryWeightMin) : skyAlternateWeight;
     if (sunTurn) {
-      // A sun below the horizon contributes nothing whatever the scene does; skip the ray.
       float visible = 1.0f;
-      if (sunDirYUp.y > -0.1f) {
+      if (sunTraced) {
         visible = apOccluded(samplePos, normalize(atmosphereYUpToWorld(sunDirYUp, isZUp, flip)), 1e9f) ? 0.0f : 1.0f;
       }
       sunVisibility = lerp(sunVisibility, visible, alternateWeight);
@@ -230,14 +249,15 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       // kApFreshSkyRays rays, one per azimuth quarter (stratified), so its first estimate of a
       // partial sky (a doorway, a canopy) is a quarter-step value instead of a 0/1 coin flip. Only
       // froxels entering the view pay for them: a pan reveals a few columns of the grid per frame.
-      // The directions follow the froxel's own R2 sequence over its sky turns (every other frame), so
-      // a still view covers the hemisphere evenly, and a partial sky converges far faster than with
-      // independent random directions, which clump and leave blotches in shaded haze.
+      // The directions follow the froxel's own R2 sequence over its sky turns (every other frame, or
+      // every frame without a sun ray), so a still view covers the hemisphere evenly, and a partial
+      // sky converges far faster than with independent random directions, which clump and leave
+      // blotches in shaded haze.
       static const uint kApFreshSkyRays = 4u;
       const uint rays = fresh ? kApFreshSkyRays : 1u;
       const uint skyHash = apHash(froxel.x * 2654435761u ^ froxel.y * 2246822519u ^ froxel.z * 3266489917u);
       const uint2 skySeed = uint2(skyHash, apHash(skyHash));
-      const uint skyTurnIndex = args.apFrameIndex >> 1u;
+      const uint skyTurnIndex = skyEveryFrame ? args.apFrameIndex : args.apFrameIndex >> 1u;
       float visibleSum = 0.0f;
       for (uint i = 0u; i < rays; ++i) {
         const vec2 u = apR2(skyTurnIndex * rays + i, skySeed);

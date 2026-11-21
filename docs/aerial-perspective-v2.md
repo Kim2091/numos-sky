@@ -129,6 +129,10 @@ One participating medium, evaluated identically by both volumes:
     visibility ray in a cosine-distributed upper-hemisphere direction. Both against the host TLAS,
     `OBJECT_MASK_OPAQUE`, `FORCE_OPAQUE`, first hit (the old AP's policy). Both terms are
     accumulated temporally, so each converges at half rate but each froxel costs one ray, not twelve.
+    The sun ray is skipped while the sun is below -0.1 (it lights nothing then); with
+    `aerialPerspectiveSkyEveryFrameWithoutSun` (default on) every frame is then a sky turn, blended at
+    the single rate (`max(1 / (age + 1), 1 / aerialPerspectiveSkyHistoryFrames)`), so dark scenes get
+    one sky ray a frame instead of one every two.
     The sky directions follow a per-froxel rotation of the R2 low-discrepancy sequence over the
     froxel's sky turns, not independent random directions: in shaded air (a room beside a doorway)
     the sky visibility is a few percent made of rare hits, and independent directions clump, which

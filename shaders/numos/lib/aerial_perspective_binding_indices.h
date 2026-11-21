@@ -35,6 +35,7 @@
 #define AP_LIGHTING_INJECTION            10
 #define AP_LIGHTING_LINEAR_VIEW_Z        11
 #define AP_LIGHTING_SURFACE_ARGS         12
+#define AP_LIGHTING_PARAMS               13
 
 // aerial_perspective_froxel_integrate: front-to-back integration of every froxel column.
 #define AP_INTEGRATE_ATMOSPHERE_ARGS     0

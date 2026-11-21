@@ -2217,6 +2217,9 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     rec.bindTexture(AP_LIGHTING_INJECTION, m_apLightInjection);
     rec.bindTexture(AP_LIGHTING_LINEAR_VIEW_Z, depth);
     rec.bindConstants(AP_LIGHTING_SURFACE_ARGS, surfaceArgs, sizeof(surfaceArgs));
+    // ApLightingArgs (aerial_perspective_froxel_lighting.comp.slang).
+    const uint32_t lightingArgs[4] = { m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u, 0u, 0u, 0u };
+    rec.bindConstants(AP_LIGHTING_PARAMS, lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
