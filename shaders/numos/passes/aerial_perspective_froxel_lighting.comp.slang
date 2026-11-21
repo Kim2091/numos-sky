@@ -237,10 +237,10 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       const uint rays = fresh ? kApFreshSkyRays : 1u;
       const uint skyHash = apHash(froxel.x * 2654435761u ^ froxel.y * 2246822519u ^ froxel.z * 3266489917u);
       const uint2 skySeed = uint2(skyHash, apHash(skyHash));
-      const uint skyTurn = args.apFrameIndex >> 1u;
+      const uint skyTurnIndex = args.apFrameIndex >> 1u;
       float visibleSum = 0.0f;
       for (uint i = 0u; i < rays; ++i) {
-        const vec2 u = apR2(skyTurn * rays + i, skySeed);
+        const vec2 u = apR2(skyTurnIndex * rays + i, skySeed);
         const float u1 = u.x;
         const float u2 = (float(i) + u.y) / float(rays);
         const float r = sqrt(u1);
