@@ -103,6 +103,12 @@ struct ApLightingArgs {
   // 1: a froxel past the deepest surface of every column its readers can reach (hiddenDepth) traces
   // nothing and copies the history at its clamped sample point.
   uint skipHidden;
+  // 1: a froxel's sun or sky turn follows a per-froxel hashed phase; 0: the (x + y + z + frame)
+  // checkerboard.
+  uint hashedTurnPhase;
+  uint pad9;
+  uint pad10;
+  uint pad11;
 };
 
 // The deepest visible surface of each froxel column's screen tile (aerial_perspective_tile_depth), this
@@ -378,7 +384,14 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const vec3 sunDirYUp = normalize(args.sunDirection);
     // A sun below the horizon contributes nothing whatever the scene does, so its ray is skipped.
     const bool sunTraced = sunDirYUp.y > -0.1f;
-    const bool sunParity = ((froxel.x + froxel.y + froxel.z + args.apFrameIndex) & 1u) == 0u;
+    // Which frames are the froxel's sun turns. A checkerboard over (x + y + z) locks air that moves an
+    // odd whole number of froxels a frame to one kind of turn: each frame's history comes from a
+    // froxel whose turn was the same, so that air only ever sees the sun or only the sky. A hashed
+    // phase per froxel breaks the lock and keeps the half-and-half split.
+    const uint turnPhase = lightingArgs.hashedTurnPhase != 0u
+      ? apHash(froxel.x * 1597334677u ^ froxel.y * 3812015801u ^ froxel.z * 2798796415u) >> 31u
+      : froxel.x + froxel.y + froxel.z;
+    const bool sunParity = ((turnPhase + args.apFrameIndex) & 1u) == 0u;
     // Without a sun ray to alternate with, the sky takes every frame. A term whose history lies in a
     // penumbra, where a 0/1 estimate is noisiest, also takes every frame. Either way it then blends
     // at the single rate.

@@ -2272,6 +2272,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       float disagreementWeight, edgeMargin;
       float revealAge;
       uint32_t revealUncovered, holdMovedSamples, skipHidden;
+      uint32_t hashedTurnPhase, pad9, pad10, pad11;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2281,6 +2282,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.revealUncovered = m_settings.aerialPerspectiveFastReveal ? 1u : 0u;
     lightingArgs.holdMovedSamples = m_settings.aerialPerspectiveSilhouetteFix ? 1u : 0u;
     lightingArgs.skipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
+    lightingArgs.hashedTurnPhase = m_settings.aerialPerspectiveHashedTurnPhase ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);

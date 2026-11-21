@@ -125,8 +125,11 @@ One participating medium, evaluated identically by both volumes:
   froxel), then pulled in front of the visible surface its ray meets (4.2.2). It runs in
   `dispatchPostDepth`, with the integration, because that needs the frame's linear view Z. Per
   froxel per frame:
-  * **one environment ray**: on even (froxel parity + frame) a sun visibility ray, on odd a sky
-    visibility ray in a cosine-distributed upper-hemisphere direction. Both against the host TLAS,
+  * **one environment ray**: on even (froxel phase + frame) a sun visibility ray, on odd a sky
+    visibility ray. The phase is one bit of a per-froxel hash (`aerialPerspectiveHashedTurnPhase`,
+    default on); a checkerboard over x + y + z would lock air that moves an odd whole number of
+    froxels a frame to one kind of turn, since its history always comes from a froxel whose turn
+    was the same. The sky ray takes a cosine-distributed upper-hemisphere direction. Both rays are traced against the host TLAS,
     `OBJECT_MASK_OPAQUE`, `FORCE_OPAQUE`, first hit (the old AP's policy). Both terms are
     accumulated temporally, so each converges at half rate but each froxel costs one ray, not twelve.
     The sun ray is skipped while the sun is below -0.1 (it lights nothing then); with
