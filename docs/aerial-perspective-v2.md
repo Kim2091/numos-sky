@@ -132,7 +132,10 @@ One participating medium, evaluated identically by both volumes:
     The sun ray is skipped while the sun is below -0.1 (it lights nothing then); with
     `aerialPerspectiveSkyEveryFrameWithoutSun` (default on) every frame is then a sky turn, blended at
     the single rate (`max(1 / (age + 1), 1 / aerialPerspectiveSkyHistoryFrames)`), so dark scenes get
-    one sky ray a frame instead of one every two.
+    one sky ray a frame instead of one every two. A term whose history lies in a penumbra
+    (between 0.05 and 0.95, where a 0/1 estimate's variance v (1 - v) is largest) is traced every
+    frame as well, at the single rate (`aerialPerspectivePenumbraEveryFrame`, default on): only
+    shaft edges, doorways and canopies pay the second ray.
     The sky directions follow a per-froxel rotation of the R2 low-discrepancy sequence over the
     froxel's sky turns, not independent random directions: in shaded air (a room beside a doorway)
     the sky visibility is a few percent made of rare hits, and independent directions clump, which

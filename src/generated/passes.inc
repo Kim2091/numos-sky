@@ -9,7 +9,7 @@ NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0x411e64d2
 NUMOS_PASS(aerial_perspective_froxel_filter, "aerial_perspective_froxel_filter.comp.spv", 0x65d99ee17e5a0201ull, 8, 8, 1, 0, 8, 3)
 NUMOS_PASS(aerial_perspective_froxel_integrate, "aerial_perspective_froxel_integrate.comp.spv", 0x58fd71332c2568cbull, 8, 8, 1, 0, 11, 13)
 NUMOS_PASS(aerial_perspective_froxel_lighting, "aerial_perspective_froxel_lighting.comp.spv", 0xd4d26d4948417326ull, 8, 8, 1, 0, 24, 12)
-NUMOS_PASS(aerial_perspective_froxel_lighting_traced, "aerial_perspective_froxel_lighting_traced.comp.spv", 0x4c08950e5fd61c97ull, 8, 8, 1, 0, 36, 14)
+NUMOS_PASS(aerial_perspective_froxel_lighting_traced, "aerial_perspective_froxel_lighting_traced.comp.spv", 0x9c43ec95043c2090ull, 8, 8, 1, 0, 36, 14)
 NUMOS_PASS(aerial_perspective_light_cull, "aerial_perspective_light_cull.comp.spv", 0x7ed4d2757f26b747ull, 4, 4, 4, 0, 50, 4)
 NUMOS_PASS(cloud_cumulus_noise_baker, "cloud_cumulus_noise_baker.comp.spv", 0xd7383b9c0e63e200ull, 8, 8, 8, 0, 54, 1)
 NUMOS_PASS(cloud_denoise, "cloud_denoise.comp.spv", 0xee4aa16b5d141fccull, 8, 8, 1, 0, 55, 4)

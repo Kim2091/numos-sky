@@ -83,10 +83,21 @@ ConstantBuffer<ApSurfaceArgs> surfaceArgs;
 struct ApLightingArgs {
   // 1: while the sun ray is skipped (sun below the horizon), every frame is a sky turn.
   uint skyEveryFrameWithoutSun;
-  uint pad0;
+  // 1: a froxel whose history visibility lies inside (kApPenumbraLow, kApPenumbraHigh) traces that
+  // term every frame.
+  uint penumbraEveryFrame;
   uint pad1;
   uint pad2;
 };
+
+// A visibility estimate built from 0/1 rays has variance v (1 - v): largest in a penumbra, nearly
+// none where the history says fully lit or fully shadowed.
+static const float kApPenumbraLow = 0.05f;
+static const float kApPenumbraHigh = 0.95f;
+
+bool apInPenumbra(float visibility) {
+  return visibility > kApPenumbraLow && visibility < kApPenumbraHigh;
+}
 
 layout(binding = AP_LIGHTING_PARAMS)
 ConstantBuffer<ApLightingArgs> lightingArgs;
@@ -230,10 +241,16 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     // A sun below the horizon contributes nothing whatever the scene does, so its ray is skipped.
     const bool sunTraced = sunDirYUp.y > -0.1f;
     const bool sunParity = ((froxel.x + froxel.y + froxel.z + args.apFrameIndex) & 1u) == 0u;
-    // Without a sun ray to alternate with, the sky takes every frame and blends at the single rate.
-    const bool skyEveryFrame = !sunTraced && lightingArgs.skyEveryFrameWithoutSun != 0u;
-    const bool sunTurn = fresh || sunParity;
+    // Without a sun ray to alternate with, the sky takes every frame. A term whose history lies in a
+    // penumbra, where a 0/1 estimate is noisiest, also takes every frame. Either way it then blends
+    // at the single rate.
+    const bool penumbra = !fresh && lightingArgs.penumbraEveryFrame != 0u;
+    const bool sunEveryFrame = penumbra && sunTraced && apInPenumbra(previous.a);
+    const bool skyEveryFrame = (!sunTraced && lightingArgs.skyEveryFrameWithoutSun != 0u)
+                            || (penumbra && apInPenumbra(previousAux.r));
+    const bool sunTurn = fresh || sunParity || sunEveryFrame;
     const bool skyTurn = fresh || !sunParity || skyEveryFrame;
+    const float sunWeight = fresh ? 1.0f : sunEveryFrame ? weight : alternateWeight;
     const float skyWeight = fresh ? 1.0f
       : skyEveryFrame ? max(1.0f / newAge, args.apSkyHistoryWeightMin) : skyAlternateWeight;
     if (sunTurn) {
@@ -241,7 +258,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       if (sunTraced) {
         visible = apOccluded(samplePos, normalize(atmosphereYUpToWorld(sunDirYUp, isZUp, flip)), 1e9f) ? 0.0f : 1.0f;
       }
-      sunVisibility = lerp(sunVisibility, visible, alternateWeight);
+      sunVisibility = lerp(sunVisibility, visible, sunWeight);
     }
     if (skyTurn) {
       // Cosine-distributed about up, a kilometre long: long enough for any roof or canopy, short
@@ -250,9 +267,9 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       // partial sky (a doorway, a canopy) is a quarter-step value instead of a 0/1 coin flip. Only
       // froxels entering the view pay for them: a pan reveals a few columns of the grid per frame.
       // The directions follow the froxel's own R2 sequence over its sky turns (every other frame, or
-      // every frame without a sun ray), so a still view covers the hemisphere evenly, and a partial
-      // sky converges far faster than with independent random directions, which clump and leave
-      // blotches in shaded haze.
+      // every frame without a sun ray or in a penumbra), so a still view covers the hemisphere evenly,
+      // and a partial sky converges far faster than with independent random directions, which clump
+      // and leave blotches in shaded haze.
       static const uint kApFreshSkyRays = 4u;
       const uint rays = fresh ? kApFreshSkyRays : 1u;
       const uint skyHash = apHash(froxel.x * 2654435761u ^ froxel.y * 2246822519u ^ froxel.z * 3266489917u);
