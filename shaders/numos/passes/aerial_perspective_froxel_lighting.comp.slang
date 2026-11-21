@@ -299,8 +299,8 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const bool guardMoved = froxelSample.guardMoved;
   const vec3 samplePos = args.cameraPosition + rayVector * froxelSample.sampleForward;
 
-  // ---- history: the froxel centre in the previous frame's grid ----
-  // A centre that reprojects just outside the previous grid's sides (the screen edge the camera
+  // ---- history: the froxel center in the previous frame's grid ----
+  // A center that reprojects just outside the previous grid's sides (the screen edge the camera
   // turns toward) takes the nearest edge froxels' history as a prior, aged at most revealAge,
   // rather than starting fresh: the air one froxel further out is usually lit alike.
   vec3 prevUvw = vec3(0.0f);
@@ -416,7 +416,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       sunVisibility = lerp(sunVisibility, visible, w);
     }
     if (skyTurn) {
-      // Cosine-distributed about up, a kilometre long: long enough for any roof or canopy, short
+      // Cosine-distributed about up, a kilometer long: long enough for any roof or canopy, short
       // enough that a distant ridge does not darken the sky of a whole valley. A fresh froxel takes
       // kApFreshSkyRays rays, one per azimuth quarter (stratified), so its first estimate of a
       // partial sky (a doorway, a canopy) is a quarter-step value instead of a 0/1 coin flip. Only

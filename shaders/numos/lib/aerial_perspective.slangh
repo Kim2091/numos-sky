@@ -25,7 +25,7 @@
 // ============================================================================
 // Both fields put slice w at d * ((1 + range / d)^w - 1): linear for distances below d, exponential
 // past it, so slices are thin at the camera and each later one is a fixed fraction deeper than the
-// last. A pure exponential would spend most of its slices in the first metre; a pure linear one
+// last. A pure exponential would spend most of its slices in the first meter; a pure linear one
 // would leave the near field with a single slice.
 
 float apFroxelSliceToDepth(float w, AtmosphereArgs args) {
@@ -65,7 +65,7 @@ vec3 apFroxelRayVector(vec2 screenUv, Camera camera) {
   return ray.worldDirection / max(abs(ray.viewDirection.z), 1e-6f);
 }
 
-// Centre of a froxel in world space. The host uses this (and numosFroxelViewDirection) to write the
+// Center of a froxel in world space. The host uses this (and numosFroxelViewDirection) to write the
 // local-light injection volume; the passes use it for reprojection.
 vec3 apFroxelCenterWorld(uint3 froxel, Camera camera, AtmosphereArgs args) {
   const vec2 uv = (vec2(froxel.xy) + 0.5f) / vec2(args.apFroxelSizeX, args.apFroxelSizeY);
@@ -221,7 +221,7 @@ ApMediumSample apSampleMedium(vec3 worldPos, AtmosphereArgs args) {
   m.altitudeKm = clamp(length(m.hazePosition - getAirPlanetCenter(args)) - args.planetRadius,
                        0.0f, args.atmosphereThickness);
   m.atmosphere = sampleAtmosphereMedium(m.altitudeKm, args);
-  // Flat-earth fog height: within the froxel range the curvature drop is metres.
+  // Flat-earth fog height: within the froxel range the curvature drop is meters.
   const float fogAltitude = args.apCameraAltitudeKm + rel.y;
   m.fogExtinction = apFogExtinctionAt(fogAltitude, args) * apFogNearFade(length(rel), args);
   m.fogScattering = m.fogExtinction * args.fogAlbedo;

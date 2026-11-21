@@ -4,7 +4,7 @@
 // Aerial perspective near field, integration (docs/aerial-perspective-v2.md, section 4.2).
 //
 // One thread per froxel column, front to back, so every slice is exactly its predecessor plus the
-// segment between them and the composite can interpolate between neighbours without overshoot.
+// segment between them and the composite can interpolate between neighbors without overshoot.
 // Each slice is one segment lit by what the lighting pass accumulated (scene visibility of sun and
 // sky) and by what is analytic and therefore fresh every frame (sun transmittance, planet shadow,
 // the cloud-shadow hook, Psi_ms, phase, density). Local lights are not integrated here: their glow

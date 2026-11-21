@@ -55,7 +55,7 @@ float aerialPerspectiveLightShaping(AerialPerspectiveLight light, vec3 lightToPo
   return lerp(softened, 1.0f, focused * softened);
 }
 
-// Phase weights of the medium's components at a point, normalised by its total scattering
+// Phase weights of the medium's components at a point, normalized by its total scattering
 // coefficient. The froxel grid stores local-light in-scatter per unit scattering coefficient, so the
 // phase it is weighted with must be the mixture the integration's sigma_s multiplies back in.
 struct ApPhaseMix {

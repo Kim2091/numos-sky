@@ -35,15 +35,15 @@ RTXDI submodule. Numbers are Remix defaults.)
   buffered: ~54 MB at the default grid. ReSTIR reservoirs on a coarser grid (XY / 4, 128 slices,
   RGBA32UI, double buffered).
 * **Passes.** Volume ReSTIR initial (RIS over ~32 light candidates, optional visibility ray),
-  optional visibility reuse, temporal reuse (M <= 2), spatial reuse (8 neighbours), then the
+  optional visibility reuse, temporal reuse (M <= 2), spatial reuse (8 neighbors), then the
   integrate pass: per main froxel one reservoir, **one NEE shadow ray**, radiance added to the SH.
   About 2.1 M + 0.26 M rays per frame at the default grid. Lights are the whole Remix light list
   (sun and moons included, cloud shadow folded onto the sun), each scaled by its
   `volumetricRadianceScale`; shadow rays use `OBJECT_MASK_OPAQUE | OBJECT_MASK_ALPHA_BLEND`.
-* **Temporal.** Each froxel centre is reprojected into the previous grid with the previous camera,
+* **Temporal.** Each froxel center is reprojected into the previous grid with the previous camera,
   history is read trilinearly, weight `1/(age+5)`, age capped at 128 frames. Out-of-frustum
   reprojection or a camera cut resets. Sample positions are jittered by +-0.5 froxel; no
-  neighbourhood clamping.
+  neighborhood clamping.
 * **Medium.** Homogeneous: `transmittanceColor` at `transmittanceMeasurementDistance` gives
   sigma_t, `singleScatteringAlbedo`, HG `anisotropy`. Optional fBm density noise applied only in
   the composite; optional "atmosphere" clip sphere as a crude height fog.
@@ -94,7 +94,7 @@ One participating medium, evaluated identically by both volumes:
   in haze km (`numosWorldToAirKm`; DESIGN.md "Units and scale").
 * **Height fog** (new): exponential, `sigma_t(h) = sigma0 * exp(-(h - h0) / H)` with sigma0 from a
   meteorological visibility (`fogVisibilityMeters`, Koschmieder: sigma0 = 3.912 / V, 0 = off),
-  scale height `fogHeightFalloffMeters`, base `fogBaseHeightMeters`, grey albedo `fogAlbedo`, HG
+  scale height `fogHeightFalloffMeters`, base `fogBaseHeightMeters`, gray albedo `fogAlbedo`, HG
   `fogAnisotropy`. Distances in the same haze km. This is what Remix's homogeneous fog presets map
   onto (a very large H is homogeneous fog).
 * **Clear zone** (`fogNearFadeMeters`, default 40 m): the fog's density is multiplied by a
@@ -162,12 +162,12 @@ One participating medium, evaluated identically by both volumes:
     shadows on and lights in view.
   * **host injection** (optional): a host volume with the same layout adds its own local-light
     in-scatter (section 4.6).
-  * **temporal**: reproject the froxel centre with the previous camera, trilinear history read,
-    weight `max(1 / (age + 1), 1 / aerialPerspectiveHistoryFrames)` (default 32 frames). A centre that
+  * **temporal**: reproject the froxel center with the previous camera, trilinear history read,
+    weight `max(1 / (age + 1), 1 / aerialPerspectiveHistoryFrames)` (default 32 frames). A center that
     reprojects outside the previous grid's sides by at most `aerialPerspectiveEdgeHistoryMargin`
     (default 0.15 of the screen) is clamped onto the grid and takes that edge history as a prior, its
     age capped at `aerialPerspectiveRevealHistoryFrames` (default 4), so it re-converges in a few
-    frames instead of starting fresh. A froxel whose history centre lay behind every surface of its
+    frames instead of starting fresh. A froxel whose history center lay behind every surface of its
     tile last frame (past the previous tile depth's sample limit, 4.2.2) holds the air in front of
     that surface; once it is in front of this frame's tile limit again it takes the same capped age
     (`aerialPerspectiveFastReveal`, default on), so a door, a corner or a vehicle leaves no ghost in
@@ -212,8 +212,10 @@ One participating medium, evaluated identically by both volumes:
   instead of reading a filtered texture.
 * **Formats.** Lighting: RGBA16F (local RGB, sun visibility) + RGBA16F aux (sky visibility, age,
   local-light visibility, and a copy of the sun visibility for the debug view), double-buffered;
-  integrated: RGBA16F. 3.11 M froxels -> 2 x 49.8 MB + 24.9 MB = **~125 MB** (Remix's default grid:
-  ~54 MB plus its reservoirs). Until 2026-10-16 aux was RGBA8 (~100 MB in all): an 8-bit value v
+  integrated: RGBA16F; the host injection volume: RGBA16F, allocated with the grid. 3.11 M froxels
+  -> 2 x 49.8 MB + 24.9 MB + 24.9 MB = **~150 MB**, plus the far field's 6.3 MB and the tile depth
+  textures' 0.4 MB: **~156 MB** in all (Remix's default grid: ~54 MB plus its reservoirs). Until
+  2026-10-16 aux was RGBA8 (25 MB less): an 8-bit value v
   blended toward 0 with weight w rounds back to itself while 255 v w < 0.5, so at 32 history frames
   a visibility up to ~0.06 never decayed, and single froxels stayed lit for good in a dark room
   (scattered bright squares in debug view 7). In 16-bit float the blend reaches 0.
@@ -304,17 +306,18 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
   froxels behind surfaces, which now hold the air in front of other rays' surfaces rather than the
   air at their own position. A surface the primary rays see through (glass, water with PSR) limits
   the samples only if the host's linear view Z stops there.
-* **No spatial filter.** A 3x3 filter or neighborhood clamp on the visibility before the
-  integration was considered and left out: in a sealed room the visibility is now exactly 0, so
-  there is nothing left to boil, and outdoors a 3x3 filter widens every shaft and shadow edge by a
-  froxel (8 px) while a clamp against binary per-frame samples does nothing.
+* **Spatial filters.** Two, both over neighboring columns of the same slice: the integration's box
+  filter on the sky visibility (`aerialPerspectiveSkyFilterRadius`, counting a neighbor only in front
+  of its own tile's surface) and the froxel filter's tent on the local-light visibility the lamp glow
+  reads (`aerialPerspectiveLocalLightFilterRadius`). The sun visibility is not filtered: a filter
+  would widen every shaft and shadow edge by a froxel (8 px).
 * **Cost.** The lighting pass reads one depth texel per froxel (3.1 M) and traces one
-  short first-hit guard ray for each sample near or behind a surface. Indoors that is most froxels
-  past the first walls (up to ~2-3 M rays at 1080p, each no longer than the distance to the wall);
-  outdoors, the ground and objects in the lower part of the view. The tile depth pass reads every
+  short first-hit guard ray for each sample near or behind a surface: the froxels holding a surface
+  and those just behind it (the froxels past every nearby tile's surface are skipped and trace
+  nothing); outdoors, the ground and objects in the lower part of the view. The tile depth pass reads every
   pixel once (the render resolution, 2.1 M at 1080p); the integration and its sky filter read one
   texel per column and neighbor instead of the neighbors' whole tiles.
-  The two passes move from `beginFrame` to `dispatchPostDepth`; the far LUT and the light cull stay
+  The tile depth, lighting, filter and integration passes run in `dispatchPostDepth`; the far LUT and the light cull stay
   in `beginFrame`. Between the two calls `FrameOutputs` still names the previous frame's near-field
   textures.
 
@@ -341,7 +344,7 @@ tap evaluations, ALU-bound with no rays.
 The composite must now run after the cloud composite, since the near field's air and glow lie in
 front of the clouds.
 
-### 4.3 Far field: camera-centred Hillaire LUT
+### 4.3 Far field: camera-centered Hillaire LUT
 
 `aerial_perspective_far` bakes a 3D LUT indexed like the sky-view LUT (absolute azimuth, sqrt
 latitude) x distance: **128 x 64 x 48**, RGBA16F in-scatter + RGBA16F transmittance (6.3 MB),
@@ -358,7 +361,7 @@ beyond `apFroxelRange`) and the count comes back through a three-slot readback r
 frames without one (an interior, or a view at the ground) the LUT is rebuilt only every 8th frame, and
 every frame again as soon as a count is non-zero. The view that next needs it therefore starts from a
 LUT at most 8 frames old, for the two or three frames the readback takes, which the far field's
-kilometre scales do not show.
+kilometer scales do not show.
 
 Height fog is not in this LUT. Its density is exponential in height, so optical depth along any
 ray has a closed form and its in-scatter, lit by the sun and Psi_ms at the fog base, is
@@ -395,7 +398,7 @@ attenuated by the water column in front of it.
 ### 4.5 Cloud-shadow hook
 
 `apCloudSunTransmittance(worldPos)` is the only place either volume asks about clouds. Today it
-reads the camera-centred D_sun grid (`sampleCloudGroundShadow_OptionB_explicit`) inside the grid's
+reads the camera-centered D_sun grid (`sampleCloudGroundShadow_OptionB_explicit`) inside the grid's
 valid half extent and fades to a coverage-based mean past it, because the grid wraps every 12 km
 while the de-tiled cloud field does not. A proper sun-space cloud shadow map (a 2D optical-depth
 map covering ~100 km) would drop in here unchanged.
@@ -411,7 +414,7 @@ map covering ~100 km) would drop in here unchanged.
 * **Host injection.** With `FrameInputs::hostLocalLightInjection`, NUMOS publishes
   `FrameOutputs::aerialPerspectiveLightInjection`, a 3D RGBA16F texture laid out exactly like the
   froxel grid. The host writes, at any point in frame N, the phase-weighted incident local-light
-  radiance per unit scattering coefficient at froxel centres (`numosFroxelCenterWorld` gives the
+  radiance per unit scattering coefficient at froxel centers (`numosFroxelCenterWorld` gives the
   position, `numosFroxelViewDirection` the direction to weight the phase for), e.g. from Remix's
   own Volume ReSTIR passes. NUMOS reads it in frame N+1 through its reprojection, so it takes the
   same temporal path as the built-in samples. Remix can therefore keep its light sampling and
@@ -523,7 +526,7 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | Pass | Threads | Per thread | Rays / frame |
 | --- | --- | --- | --- |
 | light cull | 30 x 17 x 96 clusters, only with lights | light list scan | 0 |
-| froxel lighting | 3.11 M | 1 depth texel, reprojection + 2 history taps, a luminance CDF pick over <= 16 lights | 3.11 M environment + 1 per lit froxel |
+| froxel lighting | 3.11 M | 1 depth texel + 3 tile depth texels, reprojection + 2 history taps, a luminance CDF pick over <= 16 lights; hidden froxels only the depth texel and 2 history taps | 1 environment ray per visible froxel (2 in a penumbra, up to 2 more to confirm a contradiction), + 1 per lit froxel; none for hidden froxels |
 | froxel filter (lights in view, shadows on) | 3.11 M | 9 aux taps at radius 1 (25 at 2) | 0 |
 | tile depth | 32.4 K columns | its tile's depth texels (64) | 0 |
 | hidden depth (skip on) | 32.4 K columns | 9 tile depth texels (25 with the local-light filter at radius 1) | 0 |
@@ -531,13 +534,15 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
 | composite | per pixel | 2 near taps (4 near and 4 tile depth taps depth-aware) + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile | 0 |
 
-Rays per frame: ~3.1 M plus one per froxel that has a light in its cluster, against Remix's
-~2.3 M (plus its four ReSTIR passes, which this design does not have) and the old AP's up to
-~14 M. Medium evaluations: ~3.9 M against the old AP's ~7 M. Memory ~131 MB (~106 MB until the
-aux volume went from RGBA8 to RGBA16F on 2026-10-16) against Remix's ~60 MB and the old AP's
-~36 MB; the difference is the history pair the old AP did not have. The two knobs that scale all
-of it are the froxel size (cost ~ 1/size^2) and the slice count (linear). At 64 slices the grid is
-exactly Remix's default froxel count and memory drops to ~83 MB.
+Rays per frame: at most ~3.1 M outdoors plus one per froxel that has a light in its cluster,
+fewer indoors, where the froxels past the first walls are skipped, against Remix's ~2.3 M (plus its
+four ReSTIR passes, which this design does not have) and the old AP's up to ~14 M. Penumbra froxels
+add a second environment ray; silhouette froxels whose sample landed on a nearer object trace none.
+Medium evaluations: ~3.9 M against the old AP's ~7 M. Memory ~156 MB (section 4.2, "Formats")
+against Remix's ~60 MB and the old AP's ~36 MB; the difference is the history pair and the
+injection volume the old AP did not have. The two knobs that scale all of it are the froxel size
+(cost ~ 1/size^2) and the slice count (linear). At 64 slices the grid is exactly Remix's default
+froxel count and memory drops to ~106 MB.
 
 ## 6. Migration
 
