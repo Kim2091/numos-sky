@@ -1127,6 +1127,12 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
       cloudDepthOutput[pixelCoord] = vec4(-1.0f, 0.0f, kNoSurfaceKm, 0.0f);
       cloudStateOutput[pixelCoord] = vec4(0.0f);
     }
+#if CLOUD_SCREEN_REBUILD
+    // Nothing is marked: the fallback pass's groups exit on the tile flag instead of the state.
+    if (all(groupThreadId.xy == uint2(0u))) {
+      cloudFallbackTiles[(dispatchId.xy - groupThreadId.xy) * uint(kCloudRebuildBlock) / uint(kCloudFallbackTilePixels)] = 0u;
+    }
+#endif
     return;
   }
 

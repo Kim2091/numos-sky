@@ -197,7 +197,7 @@ kernel that rebuilds every pixel:
      fresh-sample textures (bindings 25 to 27, RGBA16F / RGBA32F / RG16F, one texel per cell);
   2. rebuild pass (`cloud_render_rebuild`, one lane per pixel, no march): gathers the 3x3 cells' fresh
      samples and resolves against the history. A pixel no fresh sample sees (a silhouette) is marked
-     with state `.w = 1` instead;
+     with state `.w = 2` instead, and its 16x16-pixel tile flagged (a clear sky writes every flag 0);
   3. fallback pass (`cloud_render_fallback`, one lane per pixel): a group whose 16x16-pixel tile the
      rebuild marked nothing in exits after one read of the tile flags (binding 31, R32Uint, written once
      per rebuild group); a group with no marked pixel of its own exits after reading the state; marked pixels are marched and resolved, and their state `.w` is reset
