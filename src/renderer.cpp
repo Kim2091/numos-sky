@@ -2243,7 +2243,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       uint32_t skyEveryFrameWithoutSun, penumbraEveryFrame;
       float disagreementWeight, edgeMargin;
       float revealAge;
-      uint32_t revealUncovered, pad6, pad7;
+      uint32_t revealUncovered, holdMovedSamples, pad7;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2251,6 +2251,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.edgeMargin = std::clamp(m_settings.aerialPerspectiveEdgeHistoryMargin, 0.0f, 0.5f);
     lightingArgs.revealAge = float(std::clamp(m_settings.aerialPerspectiveRevealHistoryFrames, 0, 255));
     lightingArgs.revealUncovered = m_settings.aerialPerspectiveFastReveal ? 1u : 0u;
+    lightingArgs.holdMovedSamples = m_settings.aerialPerspectiveSilhouetteFix ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);

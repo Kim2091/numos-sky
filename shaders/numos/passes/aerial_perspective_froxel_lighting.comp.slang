@@ -97,7 +97,9 @@ struct ApLightingArgs {
   float revealAge;
   // 1: a froxel whose history a surface hid last frame, and that is visible now, takes revealAge.
   uint revealUncovered;
-  uint pad6;
+  // 1: a sample moved in front of its froxel's near face does not update that froxel's visibility
+  // while other pixels of the tile still see into it.
+  uint holdMovedSamples;
   uint pad7;
 };
 
@@ -294,10 +296,10 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // that surface (4.2.2), not its own. Once a surface stops hiding it, it takes the reveal age, so the
   // stale value goes in a few frames instead of at the history floor. While it stays hidden its age is
   // left alone: only reads of neighboring columns see it, and they would see the extra noise.
+  const float nearFace = apFroxelSliceToDepth(float(froxel.z) / gridSize.z, args);
+  const bool hiddenNow = nearFace > apSurfaceSampleLimit(tileDepth.Load(int3(froxel.xy, 0)), args);
   bool uncovered = false;
   if (historyValid && !edgeHistory && lightingArgs.revealUncovered != 0u) {
-    const float nearFace = apFroxelSliceToDepth(float(froxel.z) / gridSize.z, args);
-    const bool hiddenNow = nearFace > apSurfaceSampleLimit(tileDepth.Load(int3(froxel.xy, 0)), args);
     const uint2 previousColumn = min(uint2(prevUvw.xy * gridSize.xy), uint2(gridSize.xy) - 1u);
     const float previousLimit = apSurfaceSampleLimit(historyTileDepth.Load(int3(previousColumn, 0)), args);
     uncovered = !hiddenNow && apFroxelSliceToDepth(prevUvw.z, args) > previousLimit;
@@ -321,12 +323,22 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // age 0), so it starts from this frame's measurement and nothing assumed.
   // Without scene shadows the visibilities are 1 ("unoccluded"), never the history: a history traced
   // with them on would otherwise survive switching them off.
+  //
+  // A sample whose pixel lands on a surface nearer than this froxel is moved in front of that surface,
+  // out of the froxel. Where other pixels of the tile see into or past the froxel (a silhouette
+  // against the sky or a farther wall), the froxel stands for that air too, and a point hugging the
+  // surface sees less sky and often less sun: blended in, it darkens the froxels along every
+  // silhouette. Such a sample leaves both visibilities and the age as they are. A froxel that every
+  // pixel of the tile hides takes all its samples in front of the surface, as before (4.2.2).
   float sunVisibility = 1.0f;
   float skyVisibility = 1.0f;
+  bool visibilityHeld = false;
 #if defined(AP_TRACE_SCENE)
   if (args.apSceneShadow != 0u) {
     sunVisibility = age < 1.0f ? 1.0f : previous.a;
     skyVisibility = age < 1.0f ? 1.0f : previousAux.r;
+    visibilityHeld = lightingArgs.holdMovedSamples != 0u && age >= 1.0f
+                  && froxelSample.sampleForward < nearFace && !hiddenNow;
     const bool isZUp = args.isZUp != 0u;
     const bool flip = args.flipUpAxis != 0u;
     const bool fresh = age < 1.0f;
@@ -341,8 +353,8 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const bool sunEveryFrame = penumbra && sunTraced && apInPenumbra(previous.a);
     const bool skyEveryFrame = (!sunTraced && lightingArgs.skyEveryFrameWithoutSun != 0u)
                             || (penumbra && apInPenumbra(previousAux.r));
-    const bool sunTurn = fresh || sunParity || sunEveryFrame;
-    const bool skyTurn = fresh || !sunParity || skyEveryFrame;
+    const bool sunTurn = !visibilityHeld && (fresh || sunParity || sunEveryFrame);
+    const bool skyTurn = !visibilityHeld && (fresh || !sunParity || skyEveryFrame);
     const float sunWeight = fresh ? 1.0f : sunEveryFrame ? weight : alternateWeight;
     const float skyWeight = fresh ? 1.0f
       : skyEveryFrame ? max(1.0f / newAge, args.apSkyHistoryWeightMin) : skyAlternateWeight;
@@ -489,6 +501,6 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const float moved = (args.apDebugView == kApDebugViewSurfaceClamp ? depthClamped : guardMoved) ? 1.0f : 0.0f;
     auxA = age < 1.0f ? moved : lerp(saturate(previousAux.a), moved, weight);
   }
-  auxOutput[froxel] = vec4(saturate(skyVisibility), newAge / 255.0f, saturate(localSampled || age >= 1.0f ? localVisibility : 1.0f),
+  auxOutput[froxel] = vec4(saturate(skyVisibility), (visibilityHeld ? age : newAge) / 255.0f, saturate(localSampled || age >= 1.0f ? localVisibility : 1.0f),
                            auxA);
 }

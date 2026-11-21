@@ -236,6 +236,17 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
   surface, and no history ever holds light from behind a wall. (Keeping the old history for the
   froxels behind it was tried on paper and rejected: their stale values would still reach the
   neighbors through the filtered history read whenever the camera moves.)
+* **Silhouettes** (`aerialPerspectiveSilhouetteFix`, default on). A sample whose pixel lands on a
+  surface nearer than its froxel is moved out of the froxel, in front of that surface. Where other
+  pixels of the tile see into or past the froxel (an object against the sky or a farther wall), the
+  froxel also stands for that open air, and a point hugging the surface sees less sky and often less
+  sun: blended in, those samples darkened the froxels along every silhouette, and the composite's
+  bilinear column reads spread the dark rim onto the fog beside the object (reported in a game's
+  fog preset; Scene Shadows off removed it). Now such a sample (its final forward distance in front
+  of the froxel's near face, the froxel in front of its tile's sample limit) leaves the froxel's
+  sun and sky visibility and its age unchanged and traces no visibility ray. A froxel the whole tile
+  hides still takes every sample in front of the surface. Air behind dense foliage cards, where
+  most samples land on the cards, updates more slowly.
 * **Camera-ray guard** (added the same day, after the first in-game test). The host's depth can lie
   behind the geometry the visibility rays see. RTX Remix writes a displaced surface's depth at the
   relief point (`rtx.displacement.enableDepthOffset`, default on: up to the full displacement depth
@@ -262,10 +273,10 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
   a sample whose jittered pixel lands on the pole is moved in front of the pole; one landing on the
   sky beside it is not. The pole's own pixels integrate only up to the pole, from froxels whose
   samples were in front of it. The sky pixels beside it integrate the whole column, and the froxels
-  behind the pole in their tile hold a mix: real samples (from sky pixels) and samples moved in
-  front of the pole (from pole pixels), in proportion to how much of the 8 px tile the pole covers.
-  Outdoors the two are usually lit alike; a shaft passing just behind a pole is softened in that
-  tile by the pole's share. The integration's tile limit does nothing there (a sky pixel in the
+  behind the pole in their tile take only the samples from sky pixels: those moved in front of the
+  pole leave their visibility alone (Silhouettes, above), so they update at the share of the 8 px
+  tile the pole leaves free. With the Silhouette Fix off they hold a mix of both kinds, and the
+  moved ones, hugging the pole, darken them. The integration's tile limit does nothing there (a sky pixel in the
   tile means no limit). A first-person weapon model behaves the same way. Cloud shadows are
   analytic in the integration and are not affected at all.
 * **Not covered.** `numosAirSegment` (secondary rays) reads the lighting volume anywhere, including
