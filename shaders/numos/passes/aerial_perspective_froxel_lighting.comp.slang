@@ -89,7 +89,15 @@ struct ApLightingArgs {
   // Blend weight a visibility term takes when its history is saturated (outside the penumbra band)
   // and this frame's ray, confirmed by kApConfirmRays more, says the opposite. 0 = off.
   float disagreementWeight;
-  uint pad2;
+  // How far outside the previous grid, in screen UV, a froxel's reprojection may land and still take
+  // the nearest edge history as a prior (aged at most revealAge). 0 = off: such froxels start fresh.
+  float edgeMargin;
+  // The age cap of history that only approximates this froxel (an edge prior), so that it converges
+  // again in a few frames. 0 = no cap.
+  float revealAge;
+  uint pad5;
+  uint pad6;
+  uint pad7;
 };
 
 // A visibility estimate built from 0/1 rays has variance v (1 - v): largest in a penumbra, nearly
@@ -247,9 +255,24 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const vec3 samplePos = args.cameraPosition + rayVector * froxelSample.sampleForward;
 
   // ---- history: the froxel centre in the previous frame's grid ----
-  vec3 prevUvw;
-  const bool historyValid = args.apHistoryReset == 0u
-    && apWorldToPreviousFroxelUvw(apFroxelCenterWorld(froxel, atmosphereCamera, args), atmosphereCamera, args, prevUvw);
+  // A centre that reprojects just outside the previous grid's sides (the screen edge the camera
+  // turns toward) takes the nearest edge froxels' history as a prior, aged at most revealAge,
+  // rather than starting fresh: the air one froxel further out is usually lit alike.
+  vec3 prevUvw = vec3(0.0f);
+  bool historyValid = false;
+  bool edgeHistory = false;
+  if (args.apHistoryReset == 0u
+      && apWorldToFroxelUvwUnbounded(apFroxelCenterWorld(froxel, atmosphereCamera, args), atmosphereCamera.prevWorldToView,
+                                     atmosphereCamera.prevWorldToProjection, atmosphereCamera, args, prevUvw)
+      && prevUvw.z >= 0.0f && prevUvw.z <= 1.0f) {
+    historyValid = all(prevUvw.xy >= vec2(0.0f)) && all(prevUvw.xy <= vec2(1.0f));
+    const float margin = lightingArgs.edgeMargin;
+    if (!historyValid && margin > 0.0f && all(prevUvw.xy >= vec2(-margin)) && all(prevUvw.xy <= vec2(1.0f + margin))) {
+      prevUvw.xy = saturate(prevUvw.xy);
+      historyValid = true;
+      edgeHistory = true;
+    }
+  }
   vec4 previous = vec4(0.0f, 0.0f, 0.0f, 1.0f);
   vec4 previousAux = vec4(1.0f, 0.0f, 0.0f, 0.0f);
   if (historyValid) {
@@ -258,7 +281,8 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     // Last frame's light in this frame's pre-exposure (exactly 1 unless radianceScale stepped).
     previous.rgb *= args.radianceScaleHistoryRatio;
   }
-  const float age = historyValid ? floor(previousAux.g * 255.0f + 0.5f) : 0.0f;
+  const float historyAge = historyValid ? floor(previousAux.g * 255.0f + 0.5f) : 0.0f;
+  const float age = edgeHistory && lightingArgs.revealAge > 0.0f ? min(historyAge, lightingArgs.revealAge) : historyAge;
   const float newAge = min(age + 1.0f, 255.0f);
   const float weight = max(1.0f / newAge, args.apHistoryWeightMin);
   // The two visibilities are each sampled every other frame, so each blends at half the rate.

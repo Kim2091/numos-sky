@@ -77,10 +77,10 @@ float apForwardDistance(vec3 viewPosition, Camera camera) {
   return (camera.flags & rightHandedFlag) != 0u ? -viewPosition.z : viewPosition.z;
 }
 
-// World position -> froxel UVW through the given view and projection. False behind the camera or
-// outside the grid.
-bool apWorldToFroxelUvw(vec3 worldPos, mat4 worldToView, mat4 worldToProjection, Camera camera,
-                        AtmosphereArgs args, out vec3 uvw) {
+// World position -> froxel UVW through the given view and projection, unbounded: UVW may lie
+// outside [0, 1]. False only behind the camera.
+bool apWorldToFroxelUvwUnbounded(vec3 worldPos, mat4 worldToView, mat4 worldToProjection, Camera camera,
+                                 AtmosphereArgs args, out vec3 uvw) {
   uvw = vec3(0.0f);
   const vec3 viewPosition = mul(worldToView, vec4(worldPos, 1.0f)).xyz;
   const float forward = apForwardDistance(viewPosition, camera);
@@ -89,7 +89,15 @@ bool apWorldToFroxelUvw(vec3 worldPos, mat4 worldToView, mat4 worldToProjection,
     return false;
   }
   uvw = vec3(cameraNDCToScreenUV(camera, clip.xy / clip.w), apFroxelDepthToSlice(forward, args));
-  return all(uvw >= vec3(0.0f)) && all(uvw <= vec3(1.0f));
+  return true;
+}
+
+// World position -> froxel UVW through the given view and projection. False behind the camera or
+// outside the grid.
+bool apWorldToFroxelUvw(vec3 worldPos, mat4 worldToView, mat4 worldToProjection, Camera camera,
+                        AtmosphereArgs args, out vec3 uvw) {
+  return apWorldToFroxelUvwUnbounded(worldPos, worldToView, worldToProjection, camera, args, uvw)
+      && all(uvw >= vec3(0.0f)) && all(uvw <= vec3(1.0f));
 }
 
 bool apWorldToCurrentFroxelUvw(vec3 worldPos, Camera camera, AtmosphereArgs args, out vec3 uvw) {

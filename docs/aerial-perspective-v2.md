@@ -163,8 +163,11 @@ One participating medium, evaluated identically by both volumes:
   * **host injection** (optional): a host volume with the same layout adds its own local-light
     in-scatter (section 4.6).
   * **temporal**: reproject the froxel centre with the previous camera, trilinear history read,
-    weight `max(1 / (age + 1), 1 / aerialPerspectiveHistoryFrames)` (default 32 frames), reset on
-    out-of-frustum, camera cut, a change of Scene Shadows or any setting that moves the grid. The
+    weight `max(1 / (age + 1), 1 / aerialPerspectiveHistoryFrames)` (default 32 frames). A centre that
+    reprojects outside the previous grid's sides by at most `aerialPerspectiveEdgeHistoryMargin`
+    (default 0.15 of the screen) is clamped onto the grid and takes that edge history as a prior, its
+    age capped at `aerialPerspectiveRevealHistoryFrames` (default 4), so it re-converges in a few
+    frames instead of starting fresh. Reset on out-of-frustum (past that margin, or in depth), camera cut, a change of Scene Shadows or any setting that moves the grid. The
     fog settings do not reset it: the history holds lighting only. (The local light it stores is
     weighted with the medium's phase mixture at the sample, so a fog change re-weights it over the
     history length.)
