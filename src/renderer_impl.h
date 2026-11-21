@@ -125,6 +125,13 @@ struct Renderer::Impl {
   float resolveUnitsPerMeter() const;
   Vector3 cloudFrameCameraKm() const;
   void updateCloudInsideMoving();
+  void updateCloudWeatherJump();
+  // The cloud-shaping weather inputs of the last frame, and the frames left of the soft history reset
+  // a jump in them set (updateCloudWeatherJump).
+  static constexpr int kCloudWeatherKeySize = 16;
+  float    m_cloudWeatherKey[kCloudWeatherKeySize] = {};
+  bool     m_cloudWeatherKeyValid = false;
+  uint32_t m_cloudWeatherJumpFrames = 0u;
   // Frames left in which the camera counts as inside a cloud layer and moving (cloudMarchStride).
   uint32_t m_cloudInsideMovingFrames = 0u;
   static constexpr uint32_t kCloudInsideMovingHoldFrames = 60u;

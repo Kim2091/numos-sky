@@ -172,6 +172,15 @@ full-rate march's: about four times the quarter march's rays (the march dominate
 rebuild and fallback passes drop out), only while the condition holds. An explicit rate (1-3) is not
 overridden.
 
+**Weather jumps.** Only a camera jump, a skipped frame or a resize drops the history. A weather switch
+with no or a very short ease changes the cloud field within a frame or two, and the change test then
+shortens the history pixel by pixel: stale patches next to blocks of fresh fill. Each frame the
+renderer compares the inputs that shape the cloud field (coverage, type, density, heights, erosion,
+billow size, the layer switches) with the previous frame's; a step larger than an ease of about half a
+second moves in one frame (0.03 of a 0-1 field, 5 % of a density or size) sets a soft reset for
+`cloudWeatherJumpResetFrames` frames (default 4, 0 = off; screen pass bit 28): every history is capped
+at 2 samples and the empty-pixel skip and its flags pause. A gradual ease never trips it.
+
 **Switching.** A DLSS mode change changes the render resolution, which reallocates the cloud targets and starts
 a fresh history (the history is per render pixel; there is nothing valid to keep). A rate change at the same
 resolution (an option change) keeps the history: the resolve handles any lattice spacing, and N counts samples,

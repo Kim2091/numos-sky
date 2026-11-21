@@ -321,6 +321,11 @@ static const float kCloudEmptyTransmittance = 0.999f;
 // still view it is 0, so each pixel converges to its own marches; a reset history takes it at full
 // weight until the pixel has a sample's worth.
 static const float kCloudInterpolatedMovingWeight = 0.25f;
+// Screen pass bit 28: a weather jump (Renderer::Impl::updateCloudWeatherJump). For a few frames every
+// history is capped at kCloudWeatherJumpSamples and no pixel is flagged empty, so the whole image
+// re-converges together from the new weather instead of patch by patch.
+static const uint kCloudWeatherJumpBit = 0x10000000u;
+static const float kCloudWeatherJumpSamples = 2.0f;
 groupshared vec4 gs_cloudFresh[CLOUD_GROUP_Y][CLOUD_GROUP_X];
 groupshared vec4 gs_cloudFreshDepth[CLOUD_GROUP_Y][CLOUD_GROUP_X];
 groupshared float gs_cloudFreshFlash[CLOUD_GROUP_Y][CLOUD_GROUP_X];  // g_cloudFlashAccum of each march
@@ -901,6 +906,9 @@ CloudResolved cloudResolvePixel(uint2 pixelCoord, uint2 outputDim, float tSurfac
     const float cap = min(lerp(movingCap, max(args.cloudTemporalStillSamples, movingCap), h.stillness),
                           max(h.lagCapFrames * samplesPerFrame, 1.0f));
     float n = min(max(h.state.x, 0.0f), cap);
+    if ((args.cloudScreenInterleave & kCloudWeatherJumpBit) != 0u) {
+      n = min(n, kCloudWeatherJumpSamples);
+    }
     vec4 history = h.color;
     if (!all(isfinite(history)) || !all(isfinite(h.state.yz)) || !isfinite(n)) {
       n = 0.0f;
@@ -1361,7 +1369,9 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
       // where none in reach met cloud, one fetch of the texel's last state tells whether last frame
       // left it empty with an empty fresh neighbourhood too (state .w = 1). Then the pixel is written
       // empty without the history reprojection and the resolve.
-      const bool emptySkip = (args.cloudScreenInterleave & 0x400000u) != 0u;
+      // After a weather jump the skip and its flags pause, so a pixel the new weather fills is resolved.
+      const bool emptySkip = (args.cloudScreenInterleave & 0x400000u) != 0u
+                          && (args.cloudScreenInterleave & kCloudWeatherJumpBit) == 0u;
       if (emptySkip && !march && freshEmpty && args.cloudTemporalHistoryWeight > 0.0f
           && (args.cloudScreenInterleave & 0x20000u) != 0u) {
         const vec4 prevState = PrevCloudState.Load(int3(q, 0));

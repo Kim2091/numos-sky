@@ -1194,7 +1194,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // empty-pixel skip, bit 23 the split quarter march keeps to the one-pass tiles (schedule 2),
     // bit 24 the march's early exit, bit 25 the lighting LOD by distance (both also read by the
     // reflection dome bake), bit 26 the smoothed lag-cap gradient, bit 27 the stable in-cloud
-    // reprojection depth.
+    // reprojection depth, bit 28 the soft history reset after a weather jump.
     args.cloudScreenInterleave = (m_cloudTemporalHistoryValid ? (1u << 17u) : 0u)
       | (cloudQuarterMarchActive() ? (1u << 18u) : 0u)
       | (cloudSixteenthMarchActive() ? (1u << 19u) : 0u)
@@ -1204,7 +1204,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       | (m_settings.cloudMarchEarlyExit ? (1u << 24u) : 0u)
       | (m_settings.cloudLightingLodByDistance ? (1u << 25u) : 0u)
       | (m_settings.cloudTemporalSmoothLagGradient ? (1u << 26u) : 0u)
-      | (m_settings.cloudTemporalStableDepth ? (1u << 27u) : 0u);
+      | (m_settings.cloudTemporalStableDepth ? (1u << 27u) : 0u)
+      | (m_cloudWeatherJumpFrames > 0u ? (1u << 28u) : 0u);
     args.cloudTemporalInCloudMinFrames = float(std::clamp(m_settings.cloudTemporalInCloudMinFrames, 0, 64));
     args.cloudTemporalHistoryWeight = std::min(std::max(m_settings.cloudTemporalHistoryWeight, 0.0f), 0.98f);
     args.cloudTemporalStillSamples = float(std::clamp(m_settings.cloudTemporalStillSamples, 1, 1024));
@@ -2933,6 +2934,47 @@ void Renderer::Impl::updateCloudInsideMoving() {
   }
 }
 
+// A weather switch with no or a very short ease changes the cloud field in a frame or two. The screen
+// filter's change test then shortens the history pixel by pixel, which leaves patches of stale cloud
+// and blocks of fresh fill for a while. A jump in any of the inputs that shape the cloud field
+// (beyond what an ease of about half a second moves in one frame) sets a soft reset for
+// cloudWeatherJumpResetFrames frames: the screen pass caps every history at a couple of samples and
+// sets no empty-pixel flags (screen pass bit 28).
+void Renderer::Impl::updateCloudWeatherJump() {
+  const Settings& s = m_settings;
+  // Unit-free per-frame changes: coverage and type in their 0-1 range, densities and sizes relative.
+  auto relative = [](float a, float b, float floor) { return std::abs(a - b) / std::max(std::max(std::abs(a), std::abs(b)), floor); };
+  const float key[kCloudWeatherKeySize] = {
+    s.cloudEnabled ? 1.0f : 0.0f, s.cloudLayer2Enable ? 1.0f : 0.0f,
+    s.cloudCoverageMean, s.cloudCoverageSpread, s.cloudTypeMean, s.cloudTypeSpread,
+    s.cloudLayer2CoverageMean, s.cloudLayer2TypeMean, s.nubis3ErosionStrength,
+    s.cloudDensity, s.cloudLayer2DensityScale, s.cloudBaseHeightMeters, s.cloudDepthMeters,
+    s.cloudLayer2BaseHeightMeters, s.cloudLayer2DepthMeters, s.cloudBodyBillowSizeKm };
+  bool jump = false;
+  if (m_cloudWeatherKeyValid) {
+    const float* p = m_cloudWeatherKey;
+    constexpr float kAbsoluteJump = 0.03f;  // a 0-1 field: an ease of 0.5 s at 60 fps moves 1 / 30
+    constexpr float kRelativeJump = 0.05f;
+    jump = key[0] != p[0] || key[1] != p[1];
+    for (int i = 2; i <= 8; ++i) {
+      jump = jump || std::abs(key[i] - p[i]) > kAbsoluteJump;
+    }
+    jump = jump || relative(key[9], p[9], 0.01f) > kRelativeJump || relative(key[10], p[10], 0.01f) > kRelativeJump
+      || std::abs(key[11] - p[11]) > kRelativeJump * std::max(key[12], 100.0f)
+      || relative(key[12], p[12], 100.0f) > kRelativeJump
+      || std::abs(key[13] - p[13]) > kRelativeJump * std::max(key[14], 50.0f)
+      || relative(key[14], p[14], 50.0f) > kRelativeJump
+      || relative(key[15], p[15], 0.05f) > kRelativeJump;
+  }
+  std::copy(key, key + kCloudWeatherKeySize, m_cloudWeatherKey);
+  m_cloudWeatherKeyValid = true;
+  if (jump) {
+    m_cloudWeatherJumpFrames = static_cast<uint32_t>(std::clamp(s.cloudWeatherJumpResetFrames, 0, 30));
+  } else if (m_cloudWeatherJumpFrames > 0u) {
+    --m_cloudWeatherJumpFrames;
+  }
+}
+
 Vector3 Renderer::Impl::cloudFrameCameraKm() const {
   Vector3 camera = m_cameraWorldPosYUpKm;
   camera.y -= m_groundLevelYUpKm + m_settings.cloudVerticalOffsetWorldUnits / worldUnitsPerKm();
@@ -3959,6 +4001,8 @@ void Renderer::Impl::updateFrame(PassRecorder& rec, float deltaTimeSeconds) {
 
   // Before anything reads the march rate (cloudMarchStride).
   updateCloudInsideMoving();
+  // Before getCloudArgs sets the screen pass's soft-reset bit.
+  updateCloudWeatherJump();
 
   ensureCloudRenderRT(rec, m_inputs.renderWidth, m_inputs.renderHeight);
 
