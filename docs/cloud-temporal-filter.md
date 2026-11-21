@@ -212,7 +212,11 @@ kernel that rebuilds every pixel:
   - 2, split exact (default): full-precision fresh textures (`cloud_render_march_full`,
     `cloud_render_rebuild_full`, matching the groupshared values), and the rebuild gathers only cells
     from its pixel's tile of the one-pass schedule's shifted group grid. It gives exactly the one-pass
-    image;
+    image. A pixel whose history is short takes the wide fill, and inside one tile that fill is one
+    flat blur per 16x16-pixel tile: square blocks after a reset (seen after an instant weather switch).
+    With `cloudCrossTileFillShortHistory` (default on, screen pass bit 29) a pixel without a history,
+    during a weather jump, or whose last length at that pixel is under `kCloudTemporalFillSamples` (4)
+    gathers across tiles like schedule 1;
   - 3, diagnostic: schedule 1's cross-tile gather with schedule 2's full-precision textures, to tell
     the two differences between 1 and 2 apart.
 - **Full rate** marches every pixel in one pass.

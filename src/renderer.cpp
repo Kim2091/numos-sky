@@ -1194,7 +1194,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // empty-pixel skip, bit 23 the split quarter march keeps to the one-pass tiles (schedule 2),
     // bit 24 the march's early exit, bit 25 the lighting LOD by distance (both also read by the
     // reflection dome bake), bit 26 the smoothed lag-cap gradient, bit 27 the stable in-cloud
-    // reprojection depth, bit 28 the soft history reset after a weather jump.
+    // reprojection depth, bit 28 the soft history reset after a weather jump, bit 29 the cross-tile
+    // gather of short-history pixels in the exact split quarter march.
     args.cloudScreenInterleave = (m_cloudTemporalHistoryValid ? (1u << 17u) : 0u)
       | (cloudQuarterMarchActive() ? (1u << 18u) : 0u)
       | (cloudSixteenthMarchActive() ? (1u << 19u) : 0u)
@@ -1205,7 +1206,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       | (m_settings.cloudLightingLodByDistance ? (1u << 25u) : 0u)
       | (m_settings.cloudTemporalSmoothLagGradient ? (1u << 26u) : 0u)
       | (m_settings.cloudTemporalStableDepth ? (1u << 27u) : 0u)
-      | (m_cloudWeatherJumpFrames > 0u ? (1u << 28u) : 0u);
+      | (m_cloudWeatherJumpFrames > 0u ? (1u << 28u) : 0u)
+      | (m_settings.cloudCrossTileFillShortHistory ? (1u << 29u) : 0u);
     args.cloudTemporalInCloudMinFrames = float(std::clamp(m_settings.cloudTemporalInCloudMinFrames, 0, 64));
     args.cloudTemporalHistoryWeight = std::min(std::max(m_settings.cloudTemporalHistoryWeight, 0.0f), 0.98f);
     args.cloudTemporalStillSamples = float(std::clamp(m_settings.cloudTemporalStillSamples, 1, 1024));

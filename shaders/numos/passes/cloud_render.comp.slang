@@ -1260,6 +1260,17 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
       // The ray through the pixel's centre: the cell schedules' surface distance and the resolve's
       // history reprojection.
       CloudViewRay centerRay;
+      // The split quarter march's exact mode (bit 23) gathers only from its pixel's tile of the
+      // one-pass schedule. A pixel whose history is short takes the wide fill, and from one tile
+      // that is one flat blur per tile, which shows as blocks after a reset. With bit 29 such a pixel
+      // gathers across tiles like schedule 1: no history, a weather jump (bit 28), or last frame's
+      // length at this pixel under kCloudTemporalFillSamples.
+      bool exactTiles = (args.cloudScreenInterleave & 0x800000u) != 0u;
+      if (exactTiles && step != 0u && (args.cloudScreenInterleave & 0x20000000u) != 0u) {
+        exactTiles = (args.cloudScreenInterleave & 0x20000u) != 0u
+                  && (args.cloudScreenInterleave & kCloudWeatherJumpBit) == 0u
+                  && PrevCloudState.Load(int3(q, 0)).x >= kCloudTemporalFillSamples;
+      }
       if (step != 0u) {
         centerRay = cloudViewRay(pixelCoord, outputDim, vec2(0.0f), lensSlot, args);
         if (!fullRate) {
@@ -1281,7 +1292,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
               }
               // The split quarter march's exact mode (bit 23) keeps to the one-pass quarter
               // schedule's shifted group tiles, so it gives that schedule's image.
-              if ((args.cloudScreenInterleave & 0x800000u) != 0u && any((c + tileShift) / int2(CLOUD_GROUP_X, CLOUD_GROUP_Y)
+              if (exactTiles && any((c + tileShift) / int2(CLOUD_GROUP_X, CLOUD_GROUP_Y)
                                     != (qCell + tileShift) / int2(CLOUD_GROUP_X, CLOUD_GROUP_Y))) {
                 continue;
               }
