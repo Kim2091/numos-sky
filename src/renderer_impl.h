@@ -295,6 +295,7 @@ struct Renderer::Impl {
   Texture  m_apFroxelLighting[2];  // history ping-pong: RGB local light, A sun visibility
   Texture  m_apFroxelAux[2];       // R sky visibility, G age, B local-light visibility, A sun visibility
   Texture  m_apLightInjection;     // host-written local light, same grid
+  Texture  m_apTileDepth;          // per froxel column: the deepest surface of its screen tile
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
   uint32_t m_apHistoryIndex = 0u;  // the pair holding the latest result
   // The aux volume the outputs name: the latest result, or the spare one holding its filtered copy.

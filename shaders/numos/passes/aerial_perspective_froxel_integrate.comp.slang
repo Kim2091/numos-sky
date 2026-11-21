@@ -52,11 +52,9 @@ SamplerState cloudSampler;
 layout(binding = AP_INTEGRATE_OUTPUT, rgba16f)
 RWTexture3D<float4> nearScatterOutput;
 
-layout(binding = AP_INTEGRATE_LINEAR_VIEW_Z)
-Texture2D<float> sceneLinearViewZ;
-
-layout(binding = AP_INTEGRATE_SURFACE_ARGS)
-ConstantBuffer<ApSurfaceArgs> surfaceArgs;
+// The deepest visible surface of each column's screen tile (aerial_perspective_tile_depth).
+layout(binding = AP_INTEGRATE_TILE_DEPTH)
+Texture2D<float> tileDepth;
 
 // [0]: the number of columns whose screen tile shows the sky or a surface past the froxel range, the
 // pixels the composite takes the far field for. The renderer reads it back to skip far-field updates
@@ -88,7 +86,7 @@ void main(uint2 column : SV_DispatchThreadID) {
   const uint slices = max(args.apFroxelSlices, 1u);
   float startWorld = 0.0f;
   const float debugVisibility = apDebugZeroesSunAndSky(args) ? 0.0f : 1.0f;
-  const float tileForward = apTileSurfaceForward(sceneLinearViewZ, surfaceArgs, column, args);
+  const float tileForward = tileDepth.Load(int3(column, 0));
   if (tileForward > args.apFroxelRange) {
     InterlockedAdd(farUsage[0], 1u);
   }
@@ -110,7 +108,7 @@ void main(uint2 column : SV_DispatchThreadID) {
     neighborLimit[tap] = -1.0f;
     if (all(abs(offset) <= skyRadius) && all(neighbor >= 0) && all(neighbor < grid)) {
       neighborLimit[tap] = all(offset == 0) ? tileLimit
-        : apSurfaceSampleLimit(apTileSurfaceForward(sceneLinearViewZ, surfaceArgs, uint2(neighbor), args), args);
+        : apSurfaceSampleLimit(tileDepth.Load(int3(neighbor, 0)), args);
     }
   }
 

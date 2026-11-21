@@ -240,8 +240,11 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
   also traces its own camera ray to the sample point, against the same opaque TLAS and flags as its
   visibility rays. A hit moves the sample to the same offset in front of the hit. Views 9 and 10
   (4.9) show the clamp and the guard at work.
-* **Integration.** Per column, the deepest valid depth over the column's screen tile (every pixel;
-  any sky pixel means no limit). Slices that start past it (minus the same offset) carry the
+* **Tile depth** (`aerial_perspective_tile_depth`, one thread per column). Per column, the deepest
+  valid depth over the column's screen tile (every pixel; any sky pixel, or no host depth, means no
+  limit: `kApNoSurface`), written to an R32F texture the size of the grid's XY (130 KB at 1080p).
+  The integration, its sky filter and the composite read one texel per column from it.
+* **Integration.** Per column, the tile depth. Slices that start past it (minus the same offset) carry the
   visibility of the last slice in front of it, so the cumulative volume stays continuous for the
   neighboring columns' filtered reads. The integration up to a pixel never read past the slice
   holding the pixel's depth (`apCumulativeSliceCoord` blends slice k-1 with k); that is unchanged.
@@ -267,11 +270,12 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
   integration was considered and left out: in a sealed room the visibility is now exactly 0, so
   there is nothing left to boil, and outdoors a 3x3 filter widens every shaft and shadow edge by a
   froxel (8 px) while a clamp against binary per-frame samples does nothing.
-* **Cost.** No new pass. The lighting pass reads one depth texel per froxel (3.1 M) and traces one
+* **Cost.** The lighting pass reads one depth texel per froxel (3.1 M) and traces one
   short first-hit guard ray for each sample near or behind a surface. Indoors that is most froxels
   past the first walls (up to ~2-3 M rays at 1080p, each no longer than the distance to the wall);
-  outdoors, the ground and objects in the lower part of the view. The integration reads its tile's
-  pixels once per column (the render resolution, 2.1 M at 1080p).
+  outdoors, the ground and objects in the lower part of the view. The tile depth pass reads every
+  pixel once (the render resolution, 2.1 M at 1080p); the integration and its sky filter read one
+  texel per column and neighbor instead of the neighbors' whole tiles.
   The two passes move from `beginFrame` to `dispatchPostDepth`; the far LUT and the light cull stay
   in `beginFrame`. Between the two calls `FrameOutputs` still names the previous frame's near-field
   textures.
@@ -311,7 +315,7 @@ It depends on sun, altitude and clouds, so it is rebuilt every frame; at ~0.8 M 
 it costs a small fraction of the old volume.
 
 Only the host's composite reads it, and only for pixels that miss or lie past the froxel range. The
-integration pass counts the froxel columns whose screen tile holds such a pixel (`apTileSurfaceForward`
+integration pass counts the froxel columns whose screen tile holds such a pixel (tile depth
 beyond `apFroxelRange`) and the count comes back through a three-slot readback ring. After 30 read-back
 frames without one (an interior, or a view at the ground) the LUT is rebuilt only every 8th frame, and
 every frame again as soon as a count is non-zero. The view that next needs it therefore starts from a
@@ -478,7 +482,8 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | light cull | 30 x 17 x 96 clusters, only with lights | light list scan | 0 |
 | froxel lighting | 3.11 M | 1 depth texel, reprojection + 2 history taps, a luminance CDF pick over <= 16 lights | 3.11 M environment + 1 per lit froxel |
 | froxel filter (lights in view, shadows on) | 3.11 M | 9 aux taps at radius 1 (25 at 2) | 0 |
-| froxel integrate | 32.4 K columns | its tile's depth texels (64), 96 slices x (2 LUT taps + 1 D_sun tap + fog) | 0 |
+| tile depth | 32.4 K columns | its tile's depth texels (64) | 0 |
+| froxel integrate | 32.4 K columns | 1 + 8 tile depth texels, 96 slices x (2 LUT taps + 1 D_sun tap + fog + 9 sky taps) | 0 |
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
 | composite | per pixel | 2 near taps + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile | 0 |
 

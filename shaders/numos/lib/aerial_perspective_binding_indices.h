@@ -48,9 +48,14 @@
 #define AP_INTEGRATE_CLOUD_SHADOW_MAP    7
 #define AP_INTEGRATE_CLOUD_SAMPLER       8
 #define AP_INTEGRATE_OUTPUT              9
-#define AP_INTEGRATE_LINEAR_VIEW_Z       10
-#define AP_INTEGRATE_SURFACE_ARGS        11
+#define AP_INTEGRATE_TILE_DEPTH          10
 #define AP_INTEGRATE_FAR_USAGE           12
+
+// aerial_perspective_tile_depth: the deepest visible surface of every froxel column's screen tile.
+#define AP_TILE_DEPTH_ATMOSPHERE_ARGS    0
+#define AP_TILE_DEPTH_SURFACE_ARGS       1
+#define AP_TILE_DEPTH_LINEAR_VIEW_Z      2
+#define AP_TILE_DEPTH_OUTPUT             3
 
 // aerial_perspective_froxel_filter: this frame's aux volume with the local-light visibility filtered.
 #define AP_FILTER_ARGS                   0
