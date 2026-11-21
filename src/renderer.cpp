@@ -2220,6 +2220,23 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   }
   rec.barrier();
 
+  // ---- local-light visibility filter: current aux -> the spare one ----
+  // The spare volume held the history this frame's lighting pass has just read, so it is free until
+  // the next lighting pass writes it. The outputs name the filtered copy; the next frame's history
+  // stays the unfiltered current volume.
+  const uint32_t localFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightFilterRadius, 0, 2));
+  m_apAuxOutputIndex = current;
+  if (localFilterRadius > 0u && args.apLocalLightCount != 0u && args.apLocalLightShadows != 0u && m_inputs.opaqueTlas != 0) {
+    GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
+    const uint32_t filterArgs[4] = { localFilterRadius, grid.x, grid.y, grid.z };
+    rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));
+    rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);
+    rec.bindTexture(AP_FILTER_OUTPUT, m_apFroxelAux[m_apHistoryIndex]);
+    rec.setPass(PassId::aerial_perspective_froxel_filter);
+    rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
+    m_apAuxOutputIndex = m_apHistoryIndex;
+  }
+
   // ---- froxel integration ----
   // The integration also counts the columns whose pixels take the far field. The next beginFrame
   // copies the count out and clears the counter (dispatchAerialPerspective).
@@ -3854,7 +3871,7 @@ void Renderer::Impl::publishOutputs() {
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;
-  o.apFroxelAux = m_apFroxelAux[m_apHistoryIndex].handle;
+  o.apFroxelAux = m_apFroxelAux[m_apAuxOutputIndex].handle;
   o.apLightInjection = m_apLightInjection.handle;
   o.groundLevelWorldUnits = m_groundLevelWorldUnits;
   o.luxPerUnit = luxPerUnit(m_settings);

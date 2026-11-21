@@ -12,7 +12,7 @@
 // the froxel's history:
 //   * one environment ray, alternating per froxel and frame between the sun (scene visibility of
 //     the sun) and the sky (a cosine-distributed upper-hemisphere ray: how much sky the point sees);
-//   * one local light, chosen by RIS from the froxel's cull cluster, with one shadow ray;
+//   * one local light from the froxel's cull cluster, picked by unshadowed luminance, with one shadow ray;
 //   * the host's local-light injection, if it supplies one.
 // Only lighting is stored, never the medium: cloud shadow, sun transmittance, phase and density are
 // smooth and analytic and are applied every frame by the integration pass, so they never lag.
@@ -87,13 +87,6 @@ uint apHash(uint x) {
   return x;
 }
 
-float apRandom(inout uint state) {
-  state = state * 747796405u + 2891336453u;
-  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-  word = (word >> 22u) ^ word;
-  return float(word >> 8) * (1.0f / 16777216.0f);
-}
-
 // Point n of the R2 sequence (the golden ratio in 2D) under a per-froxel rotation, in 32-bit fixed
 // point so that it keeps its precision at any frame count.
 vec2 apR2(uint n, uint2 seed) {
@@ -144,7 +137,6 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   }
 
   const vec3 gridSize = vec3(args.apFroxelSizeX, args.apFroxelSizeY, args.apFroxelSlices);
-  uint rng = apHash(froxel.x + apHash(froxel.y + apHash(froxel.z + apHash(args.apFrameIndex))));
 
   // Jitter inside the froxel: a per-froxel offset into the R3 sequence, so successive frames cover
   // the cell evenly and neighbours stay decorrelated.
@@ -261,9 +253,9 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   }
 #endif
 
-  // ---- local lights: one RIS pick from the cluster, one shadow ray ----
+  // ---- local lights: one pick from the cluster, one shadow ray ----
   vec3 localSample = vec3(0.0f);
-  // RIS picks a light in proportion to its unshadowed luminance, so the picked light's visibility
+  // The pick follows each light's unshadowed luminance, so the picked light's visibility
   // alone is an unbiased sample of the luminance-weighted visibility of the whole cluster.
   float localVisibility = age < 1.0f ? 1.0f : previousAux.b;
   bool localSampled = false;
@@ -272,24 +264,43 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const uint count = min(aerialPerspectiveLightClusters[clusterOffset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);
     if (count != 0u) {
       const ApPhaseMix phaseMix = apPhaseMixAt(apSampleMedium(samplePos, args));
-      // Weighted reservoir sampling over the cluster, target = unshadowed luminance.
+      // One light picked in proportion to its unshadowed luminance, by inverting the cluster's CDF with
+      // the froxel's own golden-ratio sequence over frames. Successive frames then pick each light in
+      // close to its exact share, where independent random picks left the luminance-weighted
+      // visibility noisy wherever lights are partly shadowed.
+      float lightWeights[AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER];
       float weightSum = 0.0f;
-      vec3 chosenRadiance = vec3(0.0f);
-      float chosenWeight = 0.0f;
-      uint chosenIndex = 0u;
       for (uint slot = 0u; slot < count; ++slot) {
         const uint lightIndex = aerialPerspectiveLightClusters[clusterOffset + 1u + slot];
         const vec3 radiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[lightIndex], samplePos,
                                                              viewDirWorld, phaseMix, args);
         const float w = dot(radiance, vec3(0.2126f, 0.7152f, 0.0722f));
-        if (!(w > 0.0f)) {
-          continue;
+        lightWeights[slot] = w > 0.0f ? w : 0.0f;
+        weightSum += lightWeights[slot];
+      }
+      vec3 chosenRadiance = vec3(0.0f);
+      float chosenWeight = 0.0f;
+      uint chosenIndex = 0u;
+      if (weightSum > 0.0f) {
+        const uint lightHash = apHash(froxel.x * 3266489917u ^ froxel.y * 668265263u ^ froxel.z * 374761393u);
+        const float u = float((lightHash + args.apFrameIndex * 2654435769u) >> 8u) * (1.0f / 16777216.0f);
+        const float target = u * weightSum;
+        float cumulative = 0.0f;
+        uint chosenSlot = count;
+        for (uint slot = 0u; slot < count; ++slot) {
+          if (lightWeights[slot] > 0.0f) {
+            chosenSlot = slot;
+            cumulative += lightWeights[slot];
+            if (target < cumulative) {
+              break;
+            }
+          }
         }
-        weightSum += w;
-        if (apRandom(rng) * weightSum < w) {
-          chosenRadiance = radiance;
-          chosenWeight = w;
-          chosenIndex = lightIndex;
+        if (chosenSlot < count) {
+          chosenIndex = aerialPerspectiveLightClusters[clusterOffset + 1u + chosenSlot];
+          chosenWeight = lightWeights[chosenSlot];
+          chosenRadiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[chosenIndex], samplePos,
+                                                          viewDirWorld, phaseMix, args);
         }
       }
       if (chosenWeight > 0.0f) {

@@ -50,3 +50,8 @@
 #define AP_INTEGRATE_LINEAR_VIEW_Z       10
 #define AP_INTEGRATE_SURFACE_ARGS        11
 #define AP_INTEGRATE_FAR_USAGE           12
+
+// aerial_perspective_froxel_filter: this frame's aux volume with the local-light visibility filtered.
+#define AP_FILTER_ARGS                   0
+#define AP_FILTER_INPUT                  1
+#define AP_FILTER_OUTPUT                 2

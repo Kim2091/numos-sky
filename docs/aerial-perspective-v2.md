@@ -133,6 +133,14 @@ One participating medium, evaluated identically by both volumes:
   * **local lights**: weighted reservoir sampling over the froxel's light cluster (up to 16 lights
     per cluster, target = unshadowed phase-weighted luminance), one shadow ray to the chosen light
     (stops at the emitter surface), estimate `f / p`. Clusters with no lights cost nothing.
+    The pick inverts the cluster's luminance CDF with the froxel's own golden-ratio sequence over
+    frames instead of an independent random number, so successive frames pick each light in close to
+    its exact share. The lamp glow reads its shadowing (Aux.B) from a filtered copy: the
+    `aerial_perspective_froxel_filter` pass writes the aux volume into the spare history volume,
+    whose history this frame's lighting pass has already read, with B averaged under a tent of
+    `aerialPerspectiveLocalLightFilterRadius` froxels (default 1) over the same slice. The lighting
+    pass's history stays unfiltered, so the filter never feeds back. It runs only with local-light
+    shadows on and lights in view.
   * **host injection** (optional): a host volume with the same layout adds its own local-light
     in-scatter (section 4.6).
   * **temporal**: reproject the froxel centre with the previous camera, trilinear history read,
@@ -253,7 +261,7 @@ writes one extra per-tile list over the whole range): equiangular quadrature alo
 the real medium, phase, spot shaping, closed-form transmittance from the camera and the froxel
 grid's local-light visibility. In angle the 1/d^2 cancels the Jacobian, so 8 taps are near exact
 however close the ray passes the lamp, with no banding and no noise. The grid supplies only the
-shadowing, as a luminance-weighted visibility in Aux.B: RIS picks lights by unshadowed luminance, so
+shadowing, as a luminance-weighted visibility in Aux.B: the pick follows unshadowed luminance, so
 the picked light's 0/1 visibility is an unbiased sample of it. The lighting pass still stores the
 shadowed RGB estimate for `numosAirSegment`.
 
@@ -442,7 +450,8 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | Pass | Threads | Per thread | Rays / frame |
 | --- | --- | --- | --- |
 | light cull | 30 x 17 x 96 clusters, only with lights | light list scan | 0 |
-| froxel lighting | 3.11 M | 1 depth texel, reprojection + 2 history taps, RIS over <= 16 lights | 3.11 M environment + 1 per lit froxel |
+| froxel lighting | 3.11 M | 1 depth texel, reprojection + 2 history taps, a luminance CDF pick over <= 16 lights | 3.11 M environment + 1 per lit froxel |
+| froxel filter (lights in view, shadows on) | 3.11 M | 9 aux taps at radius 1 (25 at 2) | 0 |
 | froxel integrate | 32.4 K columns | its tile's depth texels (64), 96 slices x (2 LUT taps + 1 D_sun tap + fog) | 0 |
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
 | composite | per pixel | 2 near taps + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile | 0 |

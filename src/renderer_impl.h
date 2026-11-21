@@ -296,6 +296,8 @@ struct Renderer::Impl {
   Texture  m_apLightInjection;     // host-written local light, same grid
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
   uint32_t m_apHistoryIndex = 0u;  // the pair holding the latest result
+  // The aux volume the outputs name: the latest result, or the spare one holding its filtered copy.
+  uint32_t m_apAuxOutputIndex = 0u;
   bool     m_apHistoryValid = false;
   uint32_t m_apLastFrame = UINT32_MAX - 1u;  // frame index of the last froxel lighting dispatch
   // Set up by beginFrame, dispatched by dispatchPostDepth once linear view Z exists.
