@@ -349,9 +349,15 @@ static const float kCloudTemporalFarKm = 400.0f;  // stand-in depth for cloudles
 // history's own local gradient (over 4 px, so its noise barely counts): about a pixel at a cloud
 // edge, many pixels across smooth in-cloud glow, where the extra averaging is what keeps the noise
 // down while flying through fog.
+//
+// The gradient is read from the history, which inside the deck is itself short and noisy, so its
+// noise would shorten the history further. With screen pass bit 26 (cloudTemporalSmoothLagGradient)
+// each of its four taps averages three texels across the axis it measures, and the allowed lag
+// reaches kCloudTemporalMaxLagPixelsSmooth; args.cloudTemporalInCloudMinFrames floors the cap.
 static const float kCloudTemporalLagErrorTolerance = 0.02f;  // relative radiance (or opacity) error
 static const float kCloudTemporalMinLagPixels = 1.0f;
 static const float kCloudTemporalMaxLagPixels = 16.0f;
+static const float kCloudTemporalMaxLagPixelsSmooth = 64.0f;
 static const float kCloudTemporalAmbiguityFloorPixels = 0.25f;  // below this, no cap
 
 float cloudLuminance(vec3 rgb) {
@@ -471,13 +477,24 @@ bool cloudPreviousScreenUv(CloudViewRay ray, vec3 worldPoint, out vec2 prevUv) {
   return true;
 }
 
+// One gradient tap of last frame's output at `texel` + `offset`: the texel itself, or with `smooth`
+// the mean of it and its two neighbors along `across`.
+vec4 cloudHistoryGradientTap(int2 texel, int2 offset, int2 across, bool smooth, int2 maxTexel) {
+  const vec4 center = loadPrevCloudRender(clamp(texel + offset, int2(0), maxTexel));
+  if (!smooth) {
+    return center;
+  }
+  return (center + loadPrevCloudRender(clamp(texel + offset + across, int2(0), maxTexel))
+                 + loadPrevCloudRender(clamp(texel + offset - across, int2(0), maxTexel))) * (1.0f / 3.0f);
+}
+
 // Largest local rate of change, per pixel, of last frame's output around `texel`: relative for the
 // radiance, absolute for the transmittance.
-float cloudHistoryGradient(int2 texel, int2 maxTexel) {
-  const vec4 xp = loadPrevCloudRender(clamp(texel + int2(2, 0), int2(0), maxTexel));
-  const vec4 xm = loadPrevCloudRender(clamp(texel - int2(2, 0), int2(0), maxTexel));
-  const vec4 yp = loadPrevCloudRender(clamp(texel + int2(0, 2), int2(0), maxTexel));
-  const vec4 ym = loadPrevCloudRender(clamp(texel - int2(0, 2), int2(0), maxTexel));
+float cloudHistoryGradient(int2 texel, int2 maxTexel, bool smooth) {
+  const vec4 xp = cloudHistoryGradientTap(texel, int2(2, 0), int2(0, 1), smooth, maxTexel);
+  const vec4 xm = cloudHistoryGradientTap(texel, int2(-2, 0), int2(0, 1), smooth, maxTexel);
+  const vec4 yp = cloudHistoryGradientTap(texel, int2(0, 2), int2(1, 0), smooth, maxTexel);
+  const vec4 ym = cloudHistoryGradientTap(texel, int2(0, -2), int2(1, 0), smooth, maxTexel);
   const float lum = 0.25f * (cloudLuminance(xp.rgb) + cloudLuminance(xm.rgb)
                              + cloudLuminance(yp.rgb) + cloudLuminance(ym.rgb));
   const vec2 gLum = vec2(cloudLuminance(xp.rgb) - cloudLuminance(xm.rgb),
@@ -607,11 +624,14 @@ bool cloudTemporalHistory(uint2 pixelCoord, uint2 outputDim, CloudViewRay ray, v
     h.state.y = max(h.state.y + cloudLuminance(h.color.rgb) - before, 0.0f);
   }
   if (ambiguityPx > 0.0f) {
+    const bool smooth = (args.cloudScreenInterleave & 0x4000000u) != 0u;
     const float lagPx = clamp(kCloudTemporalLagErrorTolerance
-                                / max(cloudHistoryGradient(int2(round(texelF)), maxTexel), 1e-6f),
-                              kCloudTemporalMinLagPixels, kCloudTemporalMaxLagPixels);
-    // The exponential weight w = lagPx / (lagPx + ambiguityPx) as a length: 1 / (1 - w) frames.
-    h.lagCapFrames = 1.0f + lagPx / ambiguityPx;
+                                / max(cloudHistoryGradient(int2(round(texelF)), maxTexel, smooth), 1e-6f),
+                              kCloudTemporalMinLagPixels,
+                              smooth ? kCloudTemporalMaxLagPixelsSmooth : kCloudTemporalMaxLagPixels);
+    // The exponential weight w = lagPx / (lagPx + ambiguityPx) as a length: 1 / (1 - w) frames, at
+    // least the in-cloud floor.
+    h.lagCapFrames = max(1.0f + lagPx / ambiguityPx, args.cloudTemporalInCloudMinFrames);
   }
   return true;
 }

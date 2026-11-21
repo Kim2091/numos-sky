@@ -56,8 +56,13 @@ colour and depth histories):
   - resampled (camera or wind moving: the reprojection lands off texel centres, every bilinear resample
     blurs) at about `1 / (1 - cloudTemporalHistoryWeight)` frames, converted to samples by the
     effective samples a frame (`(1 + (A - 1) * 0.25) / A` for cell area A), the old filter's time constant;
-  - inside the deck also by the motion-ambiguity lag cap (unchanged, now a length in frames
-    `1 + lag / ambiguity`).
+  - inside the deck also by the motion-ambiguity lag cap, a length in frames `1 + lag / ambiguity`
+    with `lag = 0.02 / gradient` pixels from the history's local gradient. Inside the deck the history
+    is itself short, so a raw gradient's noise would shorten it further and the cap collapsed to one or
+    two samples at speed (blotchy noise while moving through cloud or ground fog). With
+    `cloudTemporalSmoothLagGradient` (default on, screen pass bit 26) each gradient tap averages three
+    texels across its axis and the lag may reach 64 pixels instead of 16; `cloudTemporalInCloudMinFrames`
+    (default 6, 0 = off) floors the cap in frames.
 - **A fast history** (`kCloudTemporalFastSamples` = 4) of luminance and transmittance, fed the same values
   with the same weights.
 

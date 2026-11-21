@@ -120,6 +120,11 @@ namespace {
     args.lightningEnvelopePrevious   = 0.0f;
     // Interleave words carry this frame's phase; no bake reads them.
     args.cloudScreenInterleave         = 0u;
+    // The last row: the haze's tile light cap and upsample tolerance, the screen clouds' in-cloud
+    // history floor. Read only by their own passes and the composites.
+    args.apLocalLightTileMaxCount      = 0u;
+    args.apUpsampleDepthTolerance      = 0.0f;
+    args.cloudTemporalInCloudMinFrames = 0.0f;
     args.cloudReprojectDepthTolerance  = 0.0f;
     args.cloudDomeInterleave           = 0u;
     // Detail LOD applies to the view march only; the bakes pass lod 0 themselves.
@@ -1188,7 +1193,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // cells are 4x4 (sixteenth), bit 21 the quarter march runs in separate passes, bit 22 the
     // empty-pixel skip, bit 23 the split quarter march keeps to the one-pass tiles (schedule 2),
     // bit 24 the march's early exit, bit 25 the lighting LOD by distance (both also read by the
-    // reflection dome bake).
+    // reflection dome bake), bit 26 the smoothed lag-cap gradient.
     args.cloudScreenInterleave = (m_cloudTemporalHistoryValid ? (1u << 17u) : 0u)
       | (cloudQuarterMarchActive() ? (1u << 18u) : 0u)
       | (cloudSixteenthMarchActive() ? (1u << 19u) : 0u)
@@ -1196,7 +1201,9 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       | (cloudQuarterSplitValidation() ? (1u << 23u) : 0u)
       | (m_settings.cloudEmptyPixelSkip ? (1u << 22u) : 0u)
       | (m_settings.cloudMarchEarlyExit ? (1u << 24u) : 0u)
-      | (m_settings.cloudLightingLodByDistance ? (1u << 25u) : 0u);
+      | (m_settings.cloudLightingLodByDistance ? (1u << 25u) : 0u)
+      | (m_settings.cloudTemporalSmoothLagGradient ? (1u << 26u) : 0u);
+    args.cloudTemporalInCloudMinFrames = float(std::clamp(m_settings.cloudTemporalInCloudMinFrames, 0, 64));
     args.cloudTemporalHistoryWeight = std::min(std::max(m_settings.cloudTemporalHistoryWeight, 0.0f), 0.98f);
     args.cloudTemporalStillSamples = float(std::clamp(m_settings.cloudTemporalStillSamples, 1, 1024));
     args.cloudReprojectDepthTolerance = std::max(m_settings.cloudHistoryDepthTolerance, 0.0f);
