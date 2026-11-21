@@ -410,7 +410,12 @@ map covering ~100 km) would drop in here unchanged.
 
 ### 4.7 Path tracer API (`numos_host.slangh`)
 
-* `numosApplyAerialPerspective(...)`: the composite rule above, for primary hits and misses.
+* `numosApplyAerialPerspective(...)`: the composite rule above, for primary hits and misses. It is
+  `numosEvaluateAir` (everything that depends only on the pixel's ray and distance: near field, lamp
+  glow, fog, far field, returned as a `NumosAirComposite`) followed by `numosApplyAir` (laying that
+  over a radiance, with the host's throughput, volumetrics attenuation and cloud layer), then the
+  debug view. A host that composites several layers of one pixel evaluates once and applies per
+  layer.
 * `numosAerialPerspectiveAlongRay(dirWorld, distanceWorld, ...)`: far LUT + fog for any direction
   from the camera, returning in-scatter and RGB transmittance. For reflections and other secondary
   rays whose origin is near the camera, and for clouds.
