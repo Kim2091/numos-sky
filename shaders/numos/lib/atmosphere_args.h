@@ -393,6 +393,13 @@ struct AtmosphereArgs {
   // settings, so the night sky keeps its physical light.
   vec3 nightSkyIlluminance;
   float padNightSky0;
+
+  // Lights one screen tile's glow list may hold (rtx.atmosphere.aerialPerspectiveLocalLightTileMaxCount,
+  // clamped to AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE by the cull pass).
+  uint  apLocalLightTileMaxCount;
+  uint  padAp0;
+  uint  padAp1;
+  uint  padAp2;
 };
 
 NUMOS_SHARED_END

@@ -83,6 +83,8 @@ NUMOS_SETTING(bool, aerialPerspectiveLocalLightShadows, true, "rtx.atmosphere.ae
   "Traces a shadow ray from each froxel toward the local light it sampled. Without it, a lamp lights the fog on both sides of the wall it stands behind. With it, light through a doorway casts a real shaft. Needs ray-traced scene geometry.")
 NUMOS_SETTING(int32_t, aerialPerspectiveLocalLightMaxCount, 256, "rtx.atmosphere.aerialPerspectiveLocalLightMaxCount", 0, 4096, 0,
   "The maximum number of scene lights the near-field haze uses per frame. The lights that can glow brightest in view are kept. Lower it to save GPU time in scenes with very many lights.")
+NUMOS_SETTING(int32_t, aerialPerspectiveLocalLightTileMaxCount, 64, "rtx.atmosphere.aerialPerspectiveLocalLightTileMaxCount", 1, 64, 0,
+  "The most lights whose glow any 64x64-pixel screen tile draws (8x8 froxels at the default froxel size). The brightest lights are kept. When more lights than this reach a tile, the dimmer ones are left out there and pop at the tile's border. Each light in a tile costs every pixel of the tile a few taps, so lower it only to save GPU time in scenes packed with lamps.")
 NUMOS_SETTING(float, aerialPerspectiveLocalLightCutoff, 0.002f, "rtx.atmosphere.aerialPerspectiveLocalLightCutoff", 0.0f, NUMOS_NO_MAX, 0,
   "The glow brightness below which a light counts as not reaching a point. Each light's reach is sized from its own power, so a torch stops after a few metres and a floodlight reaches much further. Lower it if bright lights visibly stop lighting the fog at a fixed distance. Raise it to save GPU time.")
 NUMOS_SETTING(bool, aerialPerspectiveSceneShadow, true, "rtx.atmosphere.aerialPerspectiveSceneShadow", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,

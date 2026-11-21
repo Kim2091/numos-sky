@@ -1276,6 +1276,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apLocalLightTilesX = (grid.x + AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE - 1u) / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE;
     args.apLocalLightTilesY = (grid.y + AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE - 1u) / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE;
     args.apLocalLightIntensity = std::max(m_settings.aerialPerspectiveLocalLightIntensity, 0.0f);
+    args.apLocalLightTileMaxCount = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightTileMaxCount, 1,
+      static_cast<int>(AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)));
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
   }
 
@@ -2135,8 +2137,9 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   // ---- light cull: every cluster's count is written whenever there are lights ----
   const uint32_t tilesX = args.apLocalLightTilesX;
   const uint32_t tilesY = args.apLocalLightTilesY;
-  // Per-slice clusters, then one per-tile list over the whole range (the composite's).
-  const uint32_t requiredUints = tilesX * tilesY * (grid.z + 1u) * AERIAL_PERSPECTIVE_LIGHT_CLUSTER_STRIDE;
+  // Per-slice clusters, then one longer per-tile list over the whole range (the composite's).
+  const uint32_t requiredUints = tilesX * tilesY
+    * (grid.z * AERIAL_PERSPECTIVE_LIGHT_CLUSTER_STRIDE + AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE);
   if (!m_apLightClusterBuffer.isValid() || m_apLightClusterCapacity < requiredUints) {
     replaceBuffer(rec, m_apLightClusterBuffer, createBuffer(rec, "Atmosphere AP Light Clusters",
       BufferUsage::Structured, sizeof(uint32_t) * requiredUints));

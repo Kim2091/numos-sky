@@ -264,7 +264,8 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
 A lamp's glow falls off as 1/d^2, far faster than a froxel is wide, so through the grid it showed
 the 8 px cells. The glow is therefore not integrated into the grid. The composite evaluates it per
 pixel (`apLocalLightAirlight`) for every light in the pixel's 8x8-froxel screen tile (the cull pass
-writes one extra per-tile list over the whole range): equiangular quadrature along the pixel's ray
+writes one extra per-tile list over the whole range, of up to `aerialPerspectiveLocalLightTileMaxCount`
+lights, default and most 64, the brightest kept; a per-slice cluster holds 16): equiangular quadrature along the pixel's ray
 (Kulla & Fajardo 2012), 8 fixed midpoint taps in angle around the ray's closest approach, each with
 the real medium, phase, spot shaping, closed-form transmittance from the camera and the froxel
 grid's local-light visibility. In angle the 1/d^2 cancels the Jacobian, so 8 taps are near exact
