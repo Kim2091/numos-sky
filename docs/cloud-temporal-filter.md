@@ -164,6 +164,14 @@ magnification tests, so the cost stops growing with the render resolution. At 25
 0.6M turns the quarter march into the sixteenth, which smears cloud edges in fast flight; that is
 why it is off by default.
 
+**Inside a cloud layer.** While the camera is inside either layer's slab and moving (at least 1 cm
+a frame, as the cloud anchor's speed average sees it), and for 60 frames after, Auto marches at full
+rate (`cloudFullRateInsideCloud`, default on). There every pixel is volumetric and the lag cap keeps
+the history short, so a quarter march leaves about one own sample per pixel. The cost is the
+full-rate march's: about four times the quarter march's rays (the march dominates the pass; the
+rebuild and fallback passes drop out), only while the condition holds. An explicit rate (1-3) is not
+overridden.
+
 **Switching.** A DLSS mode change changes the render resolution, which reallocates the cloud targets and starts
 a fresh history (the history is per render pixel; there is nothing valid to keep). A rate change at the same
 resolution (an option change) keeps the history: the resolve handles any lattice spacing, and N counts samples,

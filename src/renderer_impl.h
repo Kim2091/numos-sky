@@ -124,6 +124,10 @@ struct Renderer::Impl {
   float hazeWorldUnitsPerKm() const;
   float resolveUnitsPerMeter() const;
   Vector3 cloudFrameCameraKm() const;
+  void updateCloudInsideMoving();
+  // Frames left in which the camera counts as inside a cloud layer and moving (cloudMarchStride).
+  uint32_t m_cloudInsideMovingFrames = 0u;
+  static constexpr uint32_t kCloudInsideMovingHoldFrames = 60u;
   Vector3 worldToCloudKm(const Vector3& renderPosition) const;
   Vector3 cloudKmToWorld(const Vector3& cloudKm) const;
   // Ground level (docs/DESIGN.md "Ground level"): manual, or measured into m_groundField.

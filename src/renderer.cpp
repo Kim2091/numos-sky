@@ -2910,6 +2910,29 @@ void Renderer::Impl::setCloudShadowCameraPosition(const Vector3& cameraWorldPosY
 // The camera in the cloud frame (args.cameraWorldPosYUpKm): the resolved anchor, with its height
 // measured from the ground datum and the cloud field's vertical offset taken out. Everything placed
 // in the cloud frame (the lightning strike, numosWorldToCloudKm in the shaders) is relative to this.
+// Whether the camera is inside a cloud layer's slab and moving, held for kCloudInsideMovingHoldFrames
+// after it last was, so the march rate does not flip at every pause or slab edge.
+void Renderer::Impl::updateCloudInsideMoving() {
+  const float y = cloudFrameCameraKm().y;
+  bool inside = false;
+  if (m_settings.cloudEnabled && m_settings.cloudCoverageMean > 0.01f) {
+    const float base = m_settings.cloudBaseHeightMeters * 0.001f;
+    inside = inside || (y >= base && y <= base + std::max(m_settings.cloudDepthMeters, 0.0f) * 0.001f);
+  }
+  if (m_settings.cloudEnabled && m_settings.cloudLayer2Enable && m_settings.cloudLayer2CoverageMean > 0.01f) {
+    const float base = m_settings.cloudLayer2FollowCamera ? y + m_settings.cloudLayer2CameraOffsetMeters * 0.001f
+                                                          : m_settings.cloudLayer2BaseHeightMeters * 0.001f;
+    inside = inside || (y >= base && y <= base + std::max(m_settings.cloudLayer2DepthMeters, 1.0f) * 0.001f);
+  }
+  // A centimeter a frame (about 0.6 m/s at 60 fps) counts as moving.
+  constexpr float kMovingKmPerFrame = 1e-5f;
+  if (inside && m_cloudAnchorSpeedEmaKm > kMovingKmPerFrame) {
+    m_cloudInsideMovingFrames = kCloudInsideMovingHoldFrames;
+  } else if (m_cloudInsideMovingFrames > 0u) {
+    --m_cloudInsideMovingFrames;
+  }
+}
+
 Vector3 Renderer::Impl::cloudFrameCameraKm() const {
   Vector3 camera = m_cameraWorldPosYUpKm;
   camera.y -= m_groundLevelYUpKm + m_settings.cloudVerticalOffsetWorldUnits / worldUnitsPerKm();
@@ -3415,6 +3438,12 @@ uint32_t Renderer::Impl::cloudMarchStride() const {
   case 3: return 4u;
   default: break;
   }
+  // Inside a cloud layer and moving, every pixel's cloud is volumetric and the history is short
+  // (the motion-ambiguity cap), so a quarter march leaves about one own sample per pixel: Auto
+  // marches at full rate there (updateCloudInsideMoving).
+  if (m_settings.cloudFullRateInsideCloud && m_cloudInsideMovingFrames > 0u) {
+    return 1u;
+  }
   constexpr float kFastSamples = 4.0f;          // the change test's fast history (cloud_render.comp.slang)
   constexpr float kMaxUpscale = 3.0f;           // the coarsest host upscale the full-rate layer holds up at
   constexpr float kMinEquivalentLines = 360.0f; // that upscale at the lowest targeted output (1080 / 3)
@@ -3503,8 +3532,11 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   std::swap(m_cloudStateRT, m_cloudStatePrevious);
   const bool splitQuarter = cloudQuarterSplitActive();
   const bool fullPrecision = cloudQuarterSplitFullPrecision();
-  ensureCloudFreshTextures(rec, !splitQuarter ? CloudFreshLayout::Sixteenth
-                              : (fullPrecision ? CloudFreshLayout::QuarterFull : CloudFreshLayout::Quarter));
+  // The full-rate pass only declares the fresh textures, so it keeps whatever layout they have.
+  if (cloudSixteenthMarchActive() || splitQuarter || !m_cloudFreshColor.isValid()) {
+    ensureCloudFreshTextures(rec, !splitQuarter ? CloudFreshLayout::Sixteenth
+                                : (fullPrecision ? CloudFreshLayout::QuarterFull : CloudFreshLayout::Quarter));
+  }
   AtmosphereArgs args = getCloudArgs();
   traceCloudPlacement(args);
   m_cloudProfileState.samples = args.cloudViewSamples;
@@ -3924,6 +3956,9 @@ void Renderer::Impl::updateFrame(PassRecorder& rec, float deltaTimeSeconds) {
 
   // Placement uses this frame's camera position.
   placeLightning();
+
+  // Before anything reads the march rate (cloudMarchStride).
+  updateCloudInsideMoving();
 
   ensureCloudRenderRT(rec, m_inputs.renderWidth, m_inputs.renderHeight);
 
