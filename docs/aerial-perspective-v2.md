@@ -124,6 +124,12 @@ One participating medium, evaluated identically by both volumes:
     visibility ray in a cosine-distributed upper-hemisphere direction. Both against the host TLAS,
     `OBJECT_MASK_OPAQUE`, `FORCE_OPAQUE`, first hit (the old AP's policy). Both terms are
     accumulated temporally, so each converges at half rate but each froxel costs one ray, not twelve.
+    The sky directions follow a per-froxel rotation of the R2 low-discrepancy sequence over the
+    froxel's sky turns, not independent random directions: in shaded air (a room beside a doorway)
+    the sky visibility is a few percent made of rare hits, and independent directions clump, which
+    showed as blotches in dark hazy areas. The sky term also has its own, longer history floor,
+    `aerialPerspectiveSkyHistoryFrames` (default 128), since the sky seen from a point changes only
+    when the geometry does.
   * **local lights**: weighted reservoir sampling over the froxel's light cluster (up to 16 lights
     per cluster, target = unshadowed phase-weighted luminance), one shadow ray to the chosen light
     (stops at the emitter surface), estimate `f / p`. Clusters with no lights cost nothing.
@@ -157,6 +163,10 @@ One participating medium, evaluated identically by both volumes:
   with the energy-conserving form (Hillaire 2015, Eq. 17). Writes cumulative in-scatter (RGB, and
   the mean transmittance in A) at the far edge of every slice. Slices past the deepest visible
   surface of the column's screen tile take the visibility of the last slice in front of it (4.2.2).
+  Before the integration uses the sky visibility it averages it over the neighboring columns of the
+  same slice (`aerialPerspectiveSkyFilterRadius`, default 1: 3x3), counting a neighbor's froxel only
+  in front of its own tile's surface. Sky light in the air varies slowly across the screen; the sun
+  visibility is not filtered, so shafts keep their edges.
 * **Transmittance is not stored.** Both media are exponential in height, so the optical depth of
   any segment inside the near range has a closed form (flat-earth: at 20 km the curvature drop is
   31 m, far below a scale height). The composite evaluates the RGB transmittance per pixel, exactly,

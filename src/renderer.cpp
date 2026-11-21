@@ -1256,6 +1256,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apSceneShadow = m_settings.aerialPerspectiveSceneShadow ? 1u : 0u;
     args.apLocalLightShadows = m_settings.aerialPerspectiveLocalLightShadows ? 1u : 0u;
     args.apHistoryWeightMin = 1.0f / float(std::clamp(m_settings.aerialPerspectiveHistoryFrames, 1, 255));
+    args.apSkyHistoryWeightMin = 1.0f / float(std::clamp(m_settings.aerialPerspectiveSkyHistoryFrames, 1, 255));
+    args.apSkyFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSkyFilterRadius, 0, 2));
     args.apHistoryReset = 0u;  // set per dispatch by dispatchAerialPerspective
     args.apDebugView = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveDebugView, 0, 10));
 

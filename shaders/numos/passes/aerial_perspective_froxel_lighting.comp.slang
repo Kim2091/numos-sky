@@ -94,6 +94,13 @@ float apRandom(inout uint state) {
   return float(word >> 8) * (1.0f / 16777216.0f);
 }
 
+// Point n of the R2 sequence (the golden ratio in 2D) under a per-froxel rotation, in 32-bit fixed
+// point so that it keeps its precision at any frame count.
+vec2 apR2(uint n, uint2 seed) {
+  const uint2 point = seed + n * uint2(3242174889u, 2447445413u);
+  return vec2(point >> 8u) * (1.0f / 16777216.0f);
+}
+
 #if defined(AP_TRACE_SCENE)
 // OBJECT_MASK_OPAQUE takes alpha-tested geometry with the solid world, FORCE_OPAQUE keeps
 // clip-planed instances occluding, and the first hit ends the search. CULL_NON_OPAQUE would trace
@@ -193,6 +200,8 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const float weight = max(1.0f / newAge, args.apHistoryWeightMin);
   // The two visibilities are each sampled every other frame, so each blends at half the rate.
   const float alternateWeight = age < 1.0f ? 1.0f : min(max(2.0f / (newAge + 1.0f), 2.0f * args.apHistoryWeightMin), 1.0f);
+  // The sky visibility has its own, longer floor: in shaded air it is a small share of rare hits.
+  const float skyWeight = age < 1.0f ? 1.0f : min(max(2.0f / (newAge + 1.0f), 2.0f * args.apSkyHistoryWeightMin), 1.0f);
 
   // ---- sun and sky visibility ----
   // A froxel without history (it just entered the frustum, or the history was reset) has no
@@ -229,18 +238,25 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       // kApFreshSkyRays rays, one per azimuth quarter (stratified), so its first estimate of a
       // partial sky (a doorway, a canopy) is a quarter-step value instead of a 0/1 coin flip. Only
       // froxels entering the view pay for them: a pan reveals a few columns of the grid per frame.
+      // The directions follow the froxel's own R2 sequence over its sky turns (every other frame), so
+      // a still view covers the hemisphere evenly, and a partial sky converges far faster than with
+      // independent random directions, which clump and leave blotches in shaded haze.
       static const uint kApFreshSkyRays = 4u;
       const uint rays = fresh ? kApFreshSkyRays : 1u;
+      const uint skyHash = apHash(froxel.x * 2654435761u ^ froxel.y * 2246822519u ^ froxel.z * 3266489917u);
+      const uint2 skySeed = uint2(skyHash, apHash(skyHash));
+      const uint skyTurn = args.apFrameIndex >> 1u;
       float visibleSum = 0.0f;
       for (uint i = 0u; i < rays; ++i) {
-        const float u1 = apRandom(rng);
-        const float u2 = (float(i) + apRandom(rng)) / float(rays);
+        const vec2 u = apR2(skyTurn * rays + i, skySeed);
+        const float u1 = u.x;
+        const float u2 = (float(i) + u.y) / float(rays);
         const float r = sqrt(u1);
         const vec3 dirYUp = vec3(r * cos(2.0f * kPi * u2), sqrt(max(1.0f - u1, 0.0f)), r * sin(2.0f * kPi * u2));
         visibleSum += apOccluded(samplePos, normalize(atmosphereYUpToWorld(dirYUp, isZUp, flip)),
                                  numosAirKmToWorld(1.0f, args)) ? 0.0f : 1.0f;
       }
-      skyVisibility = lerp(skyVisibility, visibleSum / float(rays), alternateWeight);
+      skyVisibility = lerp(skyVisibility, visibleSum / float(rays), skyWeight);
     }
   }
 #endif

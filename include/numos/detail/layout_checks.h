@@ -193,8 +193,8 @@ static_assert(offsetof(AtmosphereArgs, nightSkyGain) == 1416, "AtmosphereArgs::n
 static_assert(offsetof(AtmosphereArgs, apDebugNitsPerUnit) == 1420, "AtmosphereArgs::apDebugNitsPerUnit offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apDebugView) == 1424, "AtmosphereArgs::apDebugView offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apDebugRadianceScale) == 1428, "AtmosphereArgs::apDebugRadianceScale offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padApDebug0) == 1432, "AtmosphereArgs::padApDebug0 offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padApDebug1) == 1436, "AtmosphereArgs::padApDebug1 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, apSkyHistoryWeightMin) == 1432, "AtmosphereArgs::apSkyHistoryWeightMin offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, apSkyFilterRadius) == 1436, "AtmosphereArgs::apSkyFilterRadius offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, nightSkyIlluminance) == 1440, "AtmosphereArgs::nightSkyIlluminance offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, padNightSky0) == 1452, "AtmosphereArgs::padNightSky0 offset differs from the shader");
 static_assert(sizeof(AtmosphereArgs) >= 1456, "AtmosphereArgs is smaller than the shader layout");

@@ -383,9 +383,10 @@ struct AtmosphereArgs {
   // and the radiance scale (pre-exposure R) the composite writes its debug color back in.
   uint  apDebugView;
   float apDebugRadianceScale;
-  // Pads the struct to a whole 16-byte row.
-  float padApDebug0;
-  float padApDebug1;
+  // 1 / sky history frames: the floor of the sky visibility's temporal blend weight.
+  float apSkyHistoryWeightMin;
+  // Screen radius, in froxels, of the box filter the integration applies to the sky visibility (0 = off).
+  uint  apSkyFilterRadius;
 
   // The sunlight the night sky's assets and glow are fractions of (stars, Milky Way, zodiacal light),
   // x radianceScale: the reference sun, the default sunIlluminance x sunIntensity, whatever the sun's
