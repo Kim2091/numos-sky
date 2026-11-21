@@ -100,7 +100,9 @@ struct ApLightingArgs {
   // 1: a sample moved in front of its froxel's near face does not update that froxel's visibility
   // while other pixels of the tile still see into it.
   uint holdMovedSamples;
-  uint pad7;
+  // 1: a froxel past the deepest surface of every column its readers can reach (hiddenDepth) traces
+  // nothing and copies the history at its clamped sample point.
+  uint skipHidden;
 };
 
 // The deepest visible surface of each froxel column's screen tile (aerial_perspective_tile_depth), this
@@ -110,6 +112,11 @@ Texture2D<float> tileDepth;
 
 layout(binding = AP_LIGHTING_HISTORY_TILE_DEPTH)
 Texture2D<float> historyTileDepth;
+
+// The deepest tile depth over the columns within the hidden-froxel radius of each column
+// (aerial_perspective_tile_depth_dilate).
+layout(binding = AP_LIGHTING_HIDDEN_DEPTH)
+Texture2D<float> hiddenDepth;
 
 // A visibility estimate built from 0/1 rays has variance v (1 - v): largest in a penumbra, nearly
 // none where the history says fully lit or fully shadowed.
@@ -258,7 +265,34 @@ void main(uint3 froxel : SV_DispatchThreadID) {
 
   const vec3 gridSize = vec3(args.apFroxelSizeX, args.apFroxelSizeY, args.apFroxelSlices);
 
-  const ApSample froxelSample = apTakeSample((vec3(froxel) + apFroxelJitter(froxel, args.apFrameIndex)) / gridSize, args);
+  const vec3 cell = (vec3(froxel) + apFroxelJitter(froxel, args.apFrameIndex)) / gridSize;
+  const float nearFace = apFroxelSliceToDepth(float(froxel.z) / gridSize.z, args);
+
+  // ---- froxels nothing reads ----
+  // Past the deepest surface of every column within the hidden radius, no pixel's integration, aux
+  // read or filter tap reaches this froxel (the radius covers the composite's bilinear taps and the
+  // local-light filter; the integration and its sky filter stop at each column's own surface). Indoors
+  // that is most froxels past the first walls. Such a froxel traces nothing: it copies the history at
+  // the point its sample would have been clamped to, the air in front of the surface, at most at the
+  // reveal age, so it starts from that air once it comes into view.
+  if (lightingArgs.skipHidden != 0u && args.apHistoryReset == 0u && nearFace > hiddenDepth.Load(int3(froxel.xy, 0))) {
+    const vec3 skipRay = apFroxelRayVector(cell.xy, atmosphereCamera);
+    const float skipForward = min(apFroxelSliceToDepth(cell.z, args),
+      apSurfaceSampleLimit(apSurfaceForward(sceneLinearViewZ, surfaceArgs, cell.xy), args));
+    vec3 skipUvw;
+    if (apWorldToPreviousFroxelUvw(args.cameraPosition + skipRay * skipForward, atmosphereCamera, args, skipUvw)) {
+      vec4 lighting = historyLighting.SampleLevel(linearSampler, skipUvw, 0);
+      lighting.rgb *= args.radianceScaleHistoryRatio;
+      vec4 aux = historyAux.SampleLevel(linearSampler, skipUvw, 0);
+      const float cap = lightingArgs.revealAge > 0.0f ? lightingArgs.revealAge : 255.0f;
+      aux.g = min(floor(aux.g * 255.0f + 0.5f) + 1.0f, cap) / 255.0f;
+      lightingOutput[froxel] = lighting;
+      auxOutput[froxel] = aux;
+      return;
+    }
+  }
+
+  const ApSample froxelSample = apTakeSample(cell, args);
   const vec3 rayVector = froxelSample.rayVector;
   const vec3 viewDirWorld = normalize(rayVector);
   const bool depthClamped = froxelSample.depthClamped;
@@ -296,7 +330,6 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // that surface (4.2.2), not its own. Once a surface stops hiding it, it takes the reveal age, so the
   // stale value goes in a few frames instead of at the history floor. While it stays hidden its age is
   // left alone: only reads of neighboring columns see it, and they would see the extra noise.
-  const float nearFace = apFroxelSliceToDepth(float(froxel.z) / gridSize.z, args);
   const bool hiddenNow = nearFace > apSurfaceSampleLimit(tileDepth.Load(int3(froxel.xy, 0)), args);
   bool uncovered = false;
   if (historyValid && !edgeHistory && lightingArgs.revealUncovered != 0u) {

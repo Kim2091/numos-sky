@@ -2062,6 +2062,14 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
       i == 0 ? "Atmosphere AP Tile Depth 0" : "Atmosphere AP Tile Depth 1", TextureType::Tex2D,
       Format::R32Float, grid.x, grid.y, 1, 1));
   }
+  replaceTexture(rec, m_apHiddenDepth, createTexture(rec, "Atmosphere AP Hidden Depth", TextureType::Tex2D,
+    Format::R32Float, grid.x, grid.y, 1, 1));
+  {
+    // Read by the lighting pass with skipping off too; 0 hides nothing (no froxel's near face is past it
+    // and the skip test is off).
+    const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    rec.gpu().clearTexture(m_apHiddenDepth.handle, zero);
+  }
   const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
   rec.gpu().clearTexture(m_apLightInjection.handle, zero);
   m_apHistoryValid = false;
@@ -2216,6 +2224,24 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   }
   rec.barrier();
 
+  // ---- hidden depth: the tile depth's maximum over the columns a froxel's readers reach ----
+  // The composite's bilinear aux taps reach one column, the local-light filter (when it runs) its
+  // radius more.
+  const uint32_t localFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightFilterRadius, 0, 2));
+  const bool localFilter = localFilterRadius > 0u && args.apLocalLightCount != 0u && args.apLocalLightShadows != 0u
+    && m_inputs.opaqueTlas != 0;
+  if (m_settings.aerialPerspectiveSkipHiddenFroxels) {
+    GpuZone inner(rec.gpu(), "Atmosphere AP Hidden Depth");
+    const float dilateArgs[4] = { surfaceArgs[0], surfaceArgs[1], float(1u + (localFilter ? localFilterRadius : 0u)), 0.0f };
+    rec.bindConstants(AP_TILE_DEPTH_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(AP_TILE_DEPTH_SURFACE_ARGS, dilateArgs, sizeof(dilateArgs));
+    rec.bindTexture(AP_TILE_DEPTH_INPUT, m_apTileDepth[current]);
+    rec.bindTexture(AP_TILE_DEPTH_OUTPUT, m_apHiddenDepth);
+    rec.setPass(PassId::aerial_perspective_tile_depth_dilate);
+    rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
+    rec.barrier();
+  }
+
   // ---- froxel lighting: previous history -> current ----
   {
     GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Lighting");
@@ -2238,12 +2264,13 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     rec.bindConstants(AP_LIGHTING_SURFACE_ARGS, surfaceArgs, sizeof(surfaceArgs));
     rec.bindTexture(AP_LIGHTING_TILE_DEPTH, m_apTileDepth[current]);
     rec.bindTexture(AP_LIGHTING_HISTORY_TILE_DEPTH, m_apTileDepth[m_apHistoryIndex]);
+    rec.bindTexture(AP_LIGHTING_HIDDEN_DEPTH, m_apHiddenDepth);
     // ApLightingArgs (aerial_perspective_froxel_lighting.comp.slang).
     struct {
       uint32_t skyEveryFrameWithoutSun, penumbraEveryFrame;
       float disagreementWeight, edgeMargin;
       float revealAge;
-      uint32_t revealUncovered, holdMovedSamples, pad7;
+      uint32_t revealUncovered, holdMovedSamples, skipHidden;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2252,6 +2279,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.revealAge = float(std::clamp(m_settings.aerialPerspectiveRevealHistoryFrames, 0, 255));
     lightingArgs.revealUncovered = m_settings.aerialPerspectiveFastReveal ? 1u : 0u;
     lightingArgs.holdMovedSamples = m_settings.aerialPerspectiveSilhouetteFix ? 1u : 0u;
+    lightingArgs.skipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
@@ -2262,9 +2290,8 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   // The spare volume held the history this frame's lighting pass has just read, so it is free until
   // the next lighting pass writes it. The outputs name the filtered copy; the next frame's history
   // stays the unfiltered current volume.
-  const uint32_t localFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightFilterRadius, 0, 2));
   m_apAuxOutputIndex = current;
-  if (localFilterRadius > 0u && args.apLocalLightCount != 0u && args.apLocalLightShadows != 0u && m_inputs.opaqueTlas != 0) {
+  if (localFilter) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
     const uint32_t filterArgs[4] = { localFilterRadius, grid.x, grid.y, grid.z };
     rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));

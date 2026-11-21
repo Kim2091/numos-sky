@@ -38,6 +38,7 @@
 #define AP_LIGHTING_PARAMS               13
 #define AP_LIGHTING_TILE_DEPTH           14
 #define AP_LIGHTING_HISTORY_TILE_DEPTH   15
+#define AP_LIGHTING_HIDDEN_DEPTH         16
 
 // aerial_perspective_froxel_integrate: front-to-back integration of every froxel column.
 #define AP_INTEGRATE_ATMOSPHERE_ARGS     0
@@ -53,11 +54,13 @@
 #define AP_INTEGRATE_TILE_DEPTH          10
 #define AP_INTEGRATE_FAR_USAGE           12
 
-// aerial_perspective_tile_depth: the deepest visible surface of every froxel column's screen tile.
+// aerial_perspective_tile_depth(_dilate): the deepest visible surface of every froxel column's screen
+// tile, and its maximum over a square of columns.
 #define AP_TILE_DEPTH_ATMOSPHERE_ARGS    0
 #define AP_TILE_DEPTH_SURFACE_ARGS       1
 #define AP_TILE_DEPTH_LINEAR_VIEW_Z      2
 #define AP_TILE_DEPTH_OUTPUT             3
+#define AP_TILE_DEPTH_INPUT              4
 
 // aerial_perspective_froxel_filter: this frame's aux volume with the local-light visibility filtered.
 #define AP_FILTER_ARGS                   0

@@ -261,6 +261,18 @@ froxel steps, view 2 at 0.4-0.6 on every wall, views 6 and 7 black in the air of
   valid depth over the column's screen tile (every pixel; any sky pixel, or no host depth, means no
   limit: `kApNoSurface`), written to an R32F texture the size of the grid's XY (130 KB at 1080p).
   The integration, its sky filter and the composite read one texel per column from it.
+* **Hidden froxels** (`aerialPerspectiveSkipHiddenFroxels`, default on). The `_dilate` variant of
+  the same pass writes the tile depth's maximum over the columns within 1 + the local-light filter
+  radius (when that filter runs) of each column. A froxel whose near face lies past it is read by
+  nothing: the integration and its sky filter stop at each column's own tile surface, the
+  composite's bilinear aux reads reach one column and stop at the slice holding the pixel's surface
+  (whose near face is never past the tile's deepest depth), and the local-light filter reaches its
+  radius further. Such a froxel traces no rays and runs no light pick: it copies the history at its
+  clamped sample point (the air in front of the surface, which the froxels in front of it keep
+  current), with the age capped at the reveal age, so it starts from that air when it comes into
+  view (and the reveal test above caps it again on that frame). Indoors that is most of the grid
+  past the first walls. `numosAirSegment` reads these froxels too; they hold what they held before,
+  the air in front of other rays' surfaces.
 * **Integration.** Per column, the tile depth. Slices that start past it (minus the same offset) carry the
   visibility of the last slice in front of it, so the cumulative volume stays continuous for the
   neighboring columns' filtered reads. The integration up to a pixel never read past the slice
@@ -500,6 +512,7 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | froxel lighting | 3.11 M | 1 depth texel, reprojection + 2 history taps, a luminance CDF pick over <= 16 lights | 3.11 M environment + 1 per lit froxel |
 | froxel filter (lights in view, shadows on) | 3.11 M | 9 aux taps at radius 1 (25 at 2) | 0 |
 | tile depth | 32.4 K columns | its tile's depth texels (64) | 0 |
+| hidden depth (skip on) | 32.4 K columns | 9 tile depth texels (25 with the local-light filter at radius 1) | 0 |
 | froxel integrate | 32.4 K columns | 1 + 8 tile depth texels, 96 slices x (2 LUT taps + 1 D_sun tap + fog + 9 sky taps) | 0 |
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
 | composite | per pixel | 2 near taps + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile | 0 |
