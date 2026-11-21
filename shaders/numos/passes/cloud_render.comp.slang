@@ -508,7 +508,33 @@ struct CloudHistory {
   vec4  state;         // .x length in samples, .y fast luminance, .z fast transmittance
   float stillness;     // 1: reprojected texel-exact (nothing moved); 0: resampled
   float lagCapFrames;  // in-cloud motion ambiguity: the longest history, in frames, worth keeping
+  float volumetric;    // how much of the ray the cloud fills from near the camera (see below)
+  float depthMeanKm;   // the history's mean cloud depth over its cloudy taps, 0 without one
 };
+
+// The point a pixel's cloud at `distKm` along `ray` sat at last frame, and its previous screen UV;
+// false off the previous screen.
+bool cloudHistoryPoint(CloudViewRay ray, float distKm, bool hasCloud, float layer2Share, AtmosphereArgs args,
+                       out vec3 worldPoint, out vec2 prevUv) {
+  worldPoint = cameraGetWorldPosition(cloudCamera) + ray.worldDirection * numosKmToWorld(distKm, args);
+  if (hasCloud) {
+    // The wind carried that cloud here; last frame it sat one wind step back.
+    worldPoint -= numosKmYUpToWorld(vec3(args.cloudWindStepXKm, 0.0f, args.cloudWindStepZKm), args);
+    // A layer 2 following the camera climbed with it: last frame its share sat one step lower.
+    if (args.cloudLayer2FollowStepKm != 0.0f) {
+      worldPoint -= numosKmYUpToWorld(vec3(0.0f, args.cloudLayer2FollowStepKm * layer2Share, 0.0f), args);
+    }
+  }
+  return cloudPreviousScreenUv(ray, worldPoint, prevUv) && all(prevUv >= vec2(0.0f)) && all(prevUv < vec2(1.0f));
+}
+
+// Inside the deck the fresh mean depth is the transmittance-weighted mean of a few jittered marches
+// and wobbles by tens of percent from frame to frame, and the reprojection point wobbles with it.
+// With screen pass bit 27 (cloudTemporalStableDepth) a volumetric pixel reprojects at the history's
+// own mean depth instead (found at the fresh depth's reprojection, blended in log depth by how
+// volumetric the ray is), and the resolve writes a temporally filtered mean depth for such pixels,
+// so that history depth is itself smooth.
+static const uint kCloudStableDepthBit = 0x8000000u;
 
 // The reprojected history of `pixelCoord`, whose center ray is `ray`, false when there is none.
 // layer2Share: layer 2's share of this pixel's cloud (g_cloudLayer2Share), whose base may follow the
@@ -520,24 +546,32 @@ bool cloudTemporalHistory(uint2 pixelCoord, uint2 outputDim, CloudViewRay ray, v
   h.state = vec4(0.0f);
   h.stillness = 0.0f;
   h.lagCapFrames = kCloudTemporalMaxSamples;
+  h.depthMeanKm = 0.0f;
   const bool hasCloud = freshDepth.x >= 0.0f;
   // How much of the ray the cloud fills from near the camera: 0 for a cloud seen from outside (entry
   // at its mean depth), 1 from inside the deck.
   const float volumetric = hasCloud
     ? saturate((freshDepth.y - max(freshDepth.x, 0.0f)) / max(freshDepth.y, 1e-3f)) : 0.0f;
-  const float distKm = hasCloud ? max(freshDepth.y, 1e-3f) : min(tSurfaceKm, kCloudTemporalFarKm);
-  vec3 worldPoint = cameraGetWorldPosition(cloudCamera) + ray.worldDirection * numosKmToWorld(distKm, args);
-  if (hasCloud) {
-    // The wind carried that cloud here; last frame it sat one wind step back.
-    worldPoint -= numosKmYUpToWorld(vec3(args.cloudWindStepXKm, 0.0f, args.cloudWindStepZKm), args);
-    // A layer 2 following the camera climbed with it: last frame its share sat one step lower.
-    if (args.cloudLayer2FollowStepKm != 0.0f) {
-      worldPoint -= numosKmYUpToWorld(vec3(0.0f, args.cloudLayer2FollowStepKm * layer2Share, 0.0f), args);
-    }
-  }
+  h.volumetric = volumetric;
+  float distKm = hasCloud ? max(freshDepth.y, 1e-3f) : min(tSurfaceKm, kCloudTemporalFarKm);
+  vec3 worldPoint;
   vec2 prevUv;
-  if (!cloudPreviousScreenUv(ray, worldPoint, prevUv) || any(prevUv < vec2(0.0f)) || any(prevUv >= vec2(1.0f))) {
+  if (!cloudHistoryPoint(ray, distKm, hasCloud, layer2Share, args, worldPoint, prevUv)) {
     return false;
+  }
+  if ((args.cloudScreenInterleave & kCloudStableDepthBit) != 0u && volumetric > 0.0f) {
+    const int2 guess = clamp(int2(prevUv * vec2(outputDim)), int2(0), int2(outputDim) - 1);
+    const vec4 guessDepth = PrevCloudDepth.Load(int3(guess, 0));
+    if (guessDepth.x >= 0.0f) {
+      const float stableKm = exp(lerp(log(distKm), log(max(guessDepth.y, 1e-3f)), volumetric));
+      vec3 stablePoint;
+      vec2 stableUv;
+      if (cloudHistoryPoint(ray, stableKm, hasCloud, layer2Share, args, stablePoint, stableUv)) {
+        distKm = stableKm;
+        worldPoint = stablePoint;
+        prevUv = stableUv;
+      }
+    }
   }
   float ambiguityPx = 0.0f;
   if (hasCloud) {
@@ -573,6 +607,8 @@ bool cloudTemporalHistory(uint2 pixelCoord, uint2 outputDim, CloudViewRay ray, v
   vec4 sum = vec4(0.0f);
   vec4 stateSum = vec4(0.0f);
   float weightSum = 0.0f;
+  float logDepthSum = 0.0f;
+  float depthWeightSum = 0.0f;
   [unroll]
   for (uint i = 0u; i < 4u; ++i) {
     const int2 texel = clamp(baseTexel + offsets[i], int2(0), maxTexel);
@@ -594,10 +630,15 @@ bool cloudTemporalHistory(uint2 pixelCoord, uint2 outputDim, CloudViewRay ray, v
     sum += loadPrevCloudRender(texel) * weights[i];
     stateSum += PrevCloudState.Load(int3(texel, 0)) * weights[i];
     weightSum += weights[i];
+    if (depth.x >= 0.0f) {
+      logDepthSum += log(max(depth.y, 1e-3f)) * weights[i];
+      depthWeightSum += weights[i];
+    }
   }
   if (weightSum < 0.5f) {
     return false;
   }
+  h.depthMeanKm = depthWeightSum > 1e-4f ? exp(logDepthSum / depthWeightSum) : 0.0f;
   h.color = sum / weightSum;
   h.state = stateSum / weightSum;
   // Taps were dropped: the history is partly from elsewhere, so it counts for less.
@@ -909,6 +950,13 @@ CloudResolved cloudResolvePixel(uint2 pixelCoord, uint2 outputDim, float tSurfac
     const vec2 fastIn = vec2(cloudLuminance(fresh.rgb), fresh.a);
     const vec2 fast = fastN + c > 1e-6f ? (h.state.yz * fastN + fastIn * c) / (fastN + c) : fastIn;
     r.state = vec4(min(total, kCloudTemporalMaxSamples), fast, 0.0f);
+    // The volumetric pixel's mean depth, filtered with the history (in log depth), for a steady
+    // reprojection next frame (kCloudStableDepthBit).
+    if ((args.cloudScreenInterleave & kCloudStableDepthBit) != 0u && r.depth.x >= 0.0f && h.depthMeanKm > 0.0f
+        && total > 1e-6f) {
+      const float keep = h.volumetric * n / total;
+      r.depth.y = max(exp(lerp(log(max(r.depth.y, 1e-3f)), log(h.depthMeanKm), keep)), r.depth.x);
+    }
   } else {
     // No history: the filter off gives the raw march; otherwise the wide fill (a blur, not sparkle),
     // which counts as one sample.

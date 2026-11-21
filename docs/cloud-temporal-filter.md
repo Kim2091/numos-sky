@@ -63,6 +63,14 @@ colour and depth histories):
     `cloudTemporalSmoothLagGradient` (default on, screen pass bit 26) each gradient tap averages three
     texels across its axis and the lag may reach 64 pixels instead of 16; `cloudTemporalInCloudMinFrames`
     (default 6, 0 = off) floors the cap in frames.
+- **Reprojection depth.** The history is reprojected through the fresh transmittance-weighted mean
+  depth. Inside the deck that is the mean of a few jittered marches and wobbles by tens of percent
+  from frame to frame, so the reprojection point wobbled with it. With `cloudTemporalStableDepth`
+  (default on, screen pass bit 27) a volumetric pixel reprojects at the history's own mean depth
+  (read where the fresh depth reprojects, blended with it in log depth by how volumetric the ray is),
+  and the resolve writes the mean depth filtered with the history (log depth, weight
+  `volumetric * N / (N + c)`), so the history's depth is itself smooth. Cloud depth.y is that filtered
+  depth on volumetric pixels; seen from outside (volumetric 0) it is unchanged.
 - **A fast history** (`kCloudTemporalFastSamples` = 4) of luminance and transmittance, fed the same values
   with the same weights.
 
