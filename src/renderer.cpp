@@ -2218,9 +2218,15 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     rec.bindTexture(AP_LIGHTING_LINEAR_VIEW_Z, depth);
     rec.bindConstants(AP_LIGHTING_SURFACE_ARGS, surfaceArgs, sizeof(surfaceArgs));
     // ApLightingArgs (aerial_perspective_froxel_lighting.comp.slang).
-    const uint32_t lightingArgs[4] = { m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u,
-                                       m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u, 0u, 0u };
-    rec.bindConstants(AP_LIGHTING_PARAMS, lightingArgs, sizeof(lightingArgs));
+    struct {
+      uint32_t skyEveryFrameWithoutSun, penumbraEveryFrame;
+      float disagreementWeight;
+      uint32_t pad2;
+    } lightingArgs {};
+    lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
+    lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
+    lightingArgs.disagreementWeight = std::clamp(m_settings.aerialPerspectiveDisagreementWeight, 0.0f, 1.0f);
+    rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }

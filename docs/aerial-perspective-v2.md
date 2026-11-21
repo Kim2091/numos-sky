@@ -135,7 +135,14 @@ One participating medium, evaluated identically by both volumes:
     one sky ray a frame instead of one every two. A term whose history lies in a penumbra
     (between 0.05 and 0.95, where a 0/1 estimate's variance v (1 - v) is largest) is traced every
     frame as well, at the single rate (`aerialPerspectivePenumbraEveryFrame`, default on): only
-    shaft edges, doorways and canopies pay the second ray.
+    shaft edges, doorways and canopies pay the second ray. Outside that band the history is
+    saturated (fully lit or fully shadowed), and a contradicting ray is either a change (an occluder
+    moving through a shaft, a door, a time-of-day jump) or a rare true hit. Two more rays (the sun
+    from other jittered points of the froxel, each with its own depth clamp and guard; the sky in
+    other rotations of its R2 sequence) must agree with it; then the term blends with
+    `aerialPerspectiveDisagreementWeight` (default 0.25) instead of its slow history weight. A rare
+    hit at visibility v passes with probability v^3, so the boost adds no visible bias; a plain
+    "contradiction raises the weight" would lift a froxel at v = 0.03 several-fold on average.
     The sky directions follow a per-froxel rotation of the R2 low-discrepancy sequence over the
     froxel's sky turns, not independent random directions: in shaded air (a room beside a doorway)
     the sky visibility is a few percent made of rare hits, and independent directions clump, which

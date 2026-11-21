@@ -86,7 +86,9 @@ struct ApLightingArgs {
   // 1: a froxel whose history visibility lies inside (kApPenumbraLow, kApPenumbraHigh) traces that
   // term every frame.
   uint penumbraEveryFrame;
-  uint pad1;
+  // Blend weight a visibility term takes when its history is saturated (outside the penumbra band)
+  // and this frame's ray, confirmed by kApConfirmRays more, says the opposite. 0 = off.
+  float disagreementWeight;
   uint pad2;
 };
 
@@ -97,6 +99,17 @@ static const float kApPenumbraHigh = 0.95f;
 
 bool apInPenumbra(float visibility) {
   return visibility > kApPenumbraLow && visibility < kApPenumbraHigh;
+}
+
+// A saturated history contradicted by a 0/1 sample: a moving occluder, a time-of-day jump, or a rare
+// true hit in a froxel that is almost fully shadowed. Only the first two should speed the blend up,
+// so the contradiction must survive kApConfirmRays more rays from other points or directions. A rare
+// hit at visibility v passes all of them with probability v^(1 + kApConfirmRays), which adds no
+// visible bias.
+static const uint kApConfirmRays = 2u;
+
+bool apContradicts(float history, float value) {
+  return (history <= kApPenumbraLow && value > 0.5f) || (history >= kApPenumbraHigh && value < 0.5f);
 }
 
 layout(binding = AP_LIGHTING_PARAMS)
@@ -152,6 +165,70 @@ float apFirstHitDistance(vec3 origin, vec3 direction, float tMax) {
 }
 #endif
 
+// One jittered sample point of a froxel, kept in front of the visible surface its ray meets.
+struct ApSample {
+  vec3  rayVector;       // through the sample's screen position, forward component 1
+  float surfaceForward;  // the host depth at that position, kApNoSurface on sky
+  float sampleForward;   // the sample's forward distance after the clamp and the guard
+  bool  depthClamped;    // the depth clamp moved it
+  bool  guardMoved;      // the camera-ray guard moved it further forward
+};
+
+ApSample apTakeSample(vec3 cell, AtmosphereArgs args) {
+  ApSample s;
+  s.rayVector = apFroxelRayVector(cell.xy, atmosphereCamera);
+  // In front of the surface this sample's ray meets: past it the sample would take the light of
+  // whatever lies behind the wall. A froxel that holds the surface, or lies wholly behind it on this
+  // ray, takes its sample just in front of the surface, so no history ever holds light from behind a
+  // wall (keeping the old value instead would carry it into the neighbors' filtered history reads
+  // whenever the camera moves).
+  s.surfaceForward = apSurfaceForward(sceneLinearViewZ, surfaceArgs, cell.xy);
+  const float jitteredForward = apFroxelSliceToDepth(cell.z, args);
+  const float surfaceLimit = apSurfaceSampleLimit(s.surfaceForward, args);
+  s.depthClamped = jitteredForward > surfaceLimit;
+  s.sampleForward = min(jitteredForward, surfaceLimit);
+  s.guardMoved = false;
+#if defined(AP_TRACE_SCENE)
+  // The host's depth can lie behind the geometry the rays see: a displaced surface writes its relief
+  // point (Remix: rtx.displacement.enableDepthOffset, up to the full displacement depth behind the
+  // mesh), PSR and glass write the virtual distance through them. Near the camera that exceeds the
+  // offset above and the sample sat behind the mesh again. So a sample near or past the depth also
+  // traces its own camera ray, against the same opaque geometry as its visibility rays.
+  if (s.sampleForward >= (1.0f - kApSurfaceGuardFraction) * s.surfaceForward) {
+    const float forwardPerDistance = 1.0f / length(s.rayVector);
+    const float hit = apFirstHitDistance(args.cameraPosition, s.rayVector * forwardPerDistance,
+                                         s.sampleForward / forwardPerDistance);
+    if (hit >= 0.0f) {
+      const float hitLimit = apSurfaceSampleLimit(hit * forwardPerDistance, args);
+      s.guardMoved = hitLimit < s.sampleForward;
+      s.sampleForward = min(s.sampleForward, hitLimit);
+    }
+  }
+#endif
+  return s;
+}
+
+static const vec3 kApR3 = vec3(0.8191725134f, 0.6710436067f, 0.5497004779f);
+
+// Point n of the froxel's jitter sequence: a per-froxel offset into the R3 sequence, so successive
+// frames cover the cell evenly and neighbors stay decorrelated.
+vec3 apFroxelJitter(uint3 froxel, uint n) {
+  const vec3 seed = vec3(apHash(froxel.x * 73856093u ^ froxel.y * 19349663u ^ froxel.z * 83492791u) & 0xFFFFu) / 65536.0f;
+  return frac(seed + kApR3 * float(n % 4096u));
+}
+
+#if defined(AP_TRACE_SCENE)
+// 1 when a cosine-distributed upper-hemisphere ray from `origin` escapes within a kilometer. `u` is a
+// 2D sample; `stratum` of `strata` splits the azimuth.
+float apSkyRay(vec3 origin, vec2 u, uint stratum, uint strata, AtmosphereArgs args) {
+  const float u2 = (float(stratum) + u.y) / float(strata);
+  const float r = sqrt(u.x);
+  const vec3 dirYUp = vec3(r * cos(2.0f * kPi * u2), sqrt(max(1.0f - u.x, 0.0f)), r * sin(2.0f * kPi * u2));
+  return apOccluded(origin, normalize(atmosphereYUpToWorld(dirYUp, args.isZUp != 0u, args.flipUpAxis != 0u)),
+                    numosAirKmToWorld(1.0f, args)) ? 0.0f : 1.0f;
+}
+#endif
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 froxel : SV_DispatchThreadID) {
@@ -162,42 +239,12 @@ void main(uint3 froxel : SV_DispatchThreadID) {
 
   const vec3 gridSize = vec3(args.apFroxelSizeX, args.apFroxelSizeY, args.apFroxelSlices);
 
-  // Jitter inside the froxel: a per-froxel offset into the R3 sequence, so successive frames cover
-  // the cell evenly and neighbours stay decorrelated.
-  const vec3 r3 = vec3(0.8191725134f, 0.6710436067f, 0.5497004779f);
-  const vec3 seed = vec3(apHash(froxel.x * 73856093u ^ froxel.y * 19349663u ^ froxel.z * 83492791u) & 0xFFFFu) / 65536.0f;
-  const vec3 jitter = frac(seed + r3 * float(args.apFrameIndex % 4096u));
-  const vec3 cell = (vec3(froxel) + jitter) / gridSize;
-  const vec3 rayVector = apFroxelRayVector(cell.xy, atmosphereCamera);
-  // In front of the surface this sample's ray meets: past it the sample would take the light of
-  // whatever lies behind the wall. A froxel that holds the surface, or lies wholly behind it on this
-  // ray, takes its sample just in front of the surface, so no history ever holds light from behind a
-  // wall (keeping the old value instead would carry it into the neighbors' filtered history reads
-  // whenever the camera moves).
-  const float surfaceForward = apSurfaceForward(sceneLinearViewZ, surfaceArgs, cell.xy);
-  const float jitteredForward = apFroxelSliceToDepth(cell.z, args);
-  const float surfaceLimit = apSurfaceSampleLimit(surfaceForward, args);
-  const bool depthClamped = jitteredForward > surfaceLimit;
-  float sampleForward = min(jitteredForward, surfaceLimit);
+  const ApSample froxelSample = apTakeSample((vec3(froxel) + apFroxelJitter(froxel, args.apFrameIndex)) / gridSize, args);
+  const vec3 rayVector = froxelSample.rayVector;
   const vec3 viewDirWorld = normalize(rayVector);
-  bool guardMoved = false;
-#if defined(AP_TRACE_SCENE)
-  // The host's depth can lie behind the geometry the rays see: a displaced surface writes its relief
-  // point (Remix: rtx.displacement.enableDepthOffset, up to the full displacement depth behind the
-  // mesh), PSR and glass write the virtual distance through them. Near the camera that exceeds the
-  // offset above and the sample sat behind the mesh again. So a sample near or past the depth also
-  // traces its own camera ray, against the same opaque geometry as its visibility rays.
-  if (sampleForward >= (1.0f - kApSurfaceGuardFraction) * surfaceForward) {
-    const float forwardPerDistance = 1.0f / length(rayVector);
-    const float hit = apFirstHitDistance(args.cameraPosition, viewDirWorld, sampleForward / forwardPerDistance);
-    if (hit >= 0.0f) {
-      const float hitLimit = apSurfaceSampleLimit(hit * forwardPerDistance, args);
-      guardMoved = hitLimit < sampleForward;
-      sampleForward = min(sampleForward, hitLimit);
-    }
-  }
-#endif
-  const vec3 samplePos = args.cameraPosition + rayVector * sampleForward;
+  const bool depthClamped = froxelSample.depthClamped;
+  const bool guardMoved = froxelSample.guardMoved;
+  const vec3 samplePos = args.cameraPosition + rayVector * froxelSample.sampleForward;
 
   // ---- history: the froxel centre in the previous frame's grid ----
   vec3 prevUvw;
@@ -253,12 +300,29 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const float sunWeight = fresh ? 1.0f : sunEveryFrame ? weight : alternateWeight;
     const float skyWeight = fresh ? 1.0f
       : skyEveryFrame ? max(1.0f / newAge, args.apSkyHistoryWeightMin) : skyAlternateWeight;
+    const float boost = lightingArgs.disagreementWeight;
     if (sunTurn) {
       float visible = 1.0f;
+      float w = sunWeight;
       if (sunTraced) {
-        visible = apOccluded(samplePos, normalize(atmosphereYUpToWorld(sunDirYUp, isZUp, flip)), 1e9f) ? 0.0f : 1.0f;
+        const vec3 sunDirWorld = normalize(atmosphereYUpToWorld(sunDirYUp, isZUp, flip));
+        visible = apOccluded(samplePos, sunDirWorld, 1e9f) ? 0.0f : 1.0f;
+        // A saturated history the ray contradicts, and kApConfirmRays more samples at other points of
+        // the froxel agree with the ray: the shadow moved, so the history gives way fast.
+        if (!fresh && boost > w && apContradicts(sunVisibility, visible)) {
+          bool confirmed = true;
+          for (uint k = 1u; k <= kApConfirmRays && confirmed; ++k) {
+            const ApSample extra = apTakeSample(
+              (vec3(froxel) + apFroxelJitter(froxel, args.apFrameIndex + k * 1365u)) / gridSize, args);
+            const vec3 extraPos = args.cameraPosition + extra.rayVector * extra.sampleForward;
+            confirmed = (apOccluded(extraPos, sunDirWorld, 1e9f) ? 0.0f : 1.0f) == visible;
+          }
+          if (confirmed) {
+            w = boost;
+          }
+        }
       }
-      sunVisibility = lerp(sunVisibility, visible, sunWeight);
+      sunVisibility = lerp(sunVisibility, visible, w);
     }
     if (skyTurn) {
       // Cosine-distributed about up, a kilometre long: long enough for any roof or canopy, short
@@ -277,15 +341,21 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       const uint skyTurnIndex = skyEveryFrame ? args.apFrameIndex : args.apFrameIndex >> 1u;
       float visibleSum = 0.0f;
       for (uint i = 0u; i < rays; ++i) {
-        const vec2 u = apR2(skyTurnIndex * rays + i, skySeed);
-        const float u1 = u.x;
-        const float u2 = (float(i) + u.y) / float(rays);
-        const float r = sqrt(u1);
-        const vec3 dirYUp = vec3(r * cos(2.0f * kPi * u2), sqrt(max(1.0f - u1, 0.0f)), r * sin(2.0f * kPi * u2));
-        visibleSum += apOccluded(samplePos, normalize(atmosphereYUpToWorld(dirYUp, isZUp, flip)),
-                                 numosAirKmToWorld(1.0f, args)) ? 0.0f : 1.0f;
+        visibleSum += apSkyRay(samplePos, apR2(skyTurnIndex * rays + i, skySeed), i, rays, args);
       }
-      skyVisibility = lerp(skyVisibility, visibleSum / float(rays), skyWeight);
+      float w = skyWeight;
+      // As for the sun: the confirming rays take the same point of other rotations of the sequence.
+      if (!fresh && boost > w && apContradicts(skyVisibility, visibleSum)) {
+        bool confirmed = true;
+        for (uint k = 1u; k <= kApConfirmRays && confirmed; ++k) {
+          const uint2 confirmSeed = uint2(apHash(skySeed.x + k), apHash(skySeed.y ^ (k * 0x9e3779b9u)));
+          confirmed = apSkyRay(samplePos, apR2(skyTurnIndex, confirmSeed), 0u, 1u, args) == visibleSum;
+        }
+        if (confirmed) {
+          w = boost;
+        }
+      }
+      skyVisibility = lerp(skyVisibility, visibleSum / float(rays), w);
     }
   }
 #endif
