@@ -191,7 +191,8 @@ float apFogExtinctionAt(float altitudePhysKm, AtmosphereArgs args) {
   return args.fogExtinctionPerKm * exp(-x / max(args.fogScaleHeightKm, 1e-4f));
 }
 
-// The ground-fog clear zone (fogNearFadeKm): 0 at the camera, 1 from fogNearFadeKm on.
+// The ground-fog clear zone (fogNearFadeKm): 0 at the camera, 1 from fogNearFadeKm on. The
+// in-scatter (apSampleMedium) and the closed-form transmittance (apFogOpticalDepth) both use it.
 float apFogNearFade(float distanceKm, AtmosphereArgs args) {
   return args.fogNearFadeKm > 0.0f ? smoothstep(0.0f, args.fogNearFadeKm, distanceKm) : 1.0f;
 }
@@ -341,20 +342,40 @@ float apExponentialColumn(float h0, float mu, float length, float scaleHeight) {
 
 // Fog optical depth between two distances along a camera ray (world units). Infinite distances are
 // clamped to 2000 km, past which no fog layer is anything but opaque or empty.
+//
+// The density is the one apSampleMedium gives the in-scatter, clear zone included: inside
+// fogNearFadeKm it is the exponential layer times the smoothstep of apFogNearFade, integrated with
+// three Gauss-Legendre taps (exact for the cubic ramp over a flat layer, and the layer's exponential
+// varies little over a clear zone of tens of meters); past it the column has its closed form.
 float apFogOpticalDepth(vec3 viewDirYUp, float startWorld, float endWorld, AtmosphereArgs args) {
   if (!(args.fogExtinctionPerKm > 0.0f) || !(endWorld > startWorld)) {
     return 0.0f;
   }
-  const float endKm = numosWorldToAirKm(endWorld, args);
-  // The clear zone (apFogNearFade) as a later start: a smoothstep ramp over [0, R] holds the fog of
-  // a full-density run starting at R / 2.
-  const float startKm = max(numosWorldToAirKm(startWorld, args), min(0.5f * args.fogNearFadeKm, endKm));
-  const float lengthKm = min(endKm, 2000.0f) - startKm;
-  if (!(lengthKm > 0.0f)) {
-    return 0.0f;
+  const float endKm = min(numosWorldToAirKm(endWorld, args), 2000.0f);
+  float startKm = numosWorldToAirKm(startWorld, args);
+  float tau = 0.0f;
+  const float fadeKm = args.fogNearFadeKm;
+  if (fadeKm > 0.0f && startKm < fadeKm) {
+    const float rampEnd = min(endKm, fadeKm);
+    if (rampEnd > startKm) {
+      const float halfLength = 0.5f * (rampEnd - startKm);
+      const float mid = startKm + halfLength;
+      static const float kNode = 0.7745966692f;  // sqrt(3 / 5)
+      const float x0 = mid - kNode * halfLength;
+      const float x2 = mid + kNode * halfLength;
+      const float mu = viewDirYUp.y;
+      tau += halfLength * ((5.0f / 9.0f) * apFogExtinctionAt(args.apCameraAltitudeKm + mu * x0, args) * apFogNearFade(x0, args)
+                   + (8.0f / 9.0f) * apFogExtinctionAt(args.apCameraAltitudeKm + mu * mid, args) * apFogNearFade(mid, args)
+                   + (5.0f / 9.0f) * apFogExtinctionAt(args.apCameraAltitudeKm + mu * x2, args) * apFogNearFade(x2, args));
+    }
+    startKm = fadeKm;
   }
-  const float h0 = args.apCameraAltitudeKm + viewDirYUp.y * startKm - args.fogBaseAltitudeKm;
-  return args.fogExtinctionPerKm * apExponentialColumn(h0, viewDirYUp.y, lengthKm, args.fogScaleHeightKm);
+  const float lengthKm = endKm - startKm;
+  if (lengthKm > 0.0f) {
+    const float h0 = args.apCameraAltitudeKm + viewDirYUp.y * startKm - args.fogBaseAltitudeKm;
+    tau += args.fogExtinctionPerKm * apExponentialColumn(h0, viewDirYUp.y, lengthKm, args.fogScaleHeightKm);
+  }
+  return tau;
 }
 
 // RGB transmittance of the near-field media along a camera ray from the volumetrics handoff out to

@@ -97,6 +97,11 @@ One participating medium, evaluated identically by both volumes:
   scale height `fogHeightFalloffMeters`, base `fogBaseHeightMeters`, grey albedo `fogAlbedo`, HG
   `fogAnisotropy`. Distances in the same haze km. This is what Remix's homogeneous fog presets map
   onto (a very large H is homogeneous fog).
+* **Clear zone** (`fogNearFadeMeters`, default 40 m): the fog's density is multiplied by a
+  smoothstep from 0 at the camera to 1 at that distance, so the player's surroundings stay
+  readable in thick fog. The in-scatter (every medium sample) and the closed-form transmittance the
+  composite applies use the same ramp; the transmittance integrates it with three Gauss-Legendre
+  taps inside the zone and in closed form past it.
 * Local-light glow also uses haze km. The haze, the fog and the glow share one scale,
   `rtx.atmosphere.hazeWorldScale` (default 1, the game's measured size); the clouds use
   `rtx.atmosphere.worldScale`. With the haze on World Scale, a World Scale below 1 hazed the game's
