@@ -10,6 +10,9 @@
 
 NUMOS_SHARED_BEGIN
 
+// AtmosphereArgs::apLightFlags.
+#define AP_LIGHT_NIGHT_SKY 1u  // the night sky's glow lights the air and the fog (aerialPerspectiveNightSkyLight)
+
 // Most moons the sky can draw. The moon loops unroll over it, and every moon costs six constant rows.
 #define MAX_MOONS 4u
 
@@ -430,6 +433,8 @@ struct AtmosphereArgs {
   float padCirrus1;
   float padCirrus2;
 
+  // Which lights reach the haze (AP_LIGHT_*).
+  uint  apLightFlags;
 };
 
 NUMOS_SHARED_END

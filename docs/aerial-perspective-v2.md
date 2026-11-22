@@ -102,6 +102,16 @@ One participating medium, evaluated identically by both volumes:
   readable in thick fog. The in-scatter (every medium sample) and the closed-form transmittance the
   composite applies use the same ramp; the transmittance integrates it with three Gauss-Legendre
   taps inside the zone and in closed form past it.
+* **Night sky light** (`aerialPerspectiveNightSkyLight`, default on). Besides the key light (the sun,
+  or the moon at night) and its Psi_ms, both fields, the analytic fog and `numosAirSegment` scatter
+  the night sky's glow (airglow, zodiacal light, starlight): `args.nightGlowInScatter` through about
+  two air masses, the source the sky bake gives its own air, so the miss branch still finds in the sky
+  exactly the air it takes out of it. It is isotropic, gated like Psi_ms (sky visibility, cloud deck),
+  follows the night gains and is 0 until the sky is dark enough for starlight (`nightSkyFlags` bit 3).
+  Physically it is tiny: on a moonless night thick fog comes to about 1.4e-4 cd/m^2, the sky's own
+  level at the horizon and twice an unlit ground's. The fog then hides what is behind it in the sky's
+  color instead of in black; seeing it takes an exposure that shows the night sky itself (about 8
+  stops over one that puts 1 cd/m^2 at display white, for a few percent of white).
 * Local-light glow also uses haze km. The haze, the fog and the glow share one scale,
   `rtx.atmosphere.hazeWorldScale` (default 1, the game's measured size); the clouds use
   `rtx.atmosphere.worldScale`. With the haze on World Scale, a World Scale below 1 hazed the game's

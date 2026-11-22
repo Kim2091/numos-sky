@@ -144,6 +144,7 @@ namespace {
     args.apLocalLightTileMaxCount      = 0u;
     args.apUpsampleDepthTolerance      = 0.0f;
     args.cloudTemporalInCloudMinFrames = 0.0f;
+    args.apLightFlags                  = 0u;
     args.cloudReprojectDepthTolerance  = 0.0f;
     args.cloudDomeInterleave           = 0u;
     // Detail LOD applies to the view march only; the bakes pass lod 0 themselves.
@@ -1310,6 +1311,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apLocalLightTileMaxCount = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightTileMaxCount, 1,
       static_cast<int>(AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)));
     args.apUpsampleDepthTolerance = std::clamp(m_settings.aerialPerspectiveUpsampleDepthTolerance, 0.0f, 1.0f);
+    args.apLightFlags = m_settings.aerialPerspectiveNightSkyLight ? AP_LIGHT_NIGHT_SKY : 0u;
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
   }
 

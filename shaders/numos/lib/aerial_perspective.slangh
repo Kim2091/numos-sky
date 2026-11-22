@@ -283,6 +283,25 @@ float apCloudSunTransmittance(vec3 worldPos, AtmosphereArgs args, Texture3D<floa
 }
 
 // ============================================================================
+// Sky light besides the key light's
+// ============================================================================
+// The key light (the sun, or the moon at night: Renderer::Impl::getCloudArgs) brings its own multiply
+// scattered light as Psi_ms. What else the sky sheds on a point arrives here, as a source per unit
+// scattering coefficient with an isotropic phase. The callers gate it like Psi_ms, by the sky
+// visibility and by the cloud deck overhead.
+//
+// The night sky's glow (airglow, zodiacal light, starlight) is the term the sky bake lights its air
+// with (evalAtmosphereRadiance): the mean over the sky above, through about two air masses. The same
+// term in both fields keeps the miss branch's "the sky already holds this air" exact.
+vec3 apOtherSkyLight(float altitudeKm, AtmosphereArgs args, Texture2D<float4> transmittanceLut, SamplerState lutSampler) {
+  vec3 light = vec3(0.0f);
+  if ((args.apLightFlags & AP_LIGHT_NIGHT_SKY) != 0u && (args.nightSkyFlags & 8u) != 0u) {
+    light += args.nightGlowInScatter * sampleTransmittanceLut(transmittanceLut, lutSampler, altitudeKm, 0.5f, args);
+  }
+  return light;
+}
+
+// ============================================================================
 // Segment integration (shared by the near field, the far field and the path tracer API)
 // ============================================================================
 // One segment of `lengthWorld` around `worldPos`, lit by:
@@ -314,18 +333,20 @@ void apIntegrateSegment(vec3 worldPos, vec3 viewDirYUp, float lengthWorld, bool 
                                                         transmittanceLut, lutSampler, args)
                       * (cloudSunT * sunVisibility);
   const vec3 up = normalize(m.hazePosition - getAirPlanetCenter(args));
+  const float skyGate = skyVisibility * cloudDeckSkyKeepAt(m.altitudeKm, args);
   const vec3 multiScatter = sampleMultiscatteringLut(multiscatteringLut, lutSampler, m.altitudeKm, dot(up, sunDir), args)
-                          * (skyVisibility * cloudDeckSkyKeepAt(m.altitudeKm, args));
+                          * skyGate;
 
   const vec3 atmosphereSource = args.sunIlluminance
     * (sunLight * (m.atmosphere.rayleighScattering * phase.rayleigh + m.atmosphere.mieScattering * phase.mie)
        + multiScatter * m.atmosphere.scattering);
   const vec3 fogSource = args.sunIlluminance * m.fogScattering * (sunLight * phase.fog + multiScatter);
-  const vec3 localSource = (m.atmosphere.scattering + m.fogScattering) * localRadiance;
+  const vec3 scatteredLight = localRadiance + apOtherSkyLight(m.altitudeKm, args, transmittanceLut, lutSampler) * skyGate;
+  const vec3 isotropicSource = (m.atmosphere.scattering + m.fogScattering) * scatteredLight;
 
   const float lengthKm = numosWorldToAirKm(lengthWorld, args);
   const vec3 tau = (m.atmosphere.extinction + m.fogExtinction) * lengthKm;
-  const vec3 source = max((atmosphereSource + fogSource + localSource) * lengthKm, vec3(0.0f));
+  const vec3 source = max((atmosphereSource + fogSource + isotropicSource) * lengthKm, vec3(0.0f));
   const vec3 segmentT = exp(-tau);
   // (1 - e^-tau) / tau, with its series where the division loses precision.
   const vec3 escape = select(tau > vec3(1e-3f), (1.0f - segmentT) / max(tau, vec3(1e-7f)), 1.0f - 0.5f * tau);
@@ -403,9 +424,10 @@ vec3 apNearTransmittance(vec3 viewDirYUp, float distanceWorld, AtmosphereArgs ar
 }
 
 // Radiance of the lit fog per unit of its own opacity: what a fog column of transmittance T adds in
-// front of whatever is behind it is fogRadiance * (1 - T). Lit at the fog base by the sun (through
-// the atmosphere, the mean cloud shadow and the fog's phase) and by Psi_ms; unshadowed by the scene,
-// because this is the fog beyond the froxel range.
+// front of whatever is behind it is fogRadiance * (1 - T). Lit at the fog base by the key light
+// (through the atmosphere, the mean cloud shadow and the fog's phase), by its Psi_ms and by the rest of
+// the sky's light (apOtherSkyLight); unshadowed by the scene, because this is the fog beyond the froxel
+// range.
 vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
                       Texture2D<float4> multiscatteringLut, SamplerState lutSampler) {
   if (!(args.fogExtinctionPerKm > 0.0f)) {
@@ -416,10 +438,11 @@ vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> tr
   const vec3 position = vec3(0.0f, altitude - args.cameraAltitudeKm, 0.0f);
   const vec3 sunLight = evalSunShadowingClampedToSurface(position, sunDir, transmittanceLut, lutSampler, args)
                       * apCloudShadowMean(args);
-  const vec3 multiScatter = sampleMultiscatteringLut(multiscatteringLut, lutSampler, altitude, sunDir.y, args)
-                          * cloudDeckSkyKeepAt(altitude, args);
+  const float skyGate = cloudDeckSkyKeepAt(altitude, args);
+  const vec3 multiScatter = sampleMultiscatteringLut(multiscatteringLut, lutSampler, altitude, sunDir.y, args) * skyGate;
   return args.fogAlbedo * args.sunIlluminance
-       * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + multiScatter);
+       * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + multiScatter)
+       + args.fogAlbedo * (apOtherSkyLight(altitude, args, transmittanceLut, lutSampler) * skyGate);
 }
 
 // ============================================================================

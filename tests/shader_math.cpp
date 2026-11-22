@@ -359,6 +359,58 @@ void testExtinctionIgnoresLight() {
   }
 }
 
+// The night sky lights the air and the fog, and only at night and only under open sky.
+void testNightSkyLight() {
+  const vec4 openSky(1.0f, 1.0f, 0.0f, 1.0f);
+  {
+    const Settings s = fogScene(-30.0f);
+    Settings off = s;
+    off.aerialPerspectiveNightSkyLight = false;
+    const Frame f = makeFrame(s);
+    const Frame fOff = makeFrame(off);
+    World world(f);
+    const float nits = f.host.apDebugNitsPerUnit;
+    const Results open = world.eval(Case::Segment, f.aerial, kAlong, openSky);
+    const Results before = world.eval(Case::Segment, fOff.aerial, kAlong, openSky);
+    const Results closed = world.eval(Case::Segment, f.aerial, kAlong, vec4(1.0f, 0.0f, 0.0f, 1.0f));
+    const Results sky = world.eval(Case::Sky, f.host, kAlong);
+    const float fog = luminance(open.v[0]) * nits;
+    // Physical: airglow, zodiacal light and the fog's albedo put it near 1e-4 cd/m^2, the sky's level.
+    CHECK(fog > 2e-5f && fog < 4e-4f);
+    CHECK(fog > 0.25f * luminance(sky.v[2]) * nits && fog < 2.0f * luminance(sky.v[2]) * nits);
+    CHECK(luminance(before.v[0]) < 1e-6f * luminance(open.v[0]));
+    CHECK(luminance(closed.v[0]) < 1e-6f * luminance(open.v[0]));  // a sealed room
+    // The closed form beyond the range agrees with the integral.
+    const Results farFog = world.eval(Case::FarFog, f.aerial, kAlong);
+    CHECK(std::fabs(luminance(farFog.v[0]) / luminance(open.v[0]) - 1.0f) < 0.2f);
+    // The air alone never exceeds the sky that the miss branch takes it out of.
+    const vec4 up(1.0f, 0.4f, 0.3f, 50000.0f);
+    const Results air = world.eval(Case::Segment, f.aerial, up, vec4(1.0f, 1.0f, 0.0f, 0.0f));
+    const Results upSky = world.eval(Case::Sky, f.host, up);
+    CHECK(luminance(air.v[0]) > 0.0f && luminance(air.v[0]) < luminance(upSky.v[2]));
+
+    // It follows the night gain.
+    Settings gained = s;
+    gained.nightGainStops = 3.0f;
+    const Frame fGained = makeFrame(gained);
+    const Results bright = world.eval(Case::Segment, fGained.aerial, kAlong, openSky);
+    const float ratio = luminance(bright.v[0]) * fGained.host.apDebugNitsPerUnit / fog;
+    CHECK(std::fabs(ratio - 8.0f) < 0.2f);
+  }
+  // By day, bit for bit what it was.
+  for (float sun : { 60.0f, 5.0f, 0.0f, -2.0f }) {
+    const Settings s = fogScene(sun);
+    Settings off = s;
+    off.aerialPerspectiveNightSkyLight = false;
+    const Frame f = makeFrame(s);
+    const Frame fOff = makeFrame(off);
+    World world(f);
+    CHECK(same(world.eval(Case::Segment, f.aerial, kAlong, openSky).v[0],
+               world.eval(Case::Segment, fOff.aerial, kAlong, openSky).v[0], 0.0f));
+    CHECK(same(world.eval(Case::FarFog, f.host, kAlong).v[0], world.eval(Case::FarFog, fOff.host, kAlong).v[0], 0.0f));
+  }
+}
+
 void report() {
   std::printf("sun  moon  key |  sky horiz  skyMean/2  Psi_ms    glow*T   fog     farFogHost farFogKey bankT bank\n");
   struct Light { float sun; float moon; };
@@ -396,6 +448,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   testExtinctionIgnoresLight();
+  testNightSkyLight();
   if (g_report) {
     report();
   }
