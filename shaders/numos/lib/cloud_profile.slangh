@@ -3,9 +3,10 @@
 
 #pragma once
 
-// The parts of the cloud model that need no texture: the density with height, the phase's back lobe
-// and the march's exit thresholds. The march shades with them and the lamp glow (apCloudMediumAlongRay,
-// aerial_perspective_lights.slangh) reads the cloud's medium from them.
+// The parts of the cloud model that need no texture: the density with height, the phase's back lobe,
+// the march's exit thresholds and its share of the near air. The march shades with them, the lamp glow
+// (apCloudMediumAlongRay, aerial_perspective_lights.slangh) reads the cloud's medium from them and the
+// host's composite that share.
 
 #include "numos/lib/atmosphere_args.h"
 
@@ -36,6 +37,14 @@ float cloudStratiformHeightDensity(float heightFraction, float typeLocal, float 
 // Key light phase: a weak back lobe beside the forward one (evalCloudSunOctaves).
 static const float kCloudSunBackLobeG      = 0.3f;
 static const float kCloudSunBackLobeWeight = 0.3f;
+
+// Over a surface (aerialPerspectiveCloudSurfaceAir), how much of the air inside the haze's range the
+// march's air light holds for cloud at `rangeShare` times that range: none up to the range, where the
+// haze has it, and all from twice the range on, where a far cloud keeps the look it has against the
+// sky. Linear, so a cloud's mean depth gives the mean share of its samples inside that span.
+float cloudNearAirShare(float rangeShare) {
+  return saturate(rangeShare - 1.0f);
+}
 
 // The transmittance a march stops at (marchCloudLayers; cloudMarchEarlyExit, screen pass bit 24).
 static const float kCloudExitTransmittance = 0.01f;

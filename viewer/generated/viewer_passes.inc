@@ -5,7 +5,7 @@
 // NUMOS_PASS_BINDING(slot, set, kind, dim, spirvImageFormat, "shader variable")
 
 #ifdef NUMOS_PASS
-NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0xf0939e4b96acb2cfull, 8, 8, 1, 0, 0, 29)
+NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0xac265347021676a5ull, 8, 8, 1, 0, 0, 29)
 NUMOS_PASS(viewer_depth, "viewer_depth.comp.spv", 0xf9b423164baa5affull, 8, 8, 1, 0, 29, 3)
 #undef NUMOS_PASS
 #endif

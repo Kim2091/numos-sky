@@ -16,6 +16,7 @@ NUMOS_SHARED_BEGIN
 #define AP_LIGHT_SKY       4u  // the sky's other lights reach the haze (aerialPerspectiveTwilightSkyLight)
 #define AP_LIGHT_CLOUD_GLOW 8u // the lamp glow lights cloud layers too (aerialPerspectiveLocalLightClouds)
 #define AP_COMPOSITE_CLOUD_DEPTH 16u // the composite splits the air at the cloud's depth (aerialPerspectiveCloudDepth)
+#define AP_COMPOSITE_SURFACE_AIR 32u // clouds over surfaces leave the near air to the haze (aerialPerspectiveCloudSurfaceAir)
 
 // The angular radius, in degrees, of a moon in the key light's slot (Renderer::Impl::getCloudArgs).
 #define NUMOS_KEY_MOON_RADIUS_DEGREES 0.2605f

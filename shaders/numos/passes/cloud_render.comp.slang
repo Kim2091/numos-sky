@@ -220,8 +220,8 @@ struct CloudPixelResult {
 
 // jitterIndex: the pixel's own sample count (the frame index at full rate), so a pixel marched every
 // 4th or 16th frame still walks the whole blue-noise sequence.
-CloudPixelResult marchCloudPixel(uint2 pixelCoord, vec3 viewDirYUp, float tSurfaceKm, uint jitterIndex,
-                                 CloudShadeContext ctx, AtmosphereArgs args) {
+CloudPixelResult marchCloudPixel(uint2 pixelCoord, vec3 viewDirYUp, float cosToForward, float tSurfaceKm,
+                                 uint jitterIndex, CloudShadeContext ctx, AtmosphereArgs args) {
 #ifdef CLOUD_REFERENCE_PATH_TRACE
   {
     CloudPixelResult reference;
@@ -250,6 +250,7 @@ CloudPixelResult marchCloudPixel(uint2 pixelCoord, vec3 viewDirYUp, float tSurfa
   // inside the deck near samples are shadowed interior and far ones lit edges, so the far cloud's
   // colour and pattern would leak onto the surface.
   g_cloudMarchSamples = 0u;
+  ctx.airFromKm = cloudAirFromKm(tSurfaceKm, cosToForward, args);
   marchCloudLayers(viewDirYUp, jitter, jitterStatic,
                    /*tMinClamp=*/0.0f,
                    /*tMaxClamp=*/tSurfaceKm,
@@ -1023,7 +1024,7 @@ void cloudCellMarchPass(uint3 dispatchId, uint2 outputDim, CloudShadeContext ctx
                                                lensSlot, args);
     const float tSurfaceKm = cloudSurfaceDistanceKm(pixelCoord, cloudRay, args);
     const vec3 viewDirYUp = worldToAtmosphereYUp(cloudRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0);
-    fresh = marchCloudPixel(pixelCoord, viewDirYUp, tSurfaceKm, ownIndex, ctx, args);
+    fresh = marchCloudPixel(pixelCoord, viewDirYUp, cloudRay.cosToForward, tSurfaceKm, ownIndex, ctx, args);
     freshFlash = g_cloudFlashAccum;
     freshLayer2 = g_cloudLayer2Share;
   }
@@ -1075,7 +1076,8 @@ void cloudFallbackPass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, A
   const CloudViewRay cloudRay = cloudViewRay(pixelCoord, outputDim, cloudSubpixelOffset(pixelCoord, marchIndex),
                                              lensSlot, args);
   const vec3 viewDirYUp = worldToAtmosphereYUp(cloudRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0);
-  const CloudPixelResult marched = marchCloudPixel(pixelCoord, viewDirYUp, tSurfaceKm, marchIndex, ctx, args);
+  const CloudPixelResult marched = marchCloudPixel(pixelCoord, viewDirYUp, cloudRay.cosToForward, tSurfaceKm,
+                                                   marchIndex, ctx, args);
   CloudNeighbourhood nb = cloudNeighbourhoodEmpty();
   cloudNeighbourhoodAdd(nb, marched.color, marched.depth, g_cloudFlashAccum, g_cloudLayer2Share, vec2(0.0f),
                         float(cellSize));
@@ -1356,7 +1358,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
           tSurfaceKm = cloudSurfaceDistanceKm(pixelCoord, cloudRay, args);
         }
         const vec3 viewDirYUp = worldToAtmosphereYUp(cloudRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0);
-        marched = marchCloudPixel(pixelCoord, viewDirYUp, tSurfaceKm, marchIndex, ctx, args);
+        marched = marchCloudPixel(pixelCoord, viewDirYUp, cloudRay.cosToForward, tSurfaceKm, marchIndex, ctx, args);
       }
 #endif
 
@@ -1445,7 +1447,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
     CloudPixelResult result;
     const vec3 viewDirYUp = worldToAtmosphereYUp(
       cloudRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0);
-    result = marchCloudPixel(pixelCoord, viewDirYUp, tSurfaceKm, args.cloudRenderFrameIdx, ctx, args);
+    result = marchCloudPixel(pixelCoord, viewDirYUp, cloudRay.cosToForward, tSurfaceKm, args.cloudRenderFrameIdx, ctx, args);
     cloudRenderOutput[pixelCoord] = result.color;
     cloudDepthOutput[pixelCoord] = result.depth;
   }

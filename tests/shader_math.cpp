@@ -239,10 +239,10 @@ public:
     return s_transmittance && s_multiscattering && s_skyView && s_math;
   }
 
-  // The sky view at a quarter of its resolution; the tests' scenes all share one atmosphere, so also
-  // one transmittance and one multiscattering bake.
-  explicit World(const Frame& frame)
-    : m_skyView(128, 64, 1, 0.0f),
+  // The sky view at a quarter of its resolution (times skyScale); the tests' scenes all share one
+  // atmosphere, so also one transmittance and one multiscattering bake.
+  explicit World(const Frame& frame, uint32_t skyScale = 1u)
+    : m_skyView(128 * skyScale, 64 * skyScale, 1, 0.0f),
       m_black(1, 1, 1, 0.0f), m_blackVolume(1, 1, 1, 0.0f, true, true), m_blueNoise(1, 1, 1, 0.5f, true, true),
       m_noBody(1, 1, 1, 10.0f, true, true), m_noise(1, 1, 1, 0.5f, true, true),
       m_clearVolume(1, 1, 1, 1.0f, false, true), m_camera(frame.camera) {
@@ -256,14 +256,14 @@ public:
       baked = true;
       bakeShared(args);
     }
-    args.skyViewLutWidth = 128u;
-    args.skyViewLutHeight = 64u;
+    args.skyViewLutWidth = 128u * skyScale;
+    args.skyViewLutHeight = 64u * skyScale;
     {
       struct {
         const AtmosphereArgs* args; CpuTextureInterface* t; CpuTextureInterface* ms; CpuSampler s;
         CpuTextureInterface* out; CpuTextureInterface* stars;
       } g { &args, m_transmittance, m_multiscattering, {}, &m_skyView, &m_black };
-      run(s_skyView, &g, 8, 4);
+      run(s_skyView, &g, 8 * skyScale, 4 * skyScale);
     }
   }
 
@@ -728,9 +728,10 @@ struct AirColumn {
       setTexel(world.farTransmittance, k, vec4(farT, 1.0f));
     }
   }
-  // The air as the passes integrate it, unshadowed.
-  void fillLit(const AtmosphereArgs& aerial) const {
-    const vec4 open(1.0f, 1.0f, 0.0f, 1.0f), openAir(1.0f, 1.0f, 0.0f, 0.0f);
+  // The air as the passes integrate it, under open sky. The scene hides the near field's sun by 1 -
+  // sunVisibility.
+  void fillLit(const AtmosphereArgs& aerial, float sunVisibility = 1.0f) const {
+    const vec4 open(sunVisibility, 1.0f, 0.0f, 1.0f), openAir(1.0f, 1.0f, 0.0f, 0.0f);
     for (uint32_t k = 0; k < kColumnSlices; ++k) {
       const float nearEnd = sliceEnd(k, args.apFroxelLinearDepth, args.apFroxelLogScale) / ray.w;
       const float farEnd = sliceEnd(k, args.apFarLinearDepthKm, args.apFarLogScale) * args.apWorldUnitsPerKm;
@@ -767,8 +768,10 @@ void testCloudInUniformAir() {
   World world(f);
   struct View { uint32_t pixelY; float altitudeKm; };
   float worst = 0.0f, worstOff = 0.0f;
+  for (const uint32_t surfaceAir : { 0u, uint32_t(AP_COMPOSITE_SURFACE_AIR) })
   for (const View view : { View { 16u, 0.002f }, View { 12u, 0.002f }, View { 12u, 3.0f } }) {
     AtmosphereArgs args = f.host;
+    args.apLightFlags = (args.apLightFlags & ~AP_COMPOSITE_SURFACE_AIR) | surfaceAir;
     args.apCameraAltitudeKm = view.altitudeKm;
     const AirColumn column(world, args, view.pixelY);
     AirColumn off = column;
@@ -779,6 +782,16 @@ void testCloudInUniformAir() {
     const float skyDistance = 20000.0f;
     const vec3 airInf = column.airTransmittance(skyDistance);
     const float fogInf = std::exp(-world.eval(Case::Extinction, column.args, column.at(1e30f)).v[1].x);
+    // The air the cloud render holds in front of a cloud: over a surface none of the near air inside
+    // the range, all of it again from twice the range.
+    const auto airInCloud = [&](float distance, bool sky) {
+      const vec3 air = J * (vec3(1.0f) - column.airTransmittance(distance));
+      if (sky || surfaceAir == 0u) {
+        return air;
+      }
+      const float held = std::min(std::max(distance / range - 1.0f, 0.0f), 1.0f);
+      return air - J * (vec3(1.0f) - column.airTransmittance(std::min(distance, range))) * (1.0f - held);
+    };
 
     const float surfaces[] = { 60.0f, 600.0f, 0.999f * range, 1.001f * range, 8000.0f, 0.0f };
     const float clouds[] = { 5.0f, 40.0f, 400.0f, 0.999f * range, 1.001f * range, 5000.0f };
@@ -810,7 +823,7 @@ void testCloudInUniformAir() {
           for (float opacity : { 0.02f, 0.5f, 1.0f }) {
             for (float lightShare : { 1.0f, 0.5f, 0.0f }) {
               const vec3 light = J * lightShare;
-              setCloud(world, (J * (vec3(1.0f) - airToCloud) + light * airToCloud) * opacity, opacity,
+              setCloud(world, (airInCloud(distance, miss) + light * airToCloud) * opacity, opacity,
                        distance * 0.001f, distance * 0.001f);
               const vec3 expected = J * (vec3(1.0f) - toCloud) + toCloud * light * opacity
                                   + (J * (toCloud - toEnd) + toEnd * behind) * (1.0f - opacity);
@@ -838,8 +851,9 @@ void testCloudInUniformAir() {
           for (uint32_t i = 0; i < steps; ++i) {
             const float t = start + (float(i) + 0.5f) * (end - start) / float(steps);
             const float covers = kept * (1.0f - std::exp(-sigma * (end - start) / float(steps)));
-            radiance = radiance + J * covers;  // a source of J keeps J through the air in front
-            const float weight = covers * column.airTransmittance(t).y;
+            const vec3 air = column.airTransmittance(t);
+            radiance = radiance + (airInCloud(t, miss) + J * air) * covers;
+            const float weight = covers * air.y;
             meanSum += weight * t;
             weightSum += weight;
             kept *= std::exp(-sigma * (end - start) / float(steps));
@@ -855,13 +869,16 @@ void testCloudInUniformAir() {
     if (view.altitudeKm > 1.0f) {
       const auto thin = [&](float distance, float surface) {
         const vec3 air = column.airTransmittance(distance);
-        setCloud(world, (J * (vec3(1.0f) - air) + J * 3.0f * air) * 0.05f, 0.05f, distance * 0.001f, distance * 0.001f);
+        setCloud(world, (airInCloud(distance, surface == 0.0f) + J * 3.0f * air) * 0.05f, 0.05f, distance * 0.001f, distance * 0.001f);
         return column.pixel(surface, surface > 0.0f ? J * 0.2f : J * (vec3(1.0f) - airInf) + J * 0.2f * airInf, true);
       };
       CHECK(near3(thin(0.9999f * range, 0.0f), thin(1.0001f * range, 0.0f), J, 0.002f));
       CHECK(near3(thin(0.5f * range, 0.9999f * range), thin(0.5f * range, 1.0001f * range), J, 0.002f));
       CHECK(near3(thin(5000.0f, skyDistance), thin(5000.0f, 0.0f), J, 0.002f));
       CHECK(near3(thin(0.5f * range, skyDistance), thin(0.5f * range, 0.0f), J, 0.002f));
+      for (float edge : { range, 2.0f * range }) {  // and over a surface, where the cloud's air changes
+        CHECK(near3(thin(0.9999f * edge, skyDistance), thin(1.0001f * edge, skyDistance), J, 0.002f));
+      }
     }
   }
   if (g_report) {
@@ -891,7 +908,8 @@ void testFogBank() {
       darkOff.args = unlit(off.args);
 
       const float marchEndKm = p.surface > 0.0f ? p.surface * 0.001f : 1e6f;
-      const Results march = world.eval(Case::Cloud, f.aerial, column.at(0.0f), vec4(0.5f, marchEndKm, 0.0f, 0.0f));
+      const Results march = world.eval(Case::Cloud, f.aerial, column.at(0.0f),
+                                       vec4(0.5f, marchEndKm, 0.0f, p.surface > 0.0f ? column.ray.w : 0.0f));
       const float opacity = 1.0f - march.v[0].w;
       setCloud(world, rgb(march.v[0]), opacity, march.v[1].x, march.v[1].y);
 
@@ -933,6 +951,167 @@ void testFogBank() {
       if (p.y == 15u && p.surface != 200.0f) {
         CHECK(ownBefore < 1e-3f && ownAfter > 0.2f);
         CHECK(opacity > 0.99f);
+      }
+    }
+  }
+}
+
+// Fixes a frame's sun `angle` degrees in azimuth from a ray.
+Frame sunBeside(Frame f, vec4 ray, float angle) {
+  const float azimuth = std::atan2(ray.z, ray.x) + angle * 3.14159265f / 180.0f;
+  const float y = f.host.sunDirection.y, flat = std::sqrt(std::max(1.0f - y * y, 0.0f));
+  const vec3 sun(flat * std::cos(azimuth), y, flat * std::sin(azimuth));
+  f.host.sunDirection = f.aerial.sunDirection = sun;
+  f.host.apSkySunDirection = f.aerial.apSkySunDirection = sun;
+  return f;
+}
+
+// A fog bank at sunset under a sharp Mie peak, in front of geometry that hides the sun: the march's
+// air light, the open sky's, drew the sky's glow around the sun on that geometry.
+void testGlowOnSurfaces() {
+  struct Sun { float elevation; uint32_t pixelY; };  // row 14 looks 3 degrees up, 15 one
+  for (const Sun sun : { Sun { 3.0f, 14u }, Sun { 1.0f, 15u }, Sun { 0.3f, 15u }, Sun { -1.0f, 15u } }) {
+    Settings s = fogScene(sun.elevation);
+    s.aerosolDensity = 2.5f;
+    s.mieAnisotropy = 0.97f;
+    const Frame frame = makeFrame(s);
+    const uint32_t off = AP_COMPOSITE_SURFACE_AIR;
+    const float angles[] = { 0.0f, 2.0f, 15.0f };
+    const float surfaces[] = { 20.0f, 100.0f, 300.0f };
+    float airBefore[3][3] {}, totalBefore[3][3] {}, totalAfter[3][3] {}, pixelBefore[3][3] {}, pixelAfter[3][3] {};
+    float pixelOriginal[3][3] {};
+    float nits = frame.host.apDebugNitsPerUnit;
+    vec4 ray;
+    {
+      World probe(frame);
+      ray = AirColumn(probe, frame.host, sun.pixelY).ray;
+    }
+    for (int a = 0; a < 3; ++a) {
+      const Frame f = sunBeside(frame, ray, angles[a]);
+      World world(f, 4u);  // the sky view at its full resolution, which holds the peak
+      const AirColumn column(world, f.host, sun.pixelY);
+      column.fillLit(f.aerial, 0.0f);
+      for (int d = 0; d < 3; ++d) {
+        const vec4 march(0.5f, surfaces[d] * 0.001f, 0.0f, column.ray.w);
+        AtmosphereArgs before = f.aerial;
+        before.apLightFlags &= ~off;
+        AtmosphereArgs air = before;  // the air's term alone
+        air.cloudColor = vec3(0.0f);
+        air.cloudForwardPeakWeight = 0.0f;
+        const vec4 at = column.at(0.0f);
+        const Results was = world.eval(Case::Cloud, before, at, march);
+        const Results now = world.eval(Case::Cloud, f.aerial, at, march);
+        airBefore[a][d] = luminance(world.eval(Case::Cloud, air, at, march).v[0]) * nits;
+        totalBefore[a][d] = luminance(was.v[0]) * nits;
+        totalAfter[a][d] = luminance(now.v[0]) * nits;
+        // The opacity and both depths are the same.
+        CHECK(now.v[0].w == was.v[0].w && now.v[1].x == was.v[1].x && now.v[1].y == was.v[1].y);
+        AtmosphereArgs airNow = air;
+        airNow.apLightFlags |= off;
+        CHECK(luminance(world.eval(Case::Cloud, airNow, at, march).v[0]) == 0.0f);  // it is the haze's
+
+        if (a == 0) {
+          // The air term alone: no aureole and no phase of the cloud is in it, and it needs the layer.
+          AtmosphereArgs other = air;
+          other.cloudPhaseG1 = 0.2f;
+          const float narrow = luminance(world.eval(Case::Cloud, other, at, march).v[0]) * nits;
+          // The cloud shadow on the air reads G1 a little, and nothing else does.
+          CHECK(std::fabs(narrow - airBefore[a][d]) <= 0.05f * airBefore[a][d]);
+          AtmosphereArgs noAureole = before;
+          noAureole.cloudForwardPeakWeight = 0.0f;  // cloudDiskAureole off
+          CHECK(same(world.eval(Case::Cloud, noAureole, at, march).v[0], was.v[0]));
+          AtmosphereArgs noLayer = before;
+          noLayer.cloudLayer2Enable = 0u;
+          CHECK(luminance(world.eval(Case::Cloud, noLayer, at, march).v[0]) == 0.0f);
+        }
+
+        AirColumn pixel = column;
+        setCloud(world, rgb(now.v[0]), 1.0f - now.v[0].w, now.v[1].x, now.v[1].y);
+        pixelAfter[a][d] = luminance(vec4(pixel.pixel(surfaces[d], vec3(0.0f), true), 0.0f)) * nits;
+        setCloud(world, rgb(was.v[0]), 1.0f - was.v[0].w, was.v[1].x, was.v[1].y);
+        pixel.args.apLightFlags &= ~off;
+        pixelBefore[a][d] = luminance(vec4(pixel.pixel(surfaces[d], vec3(0.0f), true), 0.0f)) * nits;
+        pixelOriginal[a][d] = luminance(vec4(pixel.pixel(surfaces[d], vec3(0.0f), false), 0.0f)) * nits;
+      }
+    }
+    for (int d = 0; d < 3; ++d) {
+      // The peak was the air's, tens of times its own level beside the sun, and is gone.
+      CHECK(airBefore[0][d] > 10.0f * airBefore[2][d] && airBefore[1][d] < 0.8f * airBefore[0][d]);
+      CHECK(totalAfter[0][d] < 1.12f * totalAfter[2][d]);
+      CHECK(totalAfter[2][d] > 0.9f * totalBefore[2][d] && totalAfter[2][d] <= 1.0001f * totalBefore[2][d]);
+      if (surfaces[d] >= 100.0f && sun.elevation > 0.0f) {
+        CHECK(totalBefore[0][d] > 1.4f * totalBefore[2][d]);
+      }
+      if (g_report) {
+        std::printf("glow sun %4.1f surface %3.0f, at 0 / 2 / 15 deg from the sun: air %.2e %.2e %.2e, cloud %.2e %.2e %.2e"
+                    " -> %.2e %.2e %.2e, pixel original %.2e %.2e %.2e, depth only %.2e %.2e %.2e -> %.2e %.2e %.2e cd/m^2\n",
+                    sun.elevation, surfaces[d], airBefore[0][d], airBefore[1][d], airBefore[2][d], totalBefore[0][d],
+                    totalBefore[1][d], totalBefore[2][d], totalAfter[0][d], totalAfter[1][d], totalAfter[2][d],
+                    pixelOriginal[0][d], pixelOriginal[1][d], pixelOriginal[2][d], pixelBefore[0][d], pixelBefore[1][d],
+                    pixelBefore[2][d], pixelAfter[0][d], pixelAfter[1][d], pixelAfter[2][d]);
+      }
+    }
+  }
+}
+
+// A deck past the range keeps its look: on sky pixels bit for bit, over far surfaces away from the
+// sun, and from hit to miss.
+void testDistantCloudAir() {
+  for (float mie : { 0.8f, 0.97f }) {
+    Settings s = fogScene(11.0f);
+    s.mieAnisotropy = mie;
+    s.fogVisibilityMeters = 0.0f;
+    s.cloudLayer2BaseHeightMeters = 600.0f;
+    s.cloudLayer2DepthMeters = 300.0f;
+    const Frame frame = makeFrame(s);
+    vec4 ray;
+    {
+      World probe(frame);
+      ray = AirColumn(probe, frame.host, 10u).ray;  // 11 degrees up
+    }
+    for (float angle : { 0.0f, 15.0f, 90.0f }) {
+      const Frame f = sunBeside(frame, ray, angle);
+      World world(f, 2u);
+      const AirColumn column(world, f.host, 10u);
+      column.fillLit(f.aerial);
+      AtmosphereArgs now = f.aerial;
+      now.cloudForwardPeakWeight = 0.0f;  // the aureole is the sky pixels' alone
+      AtmosphereArgs was = now;
+      was.apLightFlags &= ~AP_COMPOSITE_SURFACE_AIR;
+      const float surface = 20000.0f;
+      const vec4 toSky(0.5f, 1e9f, 0.0f, column.ray.w), toSurface(0.5f, surface * 0.001f, 0.0f, column.ray.w);
+      const Results sky = world.eval(Case::Cloud, now, column.at(0.0f), toSky);
+      const Results skyWas = world.eval(Case::Cloud, was, column.at(0.0f), toSky);
+      CHECK(std::memcmp(&sky, &skyWas, sizeof(sky)) == 0);
+
+      // The cloud's share of the pixel: the pixel less what shows through it.
+      const auto share = [&](const Results& march, float surfaceDistance, bool surfaceAir) {
+        AirColumn c = column;
+        if (!surfaceAir) {
+          c.args.apLightFlags &= ~AP_COMPOSITE_SURFACE_AIR;
+        }
+        const vec3 behind = surfaceDistance > 0.0f ? vec3(0.0f)
+          : rgb(world.eval(Case::Sky, f.host, column.at(0.0f)).v[2]);
+        setCloud(world, rgb(march.v[0]), 1.0f - march.v[0].w, march.v[1].x, march.v[1].y);
+        const float covered = luminance(vec4(c.pixel(surfaceDistance, behind, true), 0.0f));
+        setCloud(world, vec3(0.0f), 0.0f, -1.0f, 0.0f);
+        return covered - march.v[0].w * luminance(vec4(c.pixel(surfaceDistance, behind, true), 0.0f));
+      };
+      const Results hit = world.eval(Case::Cloud, now, column.at(0.0f), toSurface);
+      CHECK(hit.v[1].y * 1000.0f > column.range() && hit.v[0].w < 0.9f);
+      const float onSky = share(sky, 0.0f, true);
+      const float onSurface = share(hit, surface, true);
+      const float onSurfaceWas = share(world.eval(Case::Cloud, was, column.at(0.0f), toSurface), surface, false);
+      if (g_report) {
+        std::printf("deck past the range, g %.2f, %2.0f deg from the sun: on sky %.3e, on a far surface %.3e -> %.3e cd/m^2\n",
+                    mie, angle, onSky * f.host.apDebugNitsPerUnit, onSurfaceWas * f.host.apDebugNitsPerUnit,
+                    onSurface * f.host.apDebugNitsPerUnit);
+      }
+      if (angle >= 15.0f) {
+        CHECK(std::fabs(onSurface / onSky - 1.0f) < 0.05f);
+        CHECK(std::fabs(onSurface / onSurfaceWas - 1.0f) < 0.05f);
+      } else {
+        CHECK(onSurface <= 1.05f * onSurfaceWas);
       }
     }
   }
@@ -982,6 +1161,8 @@ int main(int argc, char** argv) {
   testLampInCloud();
   testCloudInUniformAir();
   testFogBank();
+  testGlowOnSurfaces();
+  testDistantCloudAir();
   if (g_report) {
     report();
   }

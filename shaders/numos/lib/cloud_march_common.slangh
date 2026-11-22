@@ -89,6 +89,9 @@ struct CloudShadeContext {
   vec3  airTransmittanceEye; // transmittance LUT at the eye, along the ray (against it if descending)
   vec3  airTransmittanceAll; // the ray's whole air transmittance (0 for a ray reaching the ground)
   bool  airHitsGround;
+  float airFromKm;           // the march's air light starts here: the haze's range on a ray that ends
+                             // on a surface (cloudAirFromKm), else 0
+  vec3  airBeforeFrom;       // the air light up to there (cloudNearAirShare)
 };
 
 // Per-sample cloud lighting. `direct` is the sun in-scatter radiance and `ambient` the sky,
@@ -662,6 +665,11 @@ vec3 cloudAirLightKeep(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {
   const float cosTheta = dot(ctx.viewDirYUp, ctx.sunDirYUp);
   const float phaseR = rayleighPhase(cosTheta);
   const float phaseM = hgPhase(cosTheta, args.mieAnisotropy);
+  // A surface hides the sun, so the air in front of it has the haze's capped lobe (apPhase), where
+  // ctx.airSky has the open sky's.
+  const bool endsOnSurface = ctx.airFromKm > 0.0f;
+  const float phaseMKept = endsOnSurface
+    ? min(phaseM, hgPhase(cosTheta, min(args.mieAnisotropy, args.aerialPerspectiveMieAnisotropyMax))) : phaseM;
   const vec3 planetCenterEye = getCloudPlanetCenter(args);
   const float jitter = g_cloudLightJitterSeed >= 0.0f ? g_cloudLightJitterSeed : 0.5f;
   const float dt = tKm / float(kCloudAirShadowSamples);
@@ -677,9 +685,13 @@ vec3 cloudAirLightKeep(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {
     const float alt = clamp(r - args.planetRadius, 0.0f, args.atmosphereThickness);
     const float muSun = dot(rel / r, ctx.sunDirYUp);
     const AtmosphereMedium medium = sampleAtmosphereMedium(alt, args);
-    const vec3 single = evalSunShadowing(posEye, ctx.sunDirYUp, AtmosphereTransmittanceLut,
-                                         AtmosphereSkyViewSampler, args)
-                      * (medium.rayleighScattering * phaseR + medium.mieScattering * phaseM);
+    const vec3 sun = evalSunShadowing(posEye, ctx.sunDirYUp, AtmosphereTransmittanceLut,
+                                      AtmosphereSkyViewSampler, args);
+    const vec3 single = sun * (medium.rayleighScattering * phaseR + medium.mieScattering * phaseM);
+    vec3 singleKept = single;
+    if (endsOnSurface) {
+      singleKept = sun * (medium.rayleighScattering * phaseR + medium.mieScattering * phaseMKept);
+    }
     const vec3 multi = getAnalyticalMultiscattering(alt, muSun, args);
     const vec3 stepT = exp(-medium.extinction * dt);
     const vec3 weight = viewT * (1.0f - stepT) / max(medium.extinction, vec3(1e-7f));
@@ -688,7 +700,7 @@ vec3 cloudAirLightKeep(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {
       visibility = cloudAirSunVisibility(args.cameraWorldPosYUpKm + posEye, ctx, args);
     }
     lightAll += (single + multi) * weight;
-    lightKept += (single * visibility + multi * multiKeep) * weight;
+    lightKept += (singleKept * visibility + multi * multiKeep) * weight;
     viewT *= stepT;
   }
   // One ratio for all channels: the LUT's Mie lobe is blurred relative to this exact phase, so a
@@ -885,7 +897,10 @@ CloudShadeContext buildCloudShadeContextFromRing(AtmosphereArgs args, vec3 ringD
   ctx.deckKeep     = cloudDeckLightKeep(args);
   ctx.groundShadow = evalCloudGroundShadow(ctx.sunDirYUp, args);
 
-  // Ray-constant fields stay zeroed until cloudShadeContextBeginRay runs.
+  // Ray-constant fields stay zeroed until cloudShadeContextBeginRay runs, but airFromKm, which a
+  // screen march sets before it.
+  ctx.airFromKm = 0.0f;
+  ctx.airBeforeFrom = vec3(0.0f);
   ctx.sunCosTheta  = 0.0f;
   ctx.sunOctavePhase = vec4(0.0f);
   ctx.sunOctavePhase2 = vec4(0.0f);
@@ -993,6 +1008,10 @@ CloudShadeContext cloudShadeContextBeginRay(CloudShadeContext ctx, vec3 viewDirY
                                                altEye, muEye, args)
                       : ctx.airTransmittanceEye);
     ctx.airSky = sampleSkyViewLutForRay(viewDirYUp, AtmosphereSkyViewLut, AtmosphereSkyViewSampler);
+    if (ctx.airFromKm > 0.0f) {
+      vec3 airTFrom;
+      ctx.airBeforeFrom = cloudAerialPerspective(ctx.airFromKm, ctx, args, airTFrom);
+    }
   }
 #endif
 
@@ -1138,7 +1157,12 @@ bool integrateCloudSample(float tSampleKm,
   float effectiveDensity   = density * args.cloudDensity;
   float stepTransmittance  = exp(-effectiveDensity * segLenKm);
   vec3  airT;
-  const vec3 airLight      = cloudAerialPerspective(tSampleKm, ctx, args, airT);
+  vec3  airLight           = cloudAerialPerspective(tSampleKm, ctx, args, airT);
+  if (ctx.airFromKm > 0.0f) {
+    airLight = tSampleKm > ctx.airFromKm
+      ? max(airLight - (1.0f - cloudNearAirShare(tSampleKm / ctx.airFromKm)) * ctx.airBeforeFrom, vec3(0.0f))
+      : vec3(0.0f);
+  }
   float sampleWeight       = viewTransmittance * dot(airT, vec3(1.0f / 3.0f)) * (1.0f - stepTransmittance);
   // With the lighting LOD by distance (screen pass bit 25) the threshold grows past
   // kCloudLightingLodNearKm, to (1 + kCloudLightingLodFarGain) times at kCloudLightingLodFarKm and
@@ -1399,6 +1423,21 @@ bool cloudSlabSpan(vec3 rayDirYUp, vec3 planetCenter, float planetRadiusKm,
 
 // Distance standing for "this ray hit nothing", far beyond any reachable cloud span.
 static const float kNoSurfaceKm = 1e9f;
+
+// CloudShadeContext::airFromKm of a ray marched up to tSurfaceKm (cloud km; forwardPerDistance: the
+// pixel's forward distance per distance). The sky-view LUT, which the march's air light comes from, is
+// the open sky's: unshadowed by the scene, with the whole Mie peak around the sun. In front of a
+// surface that is a glow drawn over what hides the sun. So there cloud inside the haze's range has no
+// air light of the march's (the haze has that air), cloud from twice the range on has all of it
+// (cloudNearAirShare), and all the march holds has the haze's lobe (cloudAirLightKeep;
+// aerialPerspectiveCloudSurfaceAir). 0: all of the air light is the march's, as the sky's is.
+float cloudAirFromKm(float tSurfaceKm, float forwardPerDistance, AtmosphereArgs args) {
+  if ((args.apLightFlags & AP_COMPOSITE_SURFACE_AIR) == 0u || args.apFroxelSizeX == 0u
+      || !(tSurfaceKm > 0.0f && tSurfaceKm < kNoSurfaceKm)) {
+    return 0.0f;
+  }
+  return numosWorldToKm(args.apFroxelRange / max(forwardPerDistance, 1e-6f), args);
+}
 
 // Transmittance limit for every view march loop (Nubis p.174), and the zero of the scale the
 // reported transmittance is expressed on (see the rescale at the end of marchCloudLayers).
@@ -1993,10 +2032,12 @@ void marchCloudLayers(vec3  viewDirYUp,
   //
   // It is applied once per ray, after every crossing of both layers: transmittance is
   // multiplicative, so a per-loop shift would compound.
-  // The air in front of the clouds, with its cloud shadow (cloudAirLightKeep), once per ray.
+  // The air in front of the clouds, with its cloud shadow and, in front of a surface, the haze's lobe
+  // (cloudAirLightKeep), once per ray. A ray that ends on a surface has air light only past the
+  // haze's range, so it is judged at least that far out.
   if (any(g_cloudAirAccum > vec3(0.0f))) {
-    accumColor += g_cloudAirAccum
-                * (entryDistanceKm > 0.0f ? cloudAirLightKeep(entryDistanceKm, ctx, args) : vec3(1.0f));
+    const float airEndKm = max(entryDistanceKm, ctx.airFromKm);
+    accumColor += g_cloudAirAccum * (airEndKm > 0.0f ? cloudAirLightKeep(airEndKm, ctx, args) : vec3(1.0f));
   }
   // The key light's aureole (cloudAureoleRadiance), from the ray's true optical depth: before the
   // rescale below, which is for the sharp disk and the background only.

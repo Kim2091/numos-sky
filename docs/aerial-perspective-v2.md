@@ -453,6 +453,26 @@ fog of the same order (the Fog preset) keeps about 60 % of what the integral giv
 one ray share one mean. Where the render has no depth under a filtered sliver of opacity (mean 0) and where
 the host passes none, C is dimmed over the whole near span and covers none of its in-scatter.
 
+**Clouds over surfaces** (`aerialPerspectiveCloudSurfaceAir`, default on). The march's air light is a
+share of the sky-view LUT along the ray: the open sky's, which the scene does not shadow and which
+holds the whole Mie peak (`mieAnisotropy`, uncapped). A fog bank in front of a surface therefore drew
+the sky's glow around the sun on whatever hid the sun: at `mieAnisotropy` 0.97 and a sun at 1 degree,
+on a surface 300 m away, 880 cd/m^2 toward it against 4 cd/m^2 15 degrees beside it, in a bank of
+230 cd/m^2. On a ray that ends on a surface (`cloudAirFromKm`) the march:
+
+* holds no air light for cloud inside the range R: that air is the haze's, scene shadowed and with the
+  capped lobe;
+* for cloud at t past R holds S(t) - (1 - s) S(R), with S the march's air light and
+  s = saturate(t / R - 1) (`cloudNearAirShare`). The composite's a * S_f(R) above takes the same factor
+  s at the mean depth, and from 2 R on both are the sky pixels' rule, so a far cloud does not change
+  where a silhouette crosses it;
+* scales what it holds by the ratio of the air's light with the capped lobe to the one without
+  (`cloudAirLightKeep`), 1 away from the sun and at a `mieAnisotropy` up to
+  `aerialPerspectiveMieAnisotropyMax`.
+
+Sky pixels, the dome LUT and the cloud's transmittance and depths are unchanged. Without the depth the
+composite cannot know s and keeps taking a * S_f(R) out of cloud over a surface past the range.
+
 **Camera in another medium.** Every line above assumes the camera ray starts in air. With the
 camera under water the first part of every ray is water: its extinction and in-scatter belong to
 the host's medium, and the scene-visibility rays (`OBJECT_MASK_OPAQUE`) pass through the water
@@ -606,7 +626,9 @@ closed-form transmittance, the integration's, the fog bank's march (transmittanc
 the early exit and the empty-pixel skip read) and the composite's three branches are the same at
 noon, in twilight, on a moonless night, under a moon and with no light at all.
 It composites clouds in a medium with one constant source against the closed-form integral (inside,
-across and past the range, on hits and misses) and the Fog preset's bank against its march.
+across and past the range, on hits and misses) and the Fog preset's bank against its march. It marches
+that bank at sunset in front of surfaces around the sun's direction, where no glow may be left, and a
+deck past the range, which has to look the same over a far surface as on the sky.
 `numos_shader_math --report` prints the fog's luminance against its sky's over sun elevations, and
 those comparisons.
 
@@ -623,7 +645,7 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | hidden depth (skip on) | 32.4 K columns | 9 tile depth texels (25 with the local-light filter at radius 1) | 0 |
 | froxel integrate | 32.4 K columns | 1 + 8 tile depth texels, 96 slices x (2 LUT taps + 1 D_sun tap + fog + 9 sky taps) | 0 |
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
-| composite | per pixel | 2 near taps (4 near and 4 tile depth taps depth-aware) + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile; under cloud inside the range once more the near taps + 2 far taps + the closed-form transmittance, under cloud past it one fog column | 0 |
+| composite | per pixel | 2 near taps (4 near and 4 tile depth taps depth-aware) + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile; under cloud inside the range once more the near taps + 2 far taps + the closed-form transmittance, under cloud past it one fog column (the cloud march: one transmittance tap per cloudy ray that ends on a surface) | 0 |
 
 Rays per frame: at most ~3.1 M outdoors plus one per froxel that has a light in its cluster,
 fewer indoors, where the froxels past the first walls are skipped, against Remix's ~2.3 M (plus its

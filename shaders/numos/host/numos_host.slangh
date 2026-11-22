@@ -152,9 +152,11 @@ vec3 numosAerialPerspectiveAlongRay(
 // cloud layer it shines in and carries that layer's extinction itself.
 //
 // A pixel behind cloud: `cloudOverPixel` is what numosApplyCloudComposite laid over it (its out
-// parameter: radiance, opacity), vec4(0) when the host has no clouds. The cloud render already carries
-// the air between the camera and the cloud, so the near field replaces that air's part inside the
-// range, and the air beyond the range reaches only the uncovered (1 - opacity) share of the pixel.
+// parameter: radiance, opacity), vec4(0) when the host has no clouds. On a sky pixel the cloud render
+// carries the air between the camera and the cloud, so the near field replaces that air's part inside
+// the range. Over a surface (aerialPerspectiveCloudSurfaceAir) it carries none of that part for a
+// cloud inside the range, and all of it again from twice the range (cloudNearAirShare). The air
+// beyond the range reaches only the uncovered (1 - opacity) share of the pixel.
 //
 // `cloudMeanDepthKm` is the cloud's mean depth, cloudDepth.Load(int3(pixel, 0)).y (NUMOS km), an
 // optional last argument. With it (aerialPerspectiveCloudDepth) the cloud's light is dimmed only by
@@ -225,8 +227,9 @@ vec2 numosAirNearCoord(Camera camera, AtmosphereArgs args, uint2 pixelCoordinate
 }
 
 // The cloud's terms of an evaluated composite. The cloud render holds the atmosphere out to the cloud
-// and its composite adds the fog from the range to the cloud. The atmosphere out to the cloud or the
-// range, whichever is nearer, is taken back out and laid on once, by the near field.
+// (over a surface only cloudNearAirShare of its part inside the range) and its composite adds the fog
+// from the range to the cloud. Out to the cloud or the range, whichever is nearer, the air is the near
+// field's alone: what the render holds of it is taken back out.
 void numosEvaluateAirAtCloud(
   inout NumosAirComposite c,
   AtmosphereArgs args,
@@ -240,12 +243,19 @@ void numosEvaluateAirAtCloud(
   SamplerState apSampler)
 {
   c.cloudSplit = true;
+  // What the render holds of the atmosphere inside the range.
+  float heldShare = 1.0f;
+  if (c.mode != kNumosAirMiss && (args.apLightFlags & AP_COMPOSITE_SURFACE_AIR) != 0u)
+  {
+    heldShare = cloudNearAirShare(cloudDistance / rangeDistance);
+  }
   if (c.mode == kNumosAirNear || cloudDistance < rangeDistance)
   {
     const float front = min(cloudDistance, nearEnd);
     vec3 farT;
-    c.cloudAirS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(front, args), args,
-                                           apFarScatter, apFarTransmittance, apSampler, farT);
+    const vec3 farS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(front, args), args,
+                                               apFarScatter, apFarTransmittance, apSampler, farT);
+    c.cloudAirS = heldShare * farS;
     c.cloudT = apNearTransmittance(dirYUp, front, args) / max(farT, vec3(1e-4f));
     return;
   }
@@ -253,7 +263,7 @@ void numosEvaluateAirAtCloud(
   // held the far field.
   const float fogT = exp(-apFogOpticalDepth(dirYUp, rangeDistance, cloudDistance, args));
   const vec3 fogS = fogRadiance * (1.0f - fogT);
-  c.cloudAirS = fogS + fogT * c.farSRange;
+  c.cloudAirS = fogS + fogT * heldShare * c.farSRange;
   c.cloudT = c.nearT * c.invFarTRange;
   c.cloudFogS = c.nearT * fogS;
 }

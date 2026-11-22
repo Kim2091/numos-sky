@@ -1318,7 +1318,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       | (m_settings.aerialPerspectiveHostKeyLight ? AP_LIGHT_HOST_KEY : 0u)
       | (m_settings.aerialPerspectiveTwilightSkyLight ? AP_LIGHT_SKY : 0u)
       | (m_settings.aerialPerspectiveLocalLightClouds ? AP_LIGHT_CLOUD_GLOW : 0u)
-      | (m_settings.aerialPerspectiveCloudDepth ? AP_COMPOSITE_CLOUD_DEPTH : 0u);
+      | (m_settings.aerialPerspectiveCloudDepth ? AP_COMPOSITE_CLOUD_DEPTH : 0u)
+      | (m_settings.aerialPerspectiveCloudSurfaceAir ? AP_COMPOSITE_SURFACE_AIR : 0u);
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
   }
 

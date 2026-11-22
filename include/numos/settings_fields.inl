@@ -109,6 +109,8 @@ NUMOS_SETTING(bool, aerialPerspectiveLocalLightClouds, true, "rtx.atmosphere.aer
   "Lamps also glow in a cloud layer they shine in, such as a ground fog bank made with layer 2, and that layer dims their glow. It does nothing while Local Lights is off. It is an approximation: the layer is lit as a smooth bank matched to each pixel's cloud opacity, without its small holes or the soft halo of multiple scattering. It costs a little per lamp per pixel and no rays. Off lights only the haze and the height fog.")
 NUMOS_SETTING(bool, aerialPerspectiveCloudDepth, true, "rtx.atmosphere.aerialPerspectiveCloudDepth", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Dims each cloud's light only by the haze and fog in front of the cloud, so a fog bank around the camera keeps its own brightness.")
+NUMOS_SETTING(bool, aerialPerspectiveCloudSurfaceAir, true, "rtx.atmosphere.aerialPerspectiveCloudSurfaceAir", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Keeps the open sky's glow around the sun from showing on objects seen through clouds and fog banks, by leaving the air in front of them to the shadowed haze.")
 NUMOS_SETTING(float, aerialPerspectiveLocalLightCutoff, 0.002f, "rtx.atmosphere.aerialPerspectiveLocalLightCutoff", 0.0f, NUMOS_NO_MAX, 0,
   "The glow brightness below which a light counts as not reaching a point. Each light's reach is sized from its own power, so a torch stops after a few meters and a floodlight reaches much further. Lower it if bright lights visibly stop lighting the fog at a fixed distance. Raise it to save GPU time.")
 NUMOS_SETTING(bool, aerialPerspectiveSceneShadow, true, "rtx.atmosphere.aerialPerspectiveSceneShadow", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,

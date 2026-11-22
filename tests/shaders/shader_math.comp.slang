@@ -116,7 +116,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     testResults[0] = vec4(apNearTransmittance(dir, lengthWorld, args), 0.0f);
     testResults[1] = vec4(apFogOpticalDepth(dir, 0.0f, lengthWorld, args));
   } else if (mode == kTestCloud) {
-    const CloudShadeContext ctx = buildCloudShadeContext(args);
+    // b.y: the surface's distance in km; b.w: the pixel's forward distance per distance, where the test
+    // marches as the screen pass does, 0 for a march that takes all of the air light.
+    CloudShadeContext ctx = buildCloudShadeContext(args);
+    if (testCase.b.w > 0.0f) {
+      ctx.airFromKm = cloudAirFromKm(testCase.b.y, testCase.b.w, args);
+    }
     vec3 radiance = vec3(0.0f);
     float transmittance = 1.0f;
     float entryKm, meanKm;
