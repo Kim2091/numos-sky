@@ -522,6 +522,17 @@ camera-ray guard handles (4.2.2). Check 9 (gray to white on every wall: the clam
 * Boiling with 1, 2, 6, 7 black everywhere cannot come from the sun and sky; with gray speckle in
   them, it is the visibility estimate's noise.
 
+### 4.10 Tests without a GPU
+
+With a slangc at configure time (`NUMOS_SLANGC`, or `git config numos.slangc`) and MSVC, CMake also
+builds `numos_shader_math`: slangc compiles the transmittance, multiscattering and sky-view bakes and
+`tests/shaders/shader_math.comp.slang` to C++, and the test runs them on the arguments the renderer
+uploads for the Fog preset. It checks, among others, that extinction never depends on light: the
+closed-form transmittance, the integration's, the fog bank's march (transmittance and entry, which
+the early exit and the empty-pixel skip read) and the composite's three branches are the same at
+noon, in twilight, on a moonless night, under a moon and with no light at all.
+`numos_shader_math --report` prints the fog's luminance against its sky's over sun elevations.
+
 ## 5. Costs (reasoned, not measured)
 
 At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x 64 x 48 far):

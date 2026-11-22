@@ -1,0 +1,404 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+// Tests of the shader library's own math, without a GPU. CMake builds them when it has a slangc: it
+// compiles the transmittance, multiscattering and sky-view bakes and tests/shaders/shader_math.comp.slang
+// to C++, and this runs them on the arguments the renderer uploads. `--report` prints the luminances
+// the checks compare.
+#define NOMINMAX
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "numos/gpu.h"
+#include "numos/lib/aerial_perspective_binding_indices.h"
+#include "numos/lib/aerial_perspective_light.h"
+#include "numos/lib/atmosphere_args.h"
+#include "numos/renderer.h"
+#include "numos/settings.h"
+#include "numos/shaders.h"
+#include "numos/weather.h"
+
+using namespace numos;
+
+static int g_failures = 0;
+static bool g_report = false;
+#define CHECK(cond)                                                     \
+  do {                                                                  \
+    if (!(cond)) {                                                      \
+      std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      ++g_failures;                                                     \
+    }                                                                   \
+  } while (0)
+
+namespace {
+
+// What slangc's C++ prelude passes textures through: the same layouts and the same virtual order.
+struct CpuTextureDimensions {
+  uint32_t shape, width, height, depth, numberOfLevels, arrayElementCount;
+};
+struct CpuSampler { void* state; };
+struct CpuTextureInterface {
+  virtual CpuTextureDimensions GetDimensions(int mipLevel = -1) = 0;
+  virtual void Load(const int32_t* v, void* out, size_t size) = 0;
+  virtual void Sample(CpuSampler sampler, const float* uv, void* out, size_t size) = 0;
+  virtual void SampleLevel(CpuSampler sampler, const float* uv, float level, void* out, size_t size) = 0;
+  virtual void* refAt(const uint32_t* v) = 0;
+};
+
+// One mip, four float channels, linear filtering; clamps, or repeats for the noise volumes.
+class Image final : public CpuTextureInterface {
+public:
+  Image(uint32_t w, uint32_t h, uint32_t d, float fill, bool repeat = false, bool volume = false)
+    : m_w(w), m_h(h), m_d(d), m_repeat(repeat), m_volume(volume), m_texels(size_t(w) * h * d * 4, fill) {}
+
+  CpuTextureDimensions GetDimensions(int) override { return { 0u, m_w, m_h, m_d, 1u, 1u }; }
+  void Load(const int32_t* v, void* out, size_t size) override {
+    std::memcpy(out, texel(v[0], v[1], m_volume ? v[2] : 0), size);
+  }
+  void Sample(CpuSampler s, const float* uv, void* out, size_t size) override { SampleLevel(s, uv, 0.0f, out, size); }
+  void SampleLevel(CpuSampler, const float* uv, float, void* out, size_t size) override {
+    const float p[3] = { uv[0] * float(m_w) - 0.5f, uv[1] * float(m_h) - 0.5f, m_volume ? uv[2] * float(m_d) - 0.5f : 0.0f };
+    const int base[3] = { int(std::floor(p[0])), int(std::floor(p[1])), int(std::floor(p[2])) };
+    float value[4] = {};
+    for (int k = 0; k < (m_volume ? 8 : 4); ++k) {
+      float weight = 1.0f;
+      for (int a = 0; a < (m_volume ? 3 : 2); ++a) {
+        const float f = p[a] - float(base[a]);
+        weight *= ((k >> a) & 1) ? f : 1.0f - f;
+      }
+      const float* t = texel(base[0] + (k & 1), base[1] + ((k >> 1) & 1), base[2] + ((k >> 2) & 1));
+      for (int c = 0; c < 4; ++c) {
+        value[c] += weight * t[c];
+      }
+    }
+    std::memcpy(out, value, size);
+  }
+  void* refAt(const uint32_t* v) override { return texel(int(v[0]), int(v[1]), m_volume ? int(v[2]) : 0); }
+
+private:
+  int address(int v, uint32_t n) const {
+    return m_repeat ? ((v % int(n)) + int(n)) % int(n) : std::min(std::max(v, 0), int(n) - 1);
+  }
+  float* texel(int x, int y, int z) {
+    return &m_texels[((size_t(address(z, m_d)) * m_h + address(y, m_h)) * m_w + address(x, m_w)) * 4];
+  }
+  uint32_t m_w, m_h, m_d;
+  bool m_repeat, m_volume;
+  std::vector<float> m_texels;
+};
+
+struct Group {
+  uint32_t start[3];
+  uint32_t end[3];
+};
+using Entry = void (*)(Group*, void*, void*);
+
+Entry loadEntry(const std::string& name) {
+  const std::string path = std::string(NUMOS_SHADER_MATH_DIR) + "/numos_cpu_" + name + ".dll";
+  const HMODULE module = LoadLibraryA(path.c_str());
+  return module ? reinterpret_cast<Entry>(GetProcAddress(module, "main_0")) : nullptr;
+}
+
+// Runs every group, a band of rows per hardware thread (at most four).
+void run(Entry entry, void* globals, uint32_t groupsX, uint32_t groupsY) {
+  const uint32_t threads = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
+  std::vector<std::thread> pool;
+  for (uint32_t t = 0; t < threads; ++t) {
+    pool.emplace_back([=] {
+      Group g { { 0u, groupsY * t / threads, 0u }, { groupsX, groupsY * (t + 1u) / threads, 1u } };
+      entry(&g, nullptr, globals);
+    });
+  }
+  for (std::thread& t : pool) {
+    t.join();
+  }
+}
+
+// Keeps the constants of the far-field dispatch: the arguments the aerial perspective runs on.
+class ArgsGpu final : public IGpu {
+public:
+  AtmosphereArgs aerial {};
+  GpuHandle createTexture(const TextureDesc&) override { return m_next++; }
+  GpuHandle createBuffer(const BufferDesc&) override { return m_next++; }
+  GpuHandle createSampler(const SamplerDesc&) override { return m_next++; }
+  void destroy(GpuHandle) override {}
+  ConstantsRegion uploadConstants(const void* data, size_t size) override {
+    const GpuHandle handle = m_next++;
+    if (size == sizeof(AtmosphereArgs)) {
+      std::memcpy(&m_uploads[handle], data, size);
+    }
+    return { handle, 0, size };
+  }
+  void updateBuffer(GpuHandle, size_t, size_t, const void*) override {}
+  void copyBuffer(GpuHandle, size_t, GpuHandle, size_t, size_t) override {}
+  void copyTexture(GpuHandle, GpuHandle) override {}
+  void clearTexture(GpuHandle, const float*) override {}
+  void uploadTexture(GpuHandle, uint32_t, const void*, size_t) override {}
+  void dispatch(const DispatchDesc& d) override {
+    if (d.pass != uint32_t(PassId::aerial_perspective_far)) {
+      return;
+    }
+    for (uint32_t i = 0; i < d.bindingCount; ++i) {
+      if (d.bindings[i].slot == AP_FAR_ATMOSPHERE_ARGS) {
+        aerial = m_uploads[d.bindings[i].resource];
+      }
+    }
+  }
+  void barrier() override {}
+  bool readBuffer(GpuHandle, void*, size_t) override { return false; }
+
+private:
+  GpuHandle m_next = 2;
+  std::unordered_map<GpuHandle, AtmosphereArgs> m_uploads;
+};
+
+struct Frame {
+  AtmosphereArgs host;    // FrameOutputs::args
+  AtmosphereArgs aerial;  // what the aerial perspective and the cloud passes get
+  Camera camera;
+};
+
+Settings fogScene(float sunElevation) {
+  Settings s;
+  applyWeather(weatherPreset(WeatherPreset::Fog, s), s);
+  s.unitsPerMeter = 1.0f;
+  s.sunElevation = sunElevation;
+  s.realMoonEnabled = false;
+  s.aerialPerspectiveLocalLights = false;
+  return s;
+}
+
+Frame makeFrame(const Settings& s) {
+  ArgsGpu gpu;
+  Renderer renderer;
+  renderer.setSettings(s);
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  FrameInputs in;
+  in.frameIndex = 1;
+  in.deltaSeconds = 1.0f / 60.0f;
+  in.cameraCut = true;
+  in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+  in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+  in.cameraPositionGame = in.cameraPosition;
+  in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+  std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+  std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+  in.renderWidth = 64;
+  in.renderHeight = 32;
+  renderer.beginFrame(gpu, in);
+  renderer.dispatchPostDepth(gpu, 0, 1e9f);
+  return { renderer.outputs().args, gpu.aerial, in.camera };
+}
+
+float luminance(vec4 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+
+// The values of tests/shaders/shader_math.comp.slang.
+enum class Case : uint32_t { Segment, Sky, FarFog, Extinction, Cloud, Composite };
+
+struct CaseConstants {
+  vec4 a, b, c;
+  uint32_t mode, pad0, pad1, pad2;
+};
+
+struct Results {
+  vec4 v[8];
+};
+
+// The bakes of one frame and the test shader over them.
+class World {
+public:
+  std::vector<AerialPerspectiveLight> lights { AerialPerspectiveLight {} };
+  std::vector<uint32_t> clusters { std::vector<uint32_t>(4096, 0u) };
+
+  static bool load() {
+    s_transmittance = loadEntry("transmittance");
+    s_multiscattering = loadEntry("multiscattering");
+    s_skyView = loadEntry("sky_view");
+    s_math = loadEntry("shader_math");
+    return s_transmittance && s_multiscattering && s_skyView && s_math;
+  }
+
+  explicit World(const Frame& frame)
+    : m_transmittance(512, 128, 1, 0.0f), m_multiscattering(32, 64, 1, 0.0f), m_skyView(512, 256, 1, 0.0f),
+      m_black(1, 1, 1, 0.0f), m_blackVolume(1, 1, 1, 0.0f, true, true), m_blueNoise(1, 1, 1, 0.5f, true, true),
+      m_noBody(1, 1, 1, 10.0f, true, true), m_noise(1, 1, 1, 0.5f, true, true),
+      m_clearVolume(1, 1, 1, 1.0f, false, true), m_camera(frame.camera) {
+    alignas(16) AtmosphereArgs args = frame.host;
+    {
+      struct { const AtmosphereArgs* args; CpuTextureInterface* out; } g { &args, &m_transmittance };
+      run(s_transmittance, &g, 32, 8);
+    }
+    {
+      struct {
+        const AtmosphereArgs* args; CpuTextureInterface* t; CpuSampler s; CpuTextureInterface* out;
+      } g { &args, &m_transmittance, {}, &m_multiscattering };
+      run(s_multiscattering, &g, 4, 8);  // the twilight table is the second half
+    }
+    {
+      struct {
+        const AtmosphereArgs* args; CpuTextureInterface* t; CpuTextureInterface* ms; CpuSampler s;
+        CpuTextureInterface* out; CpuTextureInterface* stars;
+      } g { &args, &m_transmittance, &m_multiscattering, {}, &m_skyView, &m_black };
+      run(s_skyView, &g, 32, 16);
+    }
+  }
+
+  Results eval(Case mode, const AtmosphereArgs& argsIn, vec4 a, vec4 b = vec4(0.0f), vec4 c = vec4(0.0f)) {
+    alignas(16) AtmosphereArgs args = argsIn;
+    // No cloud shadow maps here: the march marches its own light paths.
+    args.cloudShadowLive = 0u;
+    CaseConstants constants { a, b, c, uint32_t(mode), 0u, 0u, 0u };
+    Results results {};
+    struct {
+      const AtmosphereArgs* args; const CaseConstants* test; vec4* results; size_t resultCount;
+      CpuTextureInterface* transmittance; CpuTextureInterface* multiscattering; CpuTextureInterface* skyView;
+      CpuSampler skySampler; CpuTextureInterface* cloudSky; CpuTextureInterface* shadowMap;
+      CpuSampler noiseSampler; CpuTextureInterface* cloudSecondary; CpuTextureInterface* blueNoise;
+      CpuTextureInterface* sdf; CpuTextureInterface* detail; const Camera* camera;
+      CpuTextureInterface* emptyVolume; CpuTextureInterface* clearVolume;
+      const AerialPerspectiveLight* lights; size_t lightCount; const uint32_t* clusters; size_t clusterCount;
+    } g { &args, &constants, results.v, 8, &m_transmittance, &m_multiscattering, &m_skyView, {}, &m_black,
+          &m_blackVolume, {}, &m_black, &m_blueNoise, &m_noBody, &m_noise, &m_camera, &m_blackVolume, &m_clearVolume,
+          lights.data(), lights.size(), clusters.data(), clusters.size() };
+    Group one { { 0u, 0u, 0u }, { 1u, 1u, 1u } };
+    s_math(&one, nullptr, &g);
+    return results;
+  }
+
+private:
+  static Entry s_transmittance, s_multiscattering, s_skyView, s_math;
+  Image m_transmittance, m_multiscattering, m_skyView, m_black, m_blackVolume, m_blueNoise, m_noBody, m_noise,
+    m_clearVolume;
+  alignas(16) Camera m_camera;
+};
+Entry World::s_transmittance, World::s_multiscattering, World::s_skyView, World::s_math;
+
+const vec4 kAlong(1.0f, 0.02f, 0.3f, 1000.0f);
+
+Settings withMoon(float sunElevation, float moonElevation = 45.0f, float phase = 0.5f) {
+  Settings s = fogScene(sunElevation);
+  s.moons[0].enabled = true;
+  s.moons[0].elevation = moonElevation;
+  s.moons[0].phase = phase;
+  return s;
+}
+
+bool same(vec4 a, vec4 b, float tolerance = 1e-5f) {
+  const float x[4] = { a.x, a.y, a.z, a.w }, y[4] = { b.x, b.y, b.z, b.w };
+  for (int i = 0; i < 4; ++i) {
+    if (std::fabs(x[i] - y[i]) > tolerance * std::max({ std::fabs(x[i]), std::fabs(y[i]), 1e-30f })) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Everything that could light the fog, off.
+AtmosphereArgs unlit(AtmosphereArgs args) {
+  args.sunIlluminance = vec3(0.0f);
+  args.nightGlowInScatter = vec3(0.0f);
+  args.nightSkyIlluminance = vec3(0.0f);
+  args.airglowEmission = vec3(0.0f);
+  for (uint32_t i = 0; i < MAX_MOONS; ++i) {
+    args.moons[i].illuminance = vec3(0.0f);
+  }
+  args.lightningFlashIntensity = 0.0f;
+  return args;
+}
+
+// The fog and the fog bank dim what is behind them alike under any light and under none.
+void testExtinctionIgnoresLight() {
+  const Settings scenes[] = { fogScene(60.0f), fogScene(-1.0f), fogScene(-6.0f), fogScene(-30.0f),
+                              withMoon(-6.0f), withMoon(-30.0f) };
+  const vec4 bankCase(0.5f, 0.1f, 0.0f, 0.0f);  // the jitter, the surface at 100 m
+  const vec4 white(1.0f);
+  Results closed0 {}, segment0 {}, bank0 {};
+  bool first = true;
+  for (const Settings& s : scenes) {
+    const Frame f = makeFrame(s);
+    World world(f);
+    for (const AtmosphereArgs& args : { f.host, f.aerial, unlit(f.aerial) }) {
+      const Results closed = world.eval(Case::Extinction, args, kAlong);
+      const Results segment = world.eval(Case::Segment, args, kAlong, vec4(1.0f, 1.0f, 0.0f, 1.0f));
+      const Results bank = world.eval(Case::Cloud, args, kAlong, bankCase);
+      if (first) {
+        closed0 = closed;
+        segment0 = segment;
+        bank0 = bank;
+        first = false;
+        // The Fog preset at the ground: 300 m of visibility, and a bank that a ray meets at once.
+        CHECK(closed.v[0].y < 1e-3f && closed.v[1].x > 7.0f);
+        CHECK(bank.v[0].w > 0.05f && bank.v[0].w < 0.8f && bank.v[1].x >= 0.0f);
+      }
+      CHECK(same(closed.v[0], closed0.v[0]) && same(closed.v[1], closed0.v[1]));
+      CHECK(same(segment.v[1], segment0.v[1]));
+      // The march's exit and the empty-pixel skip read only the transmittance and the entry.
+      CHECK(std::fabs(bank.v[0].w - bank0.v[0].w) < 1e-5f && bank.v[1].x == bank0.v[1].x);
+    }
+
+    // The composite's three branches, with nothing lighting the fog: what is behind is dimmed all the same.
+    const AtmosphereArgs dark = unlit(f.host);
+    const float toSurface[] = { 200.0f, 5000.0f, 0.0f };  // inside the range, past it, the sky
+    for (float distance : toSurface) {
+      const Results lit = world.eval(Case::Composite, f.host, vec4(0.0f, 0.0f, 1.0f, distance), white);
+      const Results none = world.eval(Case::Composite, dark, vec4(0.0f, 0.0f, 1.0f, distance), white);
+      CHECK(same(lit.v[1], none.v[1]));
+      CHECK(none.v[1].y < 0.2f);
+      CHECK(same(none.v[0], none.v[1]) && luminance(none.v[2]) == 0.0f);
+    }
+  }
+}
+
+void report() {
+  std::printf("sun  moon  key |  sky horiz  skyMean/2  Psi_ms    glow*T   fog     farFogHost farFogKey bankT bank\n");
+  struct Light { float sun; float moon; };
+  for (const Light l : { Light { 30, 0 }, { 5, 0 }, { 0, 0 }, { -2, 0 }, { -3, 0 }, { -4, 0 }, { -6, 0 }, { -9, 0 },
+                         { -12, 0 }, { -15, 0 }, { -30, 0 }, { -6, 1 }, { -12, 1 }, { -30, 1 } }) {
+    Settings s = fogScene(l.sun);
+    if (l.moon > 0.0f) {
+      s.moons[0].enabled = true;
+      s.moons[0].elevation = 45.0f;
+      s.moons[0].phase = 0.5f;
+    }
+    const Frame f = makeFrame(s);
+    World world(f);
+    const float nits = f.host.apDebugNitsPerUnit;
+    const Results sky = world.eval(Case::Sky, f.host, kAlong);
+    const Results fog = world.eval(Case::Segment, f.aerial, kAlong, vec4(1.0f, 1.0f, 0.0f, 1.0f));
+    const Results hostFog = world.eval(Case::FarFog, f.host, kAlong);
+    const Results keyFog = world.eval(Case::FarFog, f.aerial, kAlong);
+    const Results bank = world.eval(Case::Cloud, f.aerial, kAlong, vec4(0.5f, 0.1f, 0.0f, 0.0f));
+    const vec4 glow(f.host.nightGlowInScatter * vec3(sky.v[4].x, sky.v[4].y, sky.v[4].z), 0.0f);
+    std::printf("%5.1f %2.0f %2u | %9.2e %9.2e %9.2e %9.2e %9.2e %9.2e %9.2e %.4f %9.2e\n", l.sun, l.moon,
+                f.host.cloudKeyLight, luminance(sky.v[2]) * nits, 0.5f * luminance(sky.v[0]) * nits,
+                luminance(sky.v[3]) * nits, luminance(glow) * nits, luminance(fog.v[0]) * nits,
+                luminance(hostFog.v[0]) * nits, luminance(keyFog.v[0]) * nits, bank.v[0].w,
+                luminance(bank.v[0]) * nits);
+  }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  g_report = argc > 1 && std::strcmp(argv[1], "--report") == 0;
+  if (!World::load()) {
+    std::printf("FAILED to load the shaders built for the CPU\n");
+    return 1;
+  }
+  testExtinctionIgnoresLight();
+  if (g_report) {
+    report();
+  }
+  std::printf(g_failures ? "%d FAILURES\n" : "shader math: all tests passed\n", g_failures);
+  return g_failures ? 1 : 0;
+}

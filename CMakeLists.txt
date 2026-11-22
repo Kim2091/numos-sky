@@ -44,6 +44,45 @@ if(NUMOS_BUILD_TESTS)
   target_link_libraries(numos_tests PRIVATE numos)
   target_compile_definitions(numos_tests PRIVATE NUMOS_TEST_SPIRV_DIR="${CMAKE_CURRENT_SOURCE_DIR}/build/spirv")
   add_test(NAME numos_tests COMMAND numos_tests)
+
+  # The shader library's math, run on the CPU: slangc compiles the LUT bakes and a test shader to C++.
+  # Needs a slangc, found like tools/build_shaders.py finds it; without one the test is left out.
+  set(NUMOS_SLANGC "$ENV{NUMOS_SLANGC}" CACHE FILEPATH "slangc for the shader math tests")
+  if(NOT NUMOS_SLANGC)
+    execute_process(COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} config --get numos.slangc
+                    OUTPUT_VARIABLE NUMOS_SLANGC_CONFIG OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NUMOS_SLANGC_CONFIG)
+      set(NUMOS_SLANGC "${NUMOS_SLANGC_CONFIG}")
+    endif()
+  endif()
+  if(MSVC AND NUMOS_SLANGC AND EXISTS "${NUMOS_SLANGC}")
+    add_executable(numos_shader_math tests/shader_math.cpp)
+    target_link_libraries(numos_shader_math PRIVATE numos)
+    target_include_directories(numos_shader_math PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    set(NUMOS_SHADER_MATH_DIR "${CMAKE_CURRENT_BINARY_DIR}/shader_math")
+    target_compile_definitions(numos_shader_math PRIVATE NUMOS_SHADER_MATH_DIR="${NUMOS_SHADER_MATH_DIR}")
+    file(GLOB_RECURSE NUMOS_SHADER_MATH_DEPENDS CONFIGURE_DEPENDS
+         shaders/numos/*.slangh shaders/numos/*.h)
+    file(MAKE_DIRECTORY "${NUMOS_SHADER_MATH_DIR}")
+    function(numos_cpu_shader name source)
+      set(generated "${NUMOS_SHADER_MATH_DIR}/${name}.cpp")
+      add_custom_command(OUTPUT "${generated}"
+        COMMAND "${NUMOS_SLANGC}" "${CMAKE_CURRENT_SOURCE_DIR}/${source}" -entry main -stage compute -target cpp
+                -line-directive-mode none -matrix-layout-column-major -D__SLANG__ -Wno-30081
+                -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders" -o "${generated}"
+        DEPENDS ${source} ${NUMOS_SHADER_MATH_DEPENDS}
+        VERBATIM)
+      add_library(numos_cpu_${name} MODULE "${generated}")
+      target_compile_options(numos_cpu_${name} PRIVATE /w)
+      set_target_properties(numos_cpu_${name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${NUMOS_SHADER_MATH_DIR}")
+      add_dependencies(numos_shader_math numos_cpu_${name})
+    endfunction()
+    numos_cpu_shader(transmittance shaders/numos/passes/transmittance_lut.comp.slang)
+    numos_cpu_shader(multiscattering shaders/numos/passes/multiscattering_lut.comp.slang)
+    numos_cpu_shader(sky_view shaders/numos/passes/sky_view_lut.comp.slang)
+    numos_cpu_shader(shader_math tests/shaders/shader_math.comp.slang)
+    add_test(NAME numos_shader_math COMMAND numos_shader_math)
+  endif()
 endif()
 
 if(NUMOS_BUILD_VULKAN)
