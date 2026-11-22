@@ -203,7 +203,7 @@ Frame makeFrame(const Settings& s) {
 float luminance(vec4 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
 
 // The values of tests/shaders/shader_math.comp.slang.
-enum class Case : uint32_t { Segment, Sky, FarFog, Extinction, Cloud, Composite };
+enum class Case : uint32_t { Segment, Sky, FarFog, Extinction, Cloud, Composite, AirSegment };
 
 struct CaseConstants {
   vec4 a, b, c;
@@ -411,6 +411,71 @@ void testNightSkyLight() {
   }
 }
 
+// Which light is the key, from a game's moon0 and from the real moon, and the host's evaluations lit by it.
+void testKeyLight() {
+  World world(makeFrame(fogScene(-30.0f)));  // the LUTs used here know nothing of the sun or the moons
+  // The Fog preset's 1.2 km deck top: the sun reaches a visible cloud down to about 2.2 degrees under.
+  const float reach = 2.0f * std::sqrt(2.0f * 1.2f / 6371.0f) * 180.0f / 3.14159265f;
+  uint32_t moonKeys = 0, realMoonKeys = 0, realMoonOtherwise = 0;
+
+  const auto check = [&](const Settings& s, float sun) {
+    const Frame f = makeFrame(s);
+    uint32_t expected = 0;
+    float brightest = 0.0f;
+    for (uint32_t i = 0; i < MAX_MOONS && sun < -reach; ++i) {
+      const MoonParams& m = f.host.moons[i];
+      const float light = 0.2126f * m.illuminance.x + 0.7152f * m.illuminance.y + 0.0722f * m.illuminance.z;
+      const float elevation = std::asin(std::min(std::max(m.direction.y, -1.0f), 1.0f)) * 180.0f / 3.14159265f;
+      if (((f.host.moonSkyLightMask >> i) & 1u) != 0u && elevation > -reach && light > brightest) {
+        brightest = light;
+        expected = i + 1u;
+      }
+    }
+    CHECK(f.host.cloudKeyLight == expected);
+    // The passes' arguments hold the key light, the host's the real sun; both evaluations agree.
+    if (f.host.cloudKeyLight != 0u) {
+      const MoonParams& m = f.host.moons[f.host.cloudKeyLight - 1u];
+      CHECK(same(vec4(f.aerial.sunIlluminance, 0.0f), vec4(m.illuminance, 0.0f)));
+      CHECK(same(vec4(f.aerial.sunDirection, 0.0f), vec4(m.direction, 0.0f)));
+    }
+    const vec4 hostFog = world.eval(Case::FarFog, f.host, kAlong).v[0];
+    CHECK(same(hostFog, world.eval(Case::FarFog, f.aerial, kAlong).v[0]));
+    CHECK(same(world.eval(Case::AirSegment, f.host, kAlong).v[0], world.eval(Case::AirSegment, f.aerial, kAlong).v[0]));
+    return f;
+  };
+
+  for (float sun : { -30.0f, -6.0f, -0.5f, 20.0f }) {
+    for (float phase : { 0.0f, 0.125f, 0.25f, 0.375f, 0.5f, 0.75f }) {
+      for (float elevation : { -10.0f, -1.0f, 3.0f, 15.0f, 45.0f, 80.0f }) {
+        const Frame f = check(withMoon(sun, elevation, phase), sun);
+        const bool key = f.host.cloudKeyLight != 0u;
+        moonKeys += key ? 1u : 0u;
+        CHECK(!key || (sun < -reach && elevation > -reach));
+        // A moon at least a quarter lit and well up lights a fully dark night.
+        if (sun == -30.0f && elevation >= 15.0f && phase >= 0.25f && phase <= 0.75f) {
+          CHECK(key);
+        }
+      }
+    }
+  }
+  CHECK(moonKeys > 30u);
+
+  for (int32_t day = 1; day <= 29; day += 2) {
+    Settings s = fogScene(-30.0f);
+    s.realMoonEnabled = true;
+    s.dayOfYear = day;
+    const Frame f = check(s, -30.0f);
+    (f.host.cloudKeyLight != 0u ? realMoonKeys : realMoonOtherwise) += 1u;
+  }
+  CHECK(realMoonKeys > 0u && realMoonOtherwise > 0u);  // a lunation has both
+
+  // Under a full moon the fog beyond the range was black: 100x and more below its moonlit value.
+  Settings off = withMoon(-30.0f);
+  off.aerialPerspectiveHostKeyLight = false;
+  const float moonlit = luminance(world.eval(Case::FarFog, makeFrame(withMoon(-30.0f)).host, kAlong).v[0]);
+  CHECK(moonlit > 50.0f * luminance(world.eval(Case::FarFog, makeFrame(off).host, kAlong).v[0]));
+}
+
 void report() {
   std::printf("sun  moon  key |  sky horiz  skyMean/2  Psi_ms    glow*T   fog     farFogHost farFogKey bankT bank\n");
   struct Light { float sun; float moon; };
@@ -449,6 +514,7 @@ int main(int argc, char** argv) {
   }
   testExtinctionIgnoresLight();
   testNightSkyLight();
+  testKeyLight();
   if (g_report) {
     report();
   }

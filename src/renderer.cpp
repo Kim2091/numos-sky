@@ -608,7 +608,7 @@ AtmosphereArgs Renderer::Impl::getCloudArgs() const {
     const MoonParams& m = args.moons[m_cloudKeyLight - 1u];
     args.sunDirection = m.direction;
     args.sunIlluminance = m.illuminance;
-    args.sunAngularRadius = 0.2605f * kDegreesToRadians;
+    args.sunAngularRadius = NUMOS_KEY_MOON_RADIUS_DEGREES * kDegreesToRadians;
   }
   return args;
 }
@@ -1311,7 +1311,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apLocalLightTileMaxCount = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightTileMaxCount, 1,
       static_cast<int>(AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)));
     args.apUpsampleDepthTolerance = std::clamp(m_settings.aerialPerspectiveUpsampleDepthTolerance, 0.0f, 1.0f);
-    args.apLightFlags = m_settings.aerialPerspectiveNightSkyLight ? AP_LIGHT_NIGHT_SKY : 0u;
+    args.apLightFlags = (m_settings.aerialPerspectiveNightSkyLight ? AP_LIGHT_NIGHT_SKY : 0u)
+      | (m_settings.aerialPerspectiveHostKeyLight ? AP_LIGHT_HOST_KEY : 0u);
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
   }
 

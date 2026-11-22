@@ -52,6 +52,7 @@ static const uint kTestFarFog = 2u;     // the host's far fog
 static const uint kTestExtinction = 3u; // closed-form transmittance
 static const uint kTestCloud = 4u;      // one cloud march
 static const uint kTestComposite = 5u;  // the host's composite, over volumes without in-scatter
+static const uint kTestAirSegment = 6u; // the host's segment for secondary rays
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -122,5 +123,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     testResults[0] = vec4(radiance, 0.0f);
     testResults[1] = vec4(airTransmittance, 0.0f);
     testResults[2] = vec4(airInScatter, 0.0f);
+  } else if (mode == kTestAirSegment) {
+    vec3 transmittance;
+    testResults[0] = vec4(numosAirSegment(testCamera, args, args.cameraPosition, dir, lengthWorld, 16u, 0.5f,
+                                          testClearVolume, testClearVolume, AtmosphereSkyViewSampler,
+                                          AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
+                                          AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance), 0.0f);
   }
 }

@@ -30,7 +30,8 @@
 //   Texture2D<float4>        NightSkyStarlightLow;  // ::nightSkyStarlightLow
 //   Texture2D<float4>        NightSkyMoon;          // ::nightSkyMoon
 //
-// plus the frame's AtmosphereArgs (FrameOutputs::args) as a constant buffer, passed to every
+// plus the frame's AtmosphereArgs (FrameOutputs::args, with the real sun: the helpers that light the
+// haze put the key light in its slot themselves) as a constant buffer, passed to every
 // helper as `args`. The composite helpers below take their resources as parameters instead.
 //
 // ---------------------------------------------------------------------------------------------
@@ -100,7 +101,7 @@
 vec3 numosFarFogRadiance(vec3 dirYUp, AtmosphereArgs args)
 {
 #ifdef ATMOSPHERE_AVAILABLE
-  return apFarFogRadiance(dirYUp, args, AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
+  return apFarFogRadiance(dirYUp, apKeyLightArgs(args), AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
                           AtmosphereSkyViewSampler);
 #else
   return vec3(0.0f);
@@ -525,7 +526,7 @@ NumosAirMedium numosAirMedium(vec3 worldPos, AtmosphereArgs args)
 // outside it are lit unshadowed. `jitter` in [0, 1) offsets the `steps` samples.
 vec3 numosAirSegment(
   Camera camera,
-  AtmosphereArgs args,
+  AtmosphereArgs hostArgs,
   vec3 originWorld,
   vec3 dirWorld,
   float lengthWorld,
@@ -540,6 +541,9 @@ vec3 numosAirSegment(
   SamplerState cloudSampler,
   out vec3 transmittance)
 {
+  // The key light: the lighting volume's sun visibility was traced toward it, and so is the cloud
+  // shadow map baked.
+  const AtmosphereArgs args = apKeyLightArgs(hostArgs);
   transmittance = vec3(1.0f);
   vec3 inScatter = vec3(0.0f);
   if (args.apFroxelSizeX == 0u || !(lengthWorld > 0.0f))

@@ -451,6 +451,14 @@ map covering ~100 km) would drop in here unchanged.
   those rays extinction only.
 * `numosAirMedium(worldPos)`: sigma_s / sigma_t at a point, for hosts with their own integrator.
 
+The passes get the key light (the sun, or at night the moon that lights the clouds) in the sun's slot
+of their arguments; `FrameOutputs::args`, which a host passes here, has the real sun. So whatever the
+host evaluates of the haze's lighting (`numosFarFogRadiance`, hence the fog beyond the range, in front
+of clouds and in `numosAerialPerspectiveAlongRay`; `numosAirSegment`, whose sun visibility and cloud
+shadow map belong to the key light) makes the same substitution first (`apKeyLightArgs`,
+`aerialPerspectiveHostKeyLight`, default on). The lamp glow's phase follows the direction to each
+lamp and the debug views read what is already lit, so neither needs it.
+
 ### 4.8 Cloud march integration point
 
 `evalAerialPerspectiveFar(dirYUp, tKm, args, farScatter, farTransmittance, sampler, out T)` in

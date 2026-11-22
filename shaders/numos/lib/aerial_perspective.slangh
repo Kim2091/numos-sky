@@ -283,6 +283,23 @@ float apCloudSunTransmittance(vec3 worldPos, AtmosphereArgs args, Texture3D<floa
 }
 
 // ============================================================================
+// Key light
+// ============================================================================
+// The passes get the key light in the sun's slot (Renderer::Impl::getCloudArgs). A host holds
+// FrameOutputs::args, whose sun is the real one, so whatever it evaluates of the haze's lighting goes
+// through here first: the same substitution, which changes nothing in arguments that already had it.
+AtmosphereArgs apKeyLightArgs(AtmosphereArgs args) {
+  AtmosphereArgs keyArgs = args;
+  if ((args.apLightFlags & AP_LIGHT_HOST_KEY) != 0u && args.cloudKeyLight != 0u) {
+    const MoonParams moon = args.moons[args.cloudKeyLight - 1u];
+    keyArgs.sunDirection = moon.direction;
+    keyArgs.sunIlluminance = moon.illuminance;
+    keyArgs.sunAngularRadius = NUMOS_KEY_MOON_RADIUS_DEGREES * (kPi / 180.0f);
+  }
+  return keyArgs;
+}
+
+// ============================================================================
 // Sky light besides the key light's
 // ============================================================================
 // The key light (the sun, or the moon at night: Renderer::Impl::getCloudArgs) brings its own multiply

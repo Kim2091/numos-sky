@@ -12,6 +12,10 @@ NUMOS_SHARED_BEGIN
 
 // AtmosphereArgs::apLightFlags.
 #define AP_LIGHT_NIGHT_SKY 1u  // the night sky's glow lights the air and the fog (aerialPerspectiveNightSkyLight)
+#define AP_LIGHT_HOST_KEY  2u  // the host's evaluations use the key light (aerialPerspectiveHostKeyLight)
+
+// The angular radius, in degrees, of a moon in the key light's slot (Renderer::Impl::getCloudArgs).
+#define NUMOS_KEY_MOON_RADIUS_DEGREES 0.2605f
 
 // Most moons the sky can draw. The moon loops unroll over it, and every moon costs six constant rows.
 #define MAX_MOONS 4u
