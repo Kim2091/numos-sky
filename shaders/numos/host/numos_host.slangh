@@ -148,7 +148,8 @@ vec3 numosAerialPerspectiveAlongRay(
 //                               continue across a silhouette into the sky.
 //
 // Local-light glow is evaluated per pixel over the near range (apLocalLightAirlight) and added on
-// top in every case; only its shadowing comes from the froxel grid.
+// top in every case; only its shadowing comes from the froxel grid. With cloudOverPixel it lights the
+// cloud layer it shines in and carries that layer's extinction itself.
 //
 // A surface behind cloud: `cloudOverPixel` is what numosApplyCloudComposite laid over this pixel
 // (its out parameter: radiance, opacity). The cloud render already carries the air between the
@@ -166,10 +167,10 @@ vec3 numosAerialPerspectiveAlongRay(
 // the primary path's throughput.
 //
 // The composite comes in two steps. numosEvaluateAir looks up everything that depends only on the
-// pixel's ray and distance (the near field, the lamp glow, the fog and the far field); numosApplyAir
-// lays it over a radiance. A host that composites several layers of one pixel (the same ray and
-// distance, different radiance, throughput or cloud) evaluates once and applies per layer.
-// apCompositeAir does both.
+// pixel's ray, its distance and the cloud's opacity over it (the near field, the lamp glow, which
+// lights the cloud layer too, the fog and the far field); numosApplyAir lays it over a radiance. A
+// host that composites several layers of one pixel (the same ray, distance and cloud opacity,
+// different radiance or throughput) evaluates once and applies per layer. apCompositeAir does both.
 static const uint kNumosAirNear = 0u;     // the surface lies inside the near range
 static const uint kNumosAirMiss = 1u;     // the ray sees the sky
 static const uint kNumosAirBeyond = 2u;   // the surface lies past the near range
@@ -209,7 +210,8 @@ NumosAirComposite numosEvaluateAirImpl(
   SamplerState apSampler,
   uint2 pixelCoordinate,
   bool primaryMiss,
-  float viewDistance)
+  float viewDistance,
+  float cloudOpacity = 0.0f)  // cloudOverPixel.a (numosApplyCloudComposite)
 {
   const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
   const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
@@ -222,7 +224,8 @@ NumosAirComposite numosEvaluateAirImpl(
   c.nearS = nearScatterAtPixel
     + apLocalLightAirlight(apLights, apLightClusters, apFroxelAux, apSampler, args, screenUV, ray.worldDirection,
                            forwardPerDistance, args.apStartDistance,
-                           primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
+                           primaryMiss ? rangeDistance : min(viewDistance, rangeDistance),
+                           cloudOpacity, primaryMiss ? 1e30f : viewDistance);
   c.farSRange = vec3(0.0f);
   c.invFarTRange = vec3(1.0f);
   c.fogS = vec3(0.0f);
@@ -270,14 +273,15 @@ NumosAirComposite numosEvaluateAir(
   SamplerState apSampler,
   uint2 pixelCoordinate,
   bool primaryMiss,
-  float viewDistance)
+  float viewDistance,
+  float cloudOpacity = 0.0f)  // cloudOverPixel.a (numosApplyCloudComposite)
 {
   float forward;
   const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
   const vec3 nearS = apSampleNear(apNearScatter, apTileDepth, apSampler, screenUV, forward, args).rgb;
   return numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
                               apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate, primaryMiss,
-                              viewDistance);
+                              viewDistance, cloudOpacity);
 }
 
 // Without the tile depth: plain bilinear near field.
@@ -293,14 +297,15 @@ NumosAirComposite numosEvaluateAir(
   SamplerState apSampler,
   uint2 pixelCoordinate,
   bool primaryMiss,
-  float viewDistance)
+  float viewDistance,
+  float cloudOpacity = 0.0f)  // cloudOverPixel.a (numosApplyCloudComposite)
 {
   float forward;
   const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
   const vec3 nearS = apSampleNear(apNearScatter, apSampler, screenUV, forward, args).rgb;
   return numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
                               apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate, primaryMiss,
-                              viewDistance);
+                              viewDistance, cloudOpacity);
 }
 
 // Lays an evaluated composite over `radianceOutput`. airInScatter and airTransmittance report what it
@@ -380,7 +385,7 @@ void apCompositeAir(
 {
   const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apFarScatter, apFarTransmittance,
                                                apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate,
-                                               primaryMiss, viewDistance);
+                                               primaryMiss, viewDistance, saturate(cloudOverPixel.a));
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
 }
 
@@ -458,7 +463,8 @@ void numosApplyAerialPerspective(
   vec3 airTransmittance;
   const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apTileDepth, apFarScatter,
                                                apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler,
-                                               pixelCoordinate, primaryMiss, viewDistance);
+                                               pixelCoordinate, primaryMiss, viewDistance,
+                                               saturate(cloudOverPixel.a));
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
   if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
   {

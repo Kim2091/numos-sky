@@ -580,6 +580,93 @@ void testCloudNightAmbient() {
   CHECK(std::fabs(ratio - 8.0f) < 0.4f);
 }
 
+// A lamp in a fog bank: the glow the mean field gives against a fine integral of the same homogeneous
+// layer, its extinction, and the switch.
+void testLampInCloud() {
+  Settings s = fogScene(-30.0f);
+  // A deep, even layer around the camera, no height fog or clear zone.
+  s.fogVisibilityMeters = 0.0f;
+  s.fogNearFadeMeters = 0.0f;
+  s.cloudLayer2BaseHeightMeters = -100.0f;
+  s.cloudLayer2DepthMeters = 2000.0f;
+  s.cloudLayer2TypeMean = 0.0f;
+  const Frame f = makeFrame(s);
+  World world(f);
+  AtmosphereArgs args = unlit(f.host);
+  args.apLocalLightCount = 1u;
+  args.apLocalLightIntensity = 1.0f;
+  AerialPerspectiveLight lamp {};
+  lamp.position = vec3(3.0f, 2.0f, 25.0f);  // render space
+  lamp.radiance = vec3(1000.0f);
+  lamp.equivalentRadius = 0.2f;
+  lamp.influenceRadius = 1000.0f;
+  world.lights[0] = lamp;
+  const size_t tileList = size_t(args.apLocalLightTilesX) * args.apLocalLightTilesY * args.apFroxelSlices
+                        * AERIAL_PERSPECTIVE_LIGHT_CLUSTER_STRIDE;
+  if (tileList + size_t(args.apLocalLightTilesX) * args.apLocalLightTilesY * AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE
+      > world.clusters.size()) {
+    world.clusters.resize(tileList + size_t(args.apLocalLightTilesX) * args.apLocalLightTilesY * AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE);
+  }
+  for (uint32_t tile = 0; tile < args.apLocalLightTilesX * args.apLocalLightTilesY; ++tile) {
+    world.clusters[tileList + tile * AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE] = 1u;
+    world.clusters[tileList + tile * AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE + 1u] = 0u;
+  }
+
+  // Pixel (32, 16) of the 64x32 test camera.
+  const float x = ((32.5f / 64.0f) * 2.0f - 1.0f), y = (1.0f - (16.5f / 32.0f) * 2.0f) / 1.777f;
+  const float n = std::sqrt(x * x + y * y + 1.0f);
+  const vec3 dir(x / n, y / n, 1.0f / n);
+  const vec3 eye(args.cameraPosition);
+  const vec3 toLamp = lamp.position - eye;
+  const float surface = 120.0f;
+  const float sigmaBody = args.cloudDensity * args.cloudLayer2DensityScale * (1.0f - 0.5f * (args.cameraWorldPosYUpKm.y + 0.1f) / 2.0f);
+  const float exitT = 0.01f;
+  const auto hg = [](float c, float g) {
+    return (1.0f - g * g) / (4.0f * 3.14159265f * std::pow(1.0f + g * g - 2.0f * g * c, 1.5f));
+  };
+
+  // Three pixels: thinner than the mean field, the mean field itself, and reported opaque.
+  const float bodyDepth = sigmaBody * surface * 0.001f;
+  for (float share : { 0.4f, 1.0f, -1.0f }) {
+    const float depth = (share > 0.0f ? share : 1.0f) * bodyDepth;
+    const float opacity = share > 0.0f ? 1.0f - (std::exp(-depth) - exitT) / (1.0f - exitT) : 1.0f;
+    const float sigma = depth / surface;  // per meter
+    double reference = 0.0;
+    const int steps = 100000;
+    for (int i = 0; i < steps; ++i) {
+      const float t = (float(i) + 0.5f) * surface / float(steps);
+      const vec3 d = toLamp - dir * t;
+      const float r = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+      const float sinSq = std::min(lamp.equivalentRadius * lamp.equivalentRadius / (r * r), 1.0f);
+      const float solidAngle = 2.0f * 3.14159265f * (1.0f - std::sqrt(1.0f - sinSq));
+      const float c = (dir.x * d.x + dir.y * d.y + dir.z * d.z) / r;
+      const float phase = 0.7f * hg(c, args.cloudPhaseG1) + 0.3f * hg(c, -0.3f);
+      reference += double(lamp.radiance.y * args.cloudColor.y * args.cloudLayer2Albedo.y * solidAngle * phase
+                          * sigma * std::exp(-sigma * (t + r)) * surface / float(steps));
+    }
+    const vec4 a(0.0f, 0.0f, 1.0f, surface);
+    const vec4 glow = world.eval(Case::Composite, args, a, vec4(0.0f), vec4(0.0f, 0.0f, 0.0f, opacity)).v[2];
+    const vec4 air = world.eval(Case::Composite, args, a).v[2];
+    if (g_report) {
+      std::printf("lamp in cloud, opacity %.4f: glow %.3e, reference %.3e, without the layer %.3e\n",
+                  opacity, glow.y, reference, air.y);
+    }
+    // The air's own glow and dimming are a few percent of it.
+    CHECK(std::fabs(double(glow.y) / reference - 1.0) < 0.1);
+    CHECK(glow.y > 10.0f * air.y);
+
+    AtmosphereArgs lampsOff = args;
+    lampsOff.apLocalLightCount = 0u;  // Local Lights off
+    CHECK(luminance(world.eval(Case::Composite, lampsOff, a, vec4(0.0f), vec4(0.0f, 0.0f, 0.0f, opacity)).v[2]) == 0.0f);
+    AtmosphereArgs layerOff = args;
+    layerOff.apLightFlags &= ~AP_LIGHT_CLOUD_GLOW;
+    CHECK(same(world.eval(Case::Composite, layerOff, a, vec4(0.0f), vec4(0.0f, 0.0f, 0.0f, opacity)).v[2], air, 0.0f));
+  }
+
+  // Local Lights off in the settings: no lamp reaches the passes or the composite at all.
+  CHECK(f.host.apLocalLightCount == 0u && f.aerial.apLocalLightCount == 0u);
+}
+
 void report() {
   std::printf("sun  moon  key |  sky horiz  skyMean/2  Psi_ms    glow*T   fog     farFogHost farFogKey bankT bank\n");
   struct Light { float sun; float moon; };
@@ -621,6 +708,7 @@ int main(int argc, char** argv) {
   testKeyLight();
   testTwilight();
   testCloudNightAmbient();
+  testLampInCloud();
   if (g_report) {
     report();
   }

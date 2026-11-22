@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include "numos/lib/cloud_profile.slangh"
 #include "numos/lib/atmosphere_common.slangh"
 #include "numos/lib/cloud_nvdf.h"
 
@@ -138,15 +139,6 @@ float cloudErodeProfile(vec3 perturbed, float heightFraction, float typeLocal, f
                         float cameraDistKm, float detailLodStepKm, AtmosphereArgs args,
                         Texture3D<float4> noise, SamplerState cloudSampler, bool coarseOd);
 
-// Water content with height: a parcel condenses more water the higher it has risen above the cloud
-// base (adiabatic liquid water grows with height), so density grows from a quarter at the base to
-// full kCloudFullWaterKm above it, in metres, whatever the deck's depth: a 600 m stratus stays
-// thin, an 8 km tower is solid above its first kilometre. A thin base also lets a sun below the
-// base's horizon light it from beneath.
-static const float kCloudFullWaterKm = 1.0f;
-float cloudCumulusHeightDensity(float heightFraction, float slabThicknessKm) {
-  return clamp(0.25f + 0.75f * heightFraction * slabThicknessKm / kCloudFullWaterKm, 0.25f, 1.0f);
-}
 
 // The cumulus body's signed distance (km, negative inside) of the hex union, offset by the live
 // coverage.
@@ -273,24 +265,12 @@ static const float kStratiformWarpTileKm = 6.0f;     // curl channels: ~1.5 km m
 static const float kStratiformWarpKm = 0.5f;         // edge displacement per unit of normalised curl
 static const float kStratiformWarpBound = 0.6f;      // 1 / (1 + the warp's largest stretch)
 static const float kStratiformReliefTileKm = 1.6f;   // billow channel: ~400 m lumps on the top
-static const float kStratiformReliefKm = 0.15f;
-static const float kStratiformReliefFraction = 0.4f;
 static const float kStratiformEdgeKm = 0.35f;        // profile ramp in from a patch edge
 static const float kStratiformEdgeBreakKm = 0.3f;    // relief's offset of a patch edge (cloudStratiformBodyFromFields)
 
 // Patch radius, in cells, for a covered area fraction `coverage`.
 float cloudStratiformRadius(float coverage) {
   return sqrt(-log(1.0f - min(saturate(coverage), 0.999f)) / kPi);
-}
-
-// Profile ramp in from the top: a quarter of the layer at most, so a thin layer keeps a defined top
-// and still reaches full density.
-float cloudStratiformTopRampKm(float thicknessKm, AtmosphereArgs args) {
-  return max(min(args.nvdfProfileDepthKm, 0.25f * thicknessKm), 1e-3f);
-}
-
-float cloudStratiformHeightDensity(float heightFraction, float typeLocal, float thicknessKm) {
-  return lerp(1.0f - 0.5f * heightFraction, cloudCumulusHeightDensity(heightFraction, thicknessKm), saturate(typeLocal));
 }
 
 // The body's two horizontal fields at `xz` in the cloud frame (world xz minus the wind offset): x the

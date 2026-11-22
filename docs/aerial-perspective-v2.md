@@ -369,6 +369,23 @@ evaluation, one closed-form transmittance and one trilinear tap. Pixels whose ti
 pay one buffer read. At 1080p with, say, 4 lights covering a third of the screen, that is ~22 M
 tap evaluations, ALU-bound with no rays.
 
+**Lamps in a cloud layer** (`aerialPerspectiveLocalLightClouds`, default on; nothing while Local
+Lights is off). The cloud render holds no lamp light, and the haze's glow scattered in the air and the
+height fog alone, so a lamp in a fog bank (layer 2) was dimmed by it and lit none of it. The same 8
+taps now also light the layer (`apCloudMediumAlongRay`): layer 2 wherever the pixel's ray meets its
+slab in the near range, else layer 1 around a camera inside it. Without the noise volumes the
+composite takes the layer's mean field (density with height, the top ramp, the view's clear zone) and
+scales it along each ray by one factor, so its optical depth is the one the cloud render found there
+(`cloudOverPixel.a`, which is all the host has to pass, and already does), at most the full body's.
+Each tap adds the layer's single scattering with the clouds' phase (the forward lobe averaged over the
+tap's cell in angle in closed form: it is narrower than a cell) and dims the whole glow by the
+layer from the lamp and toward the camera. The composite lays the glow over the cloud without dimming
+it, so nothing is attenuated twice. Left out: the holes and erosion's place along the ray, the
+halo of multiple scattering around a lamp in dense fog, and lamp light in `numosAirSegment` and in the
+cloud dome LUT. Cost: 12 mean-field evaluations once per pixel that has a lamp in its tile, and per
+tap two exponentials, two phases and one more evaluation; no textures and no rays. At 853x533 with 4
+lamps over a third of the screen that is ~150 K setups and ~4.8 M taps of ALU.
+
 The composite must now run after the cloud composite, since the near field's air and glow lie in
 front of the clouds.
 

@@ -1316,7 +1316,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apUpsampleDepthTolerance = std::clamp(m_settings.aerialPerspectiveUpsampleDepthTolerance, 0.0f, 1.0f);
     args.apLightFlags = (m_settings.aerialPerspectiveNightSkyLight ? AP_LIGHT_NIGHT_SKY : 0u)
       | (m_settings.aerialPerspectiveHostKeyLight ? AP_LIGHT_HOST_KEY : 0u)
-      | (m_settings.aerialPerspectiveTwilightSkyLight ? AP_LIGHT_SKY : 0u);
+      | (m_settings.aerialPerspectiveTwilightSkyLight ? AP_LIGHT_SKY : 0u)
+      | (m_settings.aerialPerspectiveLocalLightClouds ? AP_LIGHT_CLOUD_GLOW : 0u);
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
   }
 

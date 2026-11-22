@@ -1,0 +1,42 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// The parts of the cloud model that need no texture: the density with height, the phase's back lobe
+// and the march's exit thresholds. The march shades with them and the lamp glow (apCloudMediumAlongRay,
+// aerial_perspective_lights.slangh) reads the cloud's medium from them.
+
+#include "numos/lib/atmosphere_args.h"
+
+// Water content with height: a parcel condenses more water the higher it has risen above the cloud
+// base (adiabatic liquid water grows with height), so density grows from a quarter at the base to
+// full kCloudFullWaterKm above it, in meters, whatever the deck's depth: a 600 m stratus stays
+// thin, an 8 km tower is solid above its first kilometre. A thin base also lets a sun below the
+// base's horizon light it from beneath.
+static const float kCloudFullWaterKm = 1.0f;
+float cloudCumulusHeightDensity(float heightFraction, float slabThicknessKm) {
+  return clamp(0.25f + 0.75f * heightFraction * slabThicknessKm / kCloudFullWaterKm, 0.25f, 1.0f);
+}
+
+// Layer 2's top, lowered in lumps by the billow channel: at most this far and this share of its depth.
+static const float kStratiformReliefKm = 0.15f;
+static const float kStratiformReliefFraction = 0.4f;
+
+// Profile ramp in from the top: a quarter of the layer at most, so a thin layer keeps a defined top
+// and still reaches full density.
+float cloudStratiformTopRampKm(float thicknessKm, AtmosphereArgs args) {
+  return max(min(args.nvdfProfileDepthKm, 0.25f * thicknessKm), 1e-3f);
+}
+
+float cloudStratiformHeightDensity(float heightFraction, float typeLocal, float thicknessKm) {
+  return lerp(1.0f - 0.5f * heightFraction, cloudCumulusHeightDensity(heightFraction, thicknessKm), saturate(typeLocal));
+}
+
+// Key light phase: a weak back lobe beside the forward one (evalCloudSunOctaves).
+static const float kCloudSunBackLobeG      = 0.3f;
+static const float kCloudSunBackLobeWeight = 0.3f;
+
+// The transmittance a march stops at (marchCloudLayers; cloudMarchEarlyExit, screen pass bit 24).
+static const float kCloudExitTransmittance = 0.01f;
+static const float kCloudEarlyExitTransmittance = 0.03f;

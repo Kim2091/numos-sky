@@ -102,8 +102,6 @@ struct NubisCubedLighting {
 // scales extinction by a^i, contribution by b^i and phase anisotropy by c^i, so the higher orders
 // are softer, less directional and reach deeper into the cloud. Every octave shadows on the real
 // extinction, and a weak back lobe gives the bright sun-behind-you face of a thick cumulus.
-static const float kCloudSunBackLobeG      = 0.3f;
-static const float kCloudSunBackLobeWeight = 0.3f;
 
 // Octave 0 (single scattering) is shadowed on the sharp optical depth; the higher orders on the
 // soft one (see sampleCloudOpticalDepthLive), because multiply scattered light also spreads
@@ -1423,13 +1421,11 @@ static const float kNoSurfaceKm = 1e9f;
 // Marching every opaque ray down to 1e-4 instead would cost ~12 more steps at the ~0.4 optical
 // depth of an interior step, 15-20% of the pass, to refine pixels that are already opaque by at
 // most 1% of the background.
-static const float kCloudExitTransmittance = 0.01f;
 // The lighting LOD by distance (cloudLightingLodByDistance): its threshold's growth with distance.
 static const float kCloudLightingLodNearKm = 20.0f;
 static const float kCloudLightingLodFarKm = 60.0f;
 static const float kCloudLightingLodFarGain = 3.0f;
 // The early exit (screen pass bit 24, cloudMarchEarlyExit): a thick core stops at 3% transmittance.
-static const float kCloudEarlyExitTransmittance = 0.03f;
 // The ray's exit threshold, set by marchCloudLayers from the flags.
 static float g_cloudExitTransmittance = kCloudExitTransmittance;
 

@@ -14,6 +14,7 @@
 
 #include "numos/lib/aerial_perspective.slangh"
 #include "numos/lib/aerial_perspective_light.h"
+#include "numos/lib/cloud_profile.slangh"
 
 // Clusters are indexed [slice][tileY][tileX], so one screen tile's depth column is strided by a
 // whole slice of tiles.
@@ -75,25 +76,25 @@ ApPhaseMix apPhaseMixAt(ApMediumSample m) {
   return mix;
 }
 
-// Incident radiance from one light, phase-weighted toward the camera, per unit scattering
-// coefficient, at a point of the grid. `viewDirWorld` points away from the camera.
+// How much of one light's radiance arrives at a point: its solid angle with the shaping and the range
+// window, and the direction toward it. Zero out of its reach.
 //
 // The emitter is integrated as a sphere: a volume point has no normal, so all that survives of an
 // area light's shape is its solid angle, 2 pi (1 - sqrt(1 - (r/d)^2)), which saturates at a
 // hemisphere on the surface instead of diverging like a point light's inverse square.
-vec3 aerialPerspectiveLightRadiance(AerialPerspectiveLight light, vec3 worldPosition, vec3 viewDirWorld,
-                                    ApPhaseMix phaseMix, AtmosphereArgs args) {
+float aerialPerspectiveLightGeometry(AerialPerspectiveLight light, vec3 worldPosition, out vec3 directionToLight) {
+  directionToLight = vec3(0.0f);
   const vec3 toLight = light.position - worldPosition;
   const float distanceSq = dot(toLight, toLight);
 
   // A cluster is a bound, not an exact reach: the far corner of a cluster a light touches may still
   // be out of its range.
   if (distanceSq > light.influenceRadius * light.influenceRadius) {
-    return vec3(0.0f);
+    return 0.0f;
   }
 
   const float distance = sqrt(max(distanceSq, 1e-12f));
-  const vec3 directionToLight = toLight / distance;
+  directionToLight = toLight / distance;
 
   // Optional range window, (1 - (d/R)^2)^2: a game light's sphere has no range of its own, so its
   // glow would otherwise run on as 1/d^2 and stop dead at the cull radius.
@@ -105,17 +106,242 @@ vec3 aerialPerspectiveLightRadiance(AerialPerspectiveLight light, vec3 worldPosi
 
   const float shaping = aerialPerspectiveLightShaping(light, -directionToLight);
   if (shaping <= 0.0f) {
-    return vec3(0.0f);
+    return 0.0f;
   }
 
   const float radius = max(light.equivalentRadius, 1e-4f);
   const float sinThetaSq = saturate(radius * radius / max(distanceSq, radius * radius));
   const float solidAngle = 2.0f * kPi * (1.0f - sqrt(max(0.0f, 1.0f - sinThetaSq)));
 
-  const ApPhase phase = apPhase(dot(viewDirWorld, directionToLight), args);
-  const float phaseWeight = phaseMix.rayleigh * phase.rayleigh + phaseMix.mie * phase.mie + phaseMix.fog * phase.fog;
+  return solidAngle * shaping * window;
+}
 
-  return light.radiance * (solidAngle * shaping * window * phaseWeight);
+// The medium's phase toward the camera for light from `directionToLight`.
+float apPhaseMixWeight(vec3 directionToLight, vec3 viewDirWorld, ApPhaseMix phaseMix, AtmosphereArgs args) {
+  const ApPhase phase = apPhase(dot(viewDirWorld, directionToLight), args);
+  return phaseMix.rayleigh * phase.rayleigh + phaseMix.mie * phase.mie + phaseMix.fog * phase.fog;
+}
+
+// Incident radiance from one light, phase-weighted toward the camera, per unit scattering
+// coefficient, at a point of the grid. `viewDirWorld` points away from the camera.
+vec3 aerialPerspectiveLightRadiance(AerialPerspectiveLight light, vec3 worldPosition, vec3 viewDirWorld,
+                                    ApPhaseMix phaseMix, AtmosphereArgs args) {
+  vec3 directionToLight;
+  const float geometry = aerialPerspectiveLightGeometry(light, worldPosition, directionToLight);
+  if (geometry <= 0.0f) {
+    return vec3(0.0f);
+  }
+  return light.radiance * (geometry * apPhaseMixWeight(directionToLight, viewDirWorld, phaseMix, args));
+}
+
+// The cloud layer the lamps light in front of one pixel (apCloudMediumAlongRay).
+//
+// The march's density needs the noise volumes, which a composite does not have, and a light loop in
+// the march would cost a light scan for each of its samples. So the glow lights the layer's mean
+// field: its density with height (cloud_profile.slangh), with the top ramp and layer 2's clear zone,
+// scaled along each pixel's ray by one factor so that its optical depth is the one the cloud render
+// found there (cloudOverPixel's opacity), at most the full body's. Along the ray the glow then dims
+// by exactly the extinction the cloud composite dims the pixel by, and it never scatters more light
+// than that extinction takes out. What the mean field loses is where along the ray the layer's holes
+// and erosion lie, below the glow's own scale in a closed fog bank. Single scattering, with the
+// clouds' phase: the soft halo that multiple scattering adds around a lamp in dense fog is left out.
+static const uint kApCloudSegments = 8u;
+static const uint kApCloudRestTaps = 4u;
+
+struct ApCloudMedium {
+  bool  present;
+  bool  stratiform;     // layer 2
+  float baseKm;         // the slab's, over the camera (cloud km)
+  float thicknessKm;
+  float typeMean;
+  float topRampKm;
+  float fadeKm;         // layer 2's clear zone
+  float riseKm;         // cloud km climbed per cloud km along the ray
+  float extinctionPerKm;  // the mean field's, times the pixel's factor
+  vec3  scattering;     // the share of the extinction scattered
+  float startWorld;     // the lit part of the ray, inside the slab and the near range
+  float endWorld;
+  float startKm;        // the same in cloud km
+  float endKm;
+  float opticalDepth[kApCloudSegments + 1u];  // from the camera to fraction (i / N)^2 of that part
+};
+
+// The mean field's density `heightKm` above the base, without the clear zone.
+float apCloudMeanDensity(ApCloudMedium c, float heightKm) {
+  const float h = heightKm / c.thicknessKm;
+  if (h < 0.0f || h > 1.0f) {
+    return 0.0f;
+  }
+  if (!c.stratiform) {
+    return cloudCumulusHeightDensity(h, c.thicknessKm);
+  }
+  // The billow channel's mean (0.5) lowers the top by half the relief.
+  const float reliefKm = min(kStratiformReliefKm, kStratiformReliefFraction * c.thicknessKm);
+  const float topKm = (h - 1.0f) * c.thicknessKm + 0.5f * reliefKm;
+  return saturate(-topKm / c.topRampKm) * cloudStratiformHeightDensity(h, c.typeMean, c.thicknessKm);
+}
+
+// The same at distance tKm along the pixel's ray, clear zone included (the view's alone, as in the march).
+float apCloudDensityAlongRay(ApCloudMedium c, float tKm) {
+  const float fade = c.fadeKm > 0.0f ? smoothstep(0.0f, c.fadeKm, tKm) : 1.0f;
+  return apCloudMeanDensity(c, c.riseKm * tKm - c.baseKm) * fade;
+}
+
+// The ray's span inside the slab [baseKm, baseKm + thicknessKm] over the camera, up to endKm.
+vec2 apCloudSlabSpan(float baseKm, float thicknessKm, float riseKm, float endKm) {
+  if (abs(riseKm) < 1e-6f) {
+    return baseKm <= 0.0f && baseKm + thicknessKm >= 0.0f ? vec2(0.0f, endKm) : vec2(0.0f);
+  }
+  const float t0 = baseKm / riseKm;
+  const float t1 = (baseKm + thicknessKm) / riseKm;
+  return vec2(max(min(t0, t1), 0.0f), min(max(t0, t1), endKm));
+}
+
+// The cloud layer in the near range of one pixel's ray. `opacity`: the cloud render's over the pixel
+// (cloudOverPixel.a; its march ends at the pixel's surface). Layer 2 wherever the ray meets its slab,
+// else layer 1 around a camera inside it: seen from outside, a cumulus layer's bodies and gaps have
+// no mean field worth lighting.
+ApCloudMedium apCloudMediumAlongRay(AtmosphereArgs args, vec3 dirYUp, float opacity, float surfaceWorld, float nearEndWorld) {
+  ApCloudMedium c;
+  c.present = false;
+  c.stratiform = false;
+  c.baseKm = 0.0f;
+  c.thicknessKm = 1.0f;
+  c.typeMean = 0.0f;
+  c.topRampKm = 1.0f;
+  c.fadeKm = 0.0f;
+  c.riseKm = dirYUp.y;
+  c.extinctionPerKm = 0.0f;
+  c.scattering = vec3(0.0f);
+  c.startWorld = 0.0f;
+  c.endWorld = 0.0f;
+  c.startKm = 0.0f;
+  c.endKm = 0.0f;
+  [unroll]
+  for (uint z = 0u; z <= kApCloudSegments; ++z) {
+    c.opticalDepth[z] = 0.0f;
+  }
+  if ((args.apLightFlags & AP_LIGHT_CLOUD_GLOW) == 0u || !(opacity > 0.0f) || args.cloudEnabled < 0.5f) {
+    return c;
+  }
+
+  const float cameraKm = args.cameraWorldPosYUpKm.y;
+  const float surfaceKm = numosWorldToKm(surfaceWorld, args);
+  const float nearEndKm = numosWorldToKm(nearEndWorld, args);
+  vec2 span = vec2(0.0f);
+  if (args.cloudLayer2Enable != 0u && args.cloudLayer2CoverageMean >= 0.01f) {
+    c.stratiform = true;
+    c.baseKm = args.cloudLayer2Altitude - cameraKm;
+    c.thicknessKm = max(args.cloudLayer2Thickness, 1e-3f);
+    span = apCloudSlabSpan(c.baseKm, c.thicknessKm, c.riseKm, surfaceKm);
+  }
+  if (c.stratiform && span.x < min(span.y, nearEndKm)) {
+    c.typeMean = args.cloudLayer2TypeMean;
+    c.topRampKm = cloudStratiformTopRampKm(c.thicknessKm, args);
+    c.fadeKm = args.fogNearFadeKm;
+    c.extinctionPerKm = args.cloudDensity * max(args.cloudLayer2DensityScale, 0.0f);
+    c.scattering = args.cloudColor * saturate(args.cloudLayer2Albedo);
+  } else {
+    c.stratiform = false;
+    c.baseKm = args.cloudAltitude - cameraKm;
+    c.thicknessKm = max(args.cloudThickness, 1e-3f);
+    if (args.cloudCoverageMean < 0.01f || c.baseKm > 0.0f || c.baseKm + c.thicknessKm < 0.0f) {
+      return c;
+    }
+    span = apCloudSlabSpan(c.baseKm, c.thicknessKm, c.riseKm, surfaceKm);
+    c.extinctionPerKm = args.cloudDensity;
+    c.scattering = args.cloudColor;
+  }
+  c.startKm = span.x;
+  c.endKm = min(span.y, nearEndKm);
+  if (!(c.endKm > c.startKm) || !(c.extinctionPerKm > 0.0f)) {
+    return c;
+  }
+
+  // The mean field's optical depth: to points spaced quadratically over the lit part, which puts
+  // them in the clear zone's ramp near the camera, then the rest of the slab in front of the surface.
+  const float litKm = c.endKm - c.startKm;
+  float total = 0.0f;
+  [unroll]
+  for (uint i = 1u; i <= kApCloudSegments; ++i) {
+    const float f0 = float(i - 1u) / float(kApCloudSegments);
+    const float f1 = float(i) / float(kApCloudSegments);
+    const float t0 = c.startKm + litKm * f0 * f0;
+    const float t1 = c.startKm + litKm * f1 * f1;
+    total += apCloudDensityAlongRay(c, 0.5f * (t0 + t1)) * (t1 - t0);
+    c.opticalDepth[i] = total;
+  }
+  if (span.y > c.endKm) {
+    // Past 200 km the mean field is opaque at any density.
+    const float restKm = min(span.y - c.endKm, 200.0f);
+    [unroll]
+    for (uint j = 0u; j < kApCloudRestTaps; ++j) {
+      total += apCloudDensityAlongRay(c, c.endKm + (float(j) + 0.5f) * restKm / float(kApCloudRestTaps))
+             * restKm / float(kApCloudRestTaps);
+    }
+  }
+  const float meanDepth = total * c.extinctionPerKm;
+  if (!(meanDepth > 1e-6f)) {
+    return c;
+  }
+
+  // The render reports T' = (T - e) / (1 - e) with e the march's exit (marchCloudLayers), so a ray
+  // reported opaque holds at least -ln e: there the mean field stands as it is.
+  const float exitT = (args.cloudScreenInterleave & 0x1000000u) != 0u ? kCloudEarlyExitTransmittance : kCloudExitTransmittance;
+  const float renderedDepth = -log(saturate(1.0f - opacity) * (1.0f - exitT) + exitT);
+  const float deepest = -log(exitT);
+  const float factor = min(lerp(renderedDepth / meanDepth, 1.0f, smoothstep(0.65f * deepest, deepest, renderedDepth)), 1.0f);
+  c.extinctionPerKm *= factor;
+  [unroll]
+  for (uint k = 0u; k <= kApCloudSegments; ++k) {
+    c.opticalDepth[k] *= c.extinctionPerKm;
+  }
+  c.startWorld = numosKmToWorld(c.startKm, args);
+  c.endWorld = numosKmToWorld(c.endKm, args);
+  c.present = true;
+  return c;
+}
+
+// The mean of the Henyey-Greenstein lobe between two angles of the equiangular quadrature, where the
+// cosine toward the lamp is cos(theta + pi / 2). The clouds' forward lobe is far narrower than a cell,
+// and a midpoint tap loses a sixth of the glow. With u = theta + pi / 2 and
+// tan(phi / 2) = (1 + g) / (1 - g) tan(u / 2) the lobe becomes sqrt(1 + g^2 + 2 g cos(phi)) / (1 - g^2),
+// smooth enough for one tap.
+float apLobeMeanOverAngles(float theta0, float theta1, float gIn) {
+  const float g = clamp(gIn, -0.98f, 0.98f);
+  const float k = (1.0f + g) / (1.0f - g);
+  const float u0 = 0.5f * theta0 + 0.25f * kPi;
+  const float u1 = 0.5f * theta1 + 0.25f * kPi;
+  const float phi0 = 2.0f * atan2(k * sin(u0), cos(u0));
+  const float phi1 = 2.0f * atan2(k * sin(u1), cos(u1));
+  const float lobe = sqrt(max(1.0f + g * g + 2.0f * g * cos(0.5f * (phi0 + phi1)), 0.0f)) / (4.0f * kPi * (1.0f - g * g));
+  return lobe * (phi1 - phi0) / max(theta1 - theta0, 1e-6f);
+}
+
+// The layer's optical depth from the camera to distance tKm along the ray.
+float apCloudOpticalDepthTo(ApCloudMedium c, float tKm) {
+  const float x = sqrt(saturate((tKm - c.startKm) / (c.endKm - c.startKm))) * float(kApCloudSegments);
+  const uint i = min(uint(x), kApCloudSegments - 1u);
+  return lerp(c.opticalDepth[i], c.opticalDepth[i + 1u], saturate(x - float(i)));
+}
+
+// The layer's optical depth between a point of the ray and a lamp `towardLampKm` from it (Y-up, cloud
+// km): the part of the path inside the slab, at the density of that part's middle.
+float apCloudOpticalDepthToLamp(ApCloudMedium c, float tKm, vec3 towardLampKm) {
+  const float y0 = c.riseKm * tKm - c.baseKm;
+  const float rise = towardLampKm.y;
+  float a = 0.0f;
+  float b = 1.0f;
+  if (abs(rise) > 1e-7f) {
+    const float u0 = -y0 / rise;
+    const float u1 = (c.thicknessKm - y0) / rise;
+    a = max(min(u0, u1), 0.0f);
+    b = min(max(u0, u1), 1.0f);
+    if (!(b > a)) {
+      return 0.0f;
+    }
+  }
+  return c.extinctionPerKm * apCloudMeanDensity(c, y0 + 0.5f * (a + b) * rise) * (b - a) * length(towardLampKm);
 }
 
 // Single-scattered local-light radiance reaching the camera along one pixel's ray, between view-ray
@@ -129,12 +355,18 @@ vec3 aerialPerspectiveLightRadiance(AerialPerspectiveLight light, vec3 worldPosi
 // local-light visibility (the only low-frequency, grid-resolution input). Midpoint taps, not
 // jittered ones: the theta integrand is smooth enough that fixed taps show no banding, and a
 // per-pixel jitter only added noise.
+//
+// With `cloudOpacity` (what the cloud composite laid over the pixel) the taps also light the cloud
+// layer the ray runs through (apCloudMediumAlongRay) and the glow is dimmed by that layer, from the
+// lamp and toward the camera. The composite adds the glow on top of the cloud, undimmed by it, so this
+// is the only place that extinction is applied. A tap counts the layer by the share of its cell in
+// angle inside the layer's part of the ray, so the layer's edge draws no steps.
 static const uint kApAirlightTaps = 8u;
 
 vec3 apLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
                           Texture3D<float4> froxelAux, SamplerState volumeSampler, AtmosphereArgs args,
                           vec2 screenUv, vec3 dirWorld, float forwardPerDistance,
-                          float startWorld, float endWorld) {
+                          float startWorld, float endWorld, float cloudOpacity = 0.0f, float surfaceWorld = 0.0f) {
   vec3 total = vec3(0.0f);
   if (args.apLocalLightCount == 0u || !(endWorld > startWorld)) {
     return total;
@@ -143,7 +375,11 @@ vec3 apLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> lights, Struc
                          uint2(args.apLocalLightTilesX, args.apLocalLightTilesY) - 1u);
   const uint offset = apLightTileOffset(tile, args);
   const uint count = min(clusters[offset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);
+  if (count == 0u) {
+    return total;
+  }
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
+  const ApCloudMedium cloud = apCloudMediumAlongRay(args, dirYUp, cloudOpacity, max(surfaceWorld, endWorld), endWorld);
 
   for (uint slot = 0u; slot < count; ++slot) {
     const AerialPerspectiveLight light = lights[clusters[offset + 1u + slot]];
@@ -167,17 +403,39 @@ vec3 apLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> lights, Struc
       const float t = t0 + h * tan(theta);
       const vec3 p = args.cameraPosition + dirWorld * t;
       const ApMediumSample m = apSampleMedium(p, args);
-      const vec3 radiance = aerialPerspectiveLightRadiance(light, p, dirWorld, apPhaseMixAt(m), args);
-      if (all(radiance == vec3(0.0f))) {
+      vec3 toLamp;
+      const float geometry = aerialPerspectiveLightGeometry(light, p, toLamp);
+      if (geometry <= 0.0f) {
         continue;
       }
+      const vec3 radiance = light.radiance * (geometry * apPhaseMixWeight(toLamp, dirWorld, apPhaseMixAt(m), args));
       // Not past the slice holding the pixel's surface (endWorld): the froxel behind it describes
       // other rays' air, moved in front of their own surfaces.
       const float visibility = froxelAux.SampleLevel(volumeSampler,
         vec3(screenUv, apFroxelSliceCoordBefore(t * forwardPerDistance, endWorld * forwardPerDistance, args)), 0).b;
-      const float lengthKm = numosWorldToAirKm(h / (cosTheta * cosTheta) * dTheta, args);
-      sum += radiance * (m.atmosphere.scattering + m.fogScattering) * apNearTransmittance(dirYUp, t, args)
-           * (visibility * lengthKm);
+      const float lengthWorld = h / (cosTheta * cosTheta) * dTheta;
+      const float lengthKm = numosWorldToAirKm(lengthWorld, args);
+      const vec3 airTransmittance = apNearTransmittance(dirYUp, t, args);
+      if (!cloud.present) {
+        sum += radiance * (m.atmosphere.scattering + m.fogScattering) * airTransmittance * (visibility * lengthKm);
+        continue;
+      }
+      const float tKm = numosWorldToKm(t, args);
+      const vec3 towardLampKm = numosWorldToKmYUp(light.position - p, args);
+      const float dimming = exp(-apCloudOpticalDepthTo(cloud, tKm) - apCloudOpticalDepthToLamp(cloud, tKm, towardLampKm));
+      vec3 source = radiance * (m.atmosphere.scattering + m.fogScattering) * lengthKm;
+
+      const float inside0 = max(thetaA + float(i) * dTheta, atan((cloud.startWorld - t0) / h));
+      const float inside1 = min(thetaA + float(i + 1u) * dTheta, atan((cloud.endWorld - t0) / h));
+      if (inside1 > inside0) {
+        const float cosToLamp = dot(dirWorld, toLamp);
+        const float phase = lerp(apLobeMeanOverAngles(inside0, inside1, args.cloudPhaseG1),
+                                 hgPhase(cosToLamp, -kCloudSunBackLobeG), kCloudSunBackLobeWeight);
+        const float density = apCloudDensityAlongRay(cloud, clamp(tKm, cloud.startKm, cloud.endKm));
+        const float depth = cloud.extinctionPerKm * density * numosWorldToKm(lengthWorld, args) * (inside1 - inside0) / dTheta;
+        source += light.radiance * cloud.scattering * (geometry * phase * depth);
+      }
+      sum += source * airTransmittance * (visibility * dimming);
     }
     if (all(isfinite(sum))) {
       total += sum;

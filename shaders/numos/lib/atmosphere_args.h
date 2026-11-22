@@ -14,6 +14,7 @@ NUMOS_SHARED_BEGIN
 #define AP_LIGHT_NIGHT_SKY 1u  // the night sky's glow lights the air and the fog (aerialPerspectiveNightSkyLight)
 #define AP_LIGHT_HOST_KEY  2u  // the host's evaluations use the key light (aerialPerspectiveHostKeyLight)
 #define AP_LIGHT_SKY       4u  // the sky's other lights reach the haze (aerialPerspectiveTwilightSkyLight)
+#define AP_LIGHT_CLOUD_GLOW 8u // the lamp glow lights cloud layers too (aerialPerspectiveLocalLightClouds)
 
 // The angular radius, in degrees, of a moon in the key light's slot (Renderer::Impl::getCloudArgs).
 #define NUMOS_KEY_MOON_RADIUS_DEGREES 0.2605f
