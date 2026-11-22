@@ -16,9 +16,9 @@ struct TestCase {
   vec4 b;
   vec4 c;
   uint mode;
-  uint pad0;
-  uint pad1;
-  uint pad2;
+  uint flags;   // kTestWith*
+  uint pixelX;  // of the 64 x 32 test camera
+  uint pixelY;
 };
 
 layout(binding = 0) ConstantBuffer<AtmosphereArgs> testArgs;
@@ -45,6 +45,12 @@ layout(binding = 16) Texture3D<float4> testClearVolume;  // transmittance and vi
 
 layout(binding = 17) StructuredBuffer<AerialPerspectiveLight> testLights;
 layout(binding = 18) StructuredBuffer<uint> testClusters;
+layout(binding = 19) Texture2D<float4> testCloudRender;
+layout(binding = 20) Texture2D<float4> testCloudDepth;
+layout(binding = 21) Texture2D<float> testTileDepth;
+layout(binding = 22) Texture3D<float4> testNearScatter;
+layout(binding = 23) Texture3D<float4> testFarScatter;
+layout(binding = 24) Texture3D<float4> testFarTransmittance;
 
 static const uint kTestSegment = 0u;    // apIntegrateSegment
 static const uint kTestSky = 1u;        // the baked sky's light on a point below it
@@ -53,6 +59,12 @@ static const uint kTestExtinction = 3u; // closed-form transmittance
 static const uint kTestCloud = 4u;      // one cloud march
 static const uint kTestComposite = 5u;  // the host's composite, over volumes without in-scatter
 static const uint kTestAirSegment = 6u; // the host's segment for secondary rays
+static const uint kTestPixel = 7u;      // a pixel as a host composites it: the clouds, then the air
+static const uint kTestRay = 8u;        // a pixel's direction (Y-up) and forward distance per distance
+
+// testCase.flags
+static const uint kTestWithCloudDepth = 1u;  // the host passes the cloud's depth
+static const uint kTestWithTileDepth = 2u;   // and takes the depth-aware overload
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -125,6 +137,46 @@ void main(uint3 id : SV_DispatchThreadID) {
     testResults[0] = vec4(radiance, 0.0f);
     testResults[1] = vec4(airTransmittance, 0.0f);
     testResults[2] = vec4(airInScatter, 0.0f);
+  } else if (mode == kTestPixel) {
+    // a.w: the surface's distance, 0 for a sky pixel; b: the radiance behind.
+    const uint2 pixel = uint2(testCase.pixelX, testCase.pixelY);
+    const bool miss = !(lengthWorld > 0.0f);
+    vec3 radiance = testCase.b.rgb;
+    vec3 alphaBlend = vec3(0.0f);
+    vec3 foreground = vec3(0.0f);
+    vec4 cloud;
+    numosApplyCloudComposite(testCamera, args, testCloudRender, testCloudDepth, testFarScatter, testFarTransmittance,
+                             AtmosphereSkyViewSampler, pixel, miss, lengthWorld, 1.0f, vec3(1.0f), radiance,
+                             alphaBlend, false, 0.0f, foreground, 0.0f, false, cloud);
+    const float meanKm = testCloudDepth.Load(int3(pixel, 0)).y;
+    if (testCase.flags == (kTestWithCloudDepth | kTestWithTileDepth)) {
+      numosApplyAerialPerspective(testCamera, args, false, testNearScatter, testTileDepth, testFarScatter,
+                                  testFarTransmittance, testClearVolume, testLights, testClusters,
+                                  AtmosphereSkyViewSampler, pixel, miss, lengthWorld, vec3(1.0f), vec3(1.0f),
+                                  cloud, radiance, meanKm);
+    } else if (testCase.flags == kTestWithTileDepth) {
+      numosApplyAerialPerspective(testCamera, args, false, testNearScatter, testTileDepth, testFarScatter,
+                                  testFarTransmittance, testClearVolume, testLights, testClusters,
+                                  AtmosphereSkyViewSampler, pixel, miss, lengthWorld, vec3(1.0f), vec3(1.0f),
+                                  cloud, radiance);
+    } else if (testCase.flags == kTestWithCloudDepth) {
+      numosApplyAerialPerspective(testCamera, args, false, testNearScatter, testFarScatter,
+                                  testFarTransmittance, testClearVolume, testLights, testClusters,
+                                  AtmosphereSkyViewSampler, pixel, miss, lengthWorld, vec3(1.0f), vec3(1.0f),
+                                  cloud, radiance, meanKm);
+    } else {
+      numosApplyAerialPerspective(testCamera, args, false, testNearScatter, testFarScatter,
+                                  testFarTransmittance, testClearVolume, testLights, testClusters,
+                                  AtmosphereSkyViewSampler, pixel, miss, lengthWorld, vec3(1.0f), vec3(1.0f),
+                                  cloud, radiance);
+    }
+    testResults[0] = vec4(radiance, 0.0f);
+    testResults[1] = cloud;
+  } else if (mode == kTestRay) {
+    const CameraDirections ray = cameraScreenUVToDirection(testCamera,
+      cameraPixelCoordinateToScreenUV(testCamera, int2(testCase.pixelX, testCase.pixelY)), false);
+    testResults[0] = vec4(normalize(worldToAtmosphereYUp(ray.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0u)),
+                          abs(ray.viewDirection.z));
   } else if (mode == kTestAirSegment) {
     vec3 transmittance;
     testResults[0] = vec4(numosAirSegment(testCamera, args, args.cameraPosition, dir, lengthWorld, 16u, 0.5f,

@@ -137,8 +137,8 @@ vec3 numosAerialPerspectiveAlongRay(
 }
 
 // Composite of the air in front of a primary surface or, on a miss, in front of the sky.
-// Call it AFTER numosApplyCloudComposite: the near field's air and local-light glow lie in front of
-// the clouds, and the miss branch treats the incoming radiance (sky plus clouds, whose own air
+// Call it AFTER numosApplyCloudComposite: it lays the near field's air and the local-light glow in
+// front of the clouds, and the miss branch treats the incoming radiance (sky plus clouds, whose own air
 // starts at the camera) as the whole column it replaces the first `range` of.
 //
 //   forward distance <= range : near field alone (in-scatter from the grid, transmittance exact).
@@ -151,11 +151,15 @@ vec3 numosAerialPerspectiveAlongRay(
 // top in every case; only its shadowing comes from the froxel grid. With cloudOverPixel it lights the
 // cloud layer it shines in and carries that layer's extinction itself.
 //
-// A surface behind cloud: `cloudOverPixel` is what numosApplyCloudComposite laid over this pixel
-// (its out parameter: radiance, opacity). The cloud render already carries the air between the
-// camera and the cloud, so that part is treated like the miss case (the near field replaces its
-// first `range`), and the air beyond the range reaches only the uncovered (1 - opacity) share of
-// the surface. vec4(0) when the host has no clouds.
+// A pixel behind cloud: `cloudOverPixel` is what numosApplyCloudComposite laid over it (its out
+// parameter: radiance, opacity), vec4(0) when the host has no clouds. The cloud render already carries
+// the air between the camera and the cloud, so the near field replaces that air's part inside the
+// range, and the air beyond the range reaches only the uncovered (1 - opacity) share of the pixel.
+//
+// `cloudMeanDepthKm` is the cloud's mean depth, cloudDepth.Load(int3(pixel, 0)).y (NUMOS km), an
+// optional last argument. With it (aerialPerspectiveCloudDepth) the cloud's light is dimmed only by
+// the air and fog in front of that depth, and the cloud covers the near field's in-scatter from behind
+// it. Without it (0) the cloud is dimmed over the whole near span and covers none of that in-scatter.
 //
 // The path from the camera is assumed to be air. A host whose camera is inside another medium (under
 // water) must not call this for that view: the water's own extinction and in-scatter are the host's,
@@ -186,22 +190,81 @@ struct NumosAirComposite
   float fogT;           // fog transmittance beyond the range (miss, beyond)
   vec3  airS;           // far-field in-scatter from the range to the surface, per unit at the range (beyond)
   vec3  airT;           // far-field transmittance over the same span (beyond)
+  bool  cloudSplit;     // the cloud's depth is known (the members below)
+  vec3  nearSBehind;    // the part of nearS from behind the cloud's depth
+  vec3  cloudAirS;      // what the cloud holds of the air and fog laid on again here, per unit of opacity
+  vec3  cloudT;         // what carries the rest of the cloud's light to the camera
+  vec3  cloudFogS;      // the fog between the range and the cloud, at the camera, per unit of opacity
 };
 
-// The screen UV and forward distance the near field is read at.
-vec2 numosAirNearCoord(Camera camera, uint2 pixelCoordinate, bool primaryMiss, float viewDistance, out float forward)
+// Whether the composite splits the pixel's air at its cloud's depth.
+bool numosAirSplitsAtCloud(AtmosphereArgs args, float cloudOpacity, float cloudMeanDepthKm)
+{
+  return (args.apLightFlags & AP_COMPOSITE_CLOUD_DEPTH) != 0u && cloudOpacity > 0.0f && cloudMeanDepthKm > 0.0f;
+}
+
+// The screen UV and forward distance the near field is read at. cloudForward: the forward distance of
+// a cloud that splits that span, 0 without one.
+vec2 numosAirNearCoord(Camera camera, AtmosphereArgs args, uint2 pixelCoordinate, bool primaryMiss, float viewDistance,
+                       float cloudOpacity, float cloudMeanDepthKm, out float forward, out float cloudForward)
 {
   const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
   const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
-  forward = primaryMiss ? 1e30f : viewDistance * max(abs(ray.viewDirection.z), 1e-6f);
+  const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
+  forward = primaryMiss ? 1e30f : viewDistance * forwardPerDistance;
+  cloudForward = 0.0f;
+  if (numosAirSplitsAtCloud(args, cloudOpacity, cloudMeanDepthKm))
+  {
+    const float cloudAt = numosKmToWorld(cloudMeanDepthKm, args) * forwardPerDistance;
+    if (cloudAt < min(forward, args.apFroxelRange))
+    {
+      cloudForward = cloudAt;
+    }
+  }
   return screenUV;
 }
 
-// `nearScatterAtPixel` is the near field's in-scatter at the pixel (apSampleNear, depth-aware or not).
+// The cloud's terms of an evaluated composite. The cloud render holds the atmosphere out to the cloud
+// and its composite adds the fog from the range to the cloud. The atmosphere out to the cloud or the
+// range, whichever is nearer, is taken back out and laid on once, by the near field.
+void numosEvaluateAirAtCloud(
+  inout NumosAirComposite c,
+  AtmosphereArgs args,
+  vec3 dirYUp,
+  float nearEnd,
+  float rangeDistance,
+  float cloudDistance,
+  vec3 fogRadiance,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  SamplerState apSampler)
+{
+  c.cloudSplit = true;
+  if (c.mode == kNumosAirNear || cloudDistance < rangeDistance)
+  {
+    const float front = min(cloudDistance, nearEnd);
+    vec3 farT;
+    c.cloudAirS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(front, args), args,
+                                           apFarScatter, apFarTransmittance, apSampler, farT);
+    c.cloudT = apNearTransmittance(dirYUp, front, args) / max(farT, vec3(1e-4f));
+    return;
+  }
+  // Past the range the fog is undone as numosApplyCloudComposite laid it: over a cloud that already
+  // held the far field.
+  const float fogT = exp(-apFogOpticalDepth(dirYUp, rangeDistance, cloudDistance, args));
+  const vec3 fogS = fogRadiance * (1.0f - fogT);
+  c.cloudAirS = fogS + fogT * c.farSRange;
+  c.cloudT = c.nearT * c.invFarTRange;
+  c.cloudFogS = c.nearT * fogS;
+}
+
+// `nearScatterAtPixel` is the near field's in-scatter at the pixel (apSampleNear, depth-aware or not),
+// `nearScatterInFront` the same at the cloud's depth where that lies inside the near span.
 NumosAirComposite numosEvaluateAirImpl(
   Camera camera,
   AtmosphereArgs args,
   vec3 nearScatterAtPixel,
+  vec3 nearScatterInFront,
   Texture3D<float4> apFarScatter,
   Texture3D<float4> apFarTransmittance,
   Texture3D<float4> apFroxelAux,
@@ -211,7 +274,8 @@ NumosAirComposite numosEvaluateAirImpl(
   uint2 pixelCoordinate,
   bool primaryMiss,
   float viewDistance,
-  float cloudOpacity = 0.0f)  // cloudOverPixel.a (numosApplyCloudComposite)
+  float cloudOpacity = 0.0f,      // cloudOverPixel.a (numosApplyCloudComposite)
+  float cloudMeanDepthKm = 0.0f)  // cloudDepth's y
 {
   const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
   const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
@@ -232,11 +296,23 @@ NumosAirComposite numosEvaluateAirImpl(
   c.fogT = 1.0f;
   c.airS = vec3(0.0f);
   c.airT = vec3(1.0f);
+  c.cloudSplit = false;
+  c.nearSBehind = max(nearScatterAtPixel - nearScatterInFront, vec3(0.0f));
+  c.cloudAirS = vec3(0.0f);
+  c.cloudT = vec3(1.0f);
+  c.cloudFogS = vec3(0.0f);
+  const bool splitsAtCloud = numosAirSplitsAtCloud(args, cloudOpacity, cloudMeanDepthKm);
+  const float cloudDistance = numosKmToWorld(cloudMeanDepthKm, args);
 
   if (!primaryMiss && forward <= args.apFroxelRange)
   {
     c.mode = kNumosAirNear;
     c.nearT = apNearTransmittance(dirYUp, viewDistance, args);
+    if (splitsAtCloud)
+    {
+      numosEvaluateAirAtCloud(c, args, dirYUp, viewDistance, rangeDistance, cloudDistance, vec3(0.0f),
+                              apFarScatter, apFarTransmittance, apSampler);
+    }
     return c;
   }
 
@@ -247,7 +323,13 @@ NumosAirComposite numosEvaluateAirImpl(
                                          apFarScatter, apFarTransmittance, apSampler, farTRange);
   c.invFarTRange = 1.0f / max(farTRange, vec3(1e-4f));
   c.fogT = exp(-apFogOpticalDepth(dirYUp, rangeDistance, primaryMiss ? 1e30f : viewDistance, args));
-  c.fogS = numosFarFogRadiance(dirYUp, args) * (1.0f - c.fogT);
+  const vec3 fogRadiance = numosFarFogRadiance(dirYUp, args);
+  c.fogS = fogRadiance * (1.0f - c.fogT);
+  if (splitsAtCloud)
+  {
+    numosEvaluateAirAtCloud(c, args, dirYUp, rangeDistance, rangeDistance, cloudDistance, fogRadiance,
+                            apFarScatter, apFarTransmittance, apSampler);
+  }
   if (!primaryMiss)
   {
     vec3 farT;
@@ -274,14 +356,21 @@ NumosAirComposite numosEvaluateAir(
   uint2 pixelCoordinate,
   bool primaryMiss,
   float viewDistance,
-  float cloudOpacity = 0.0f)  // cloudOverPixel.a (numosApplyCloudComposite)
+  float cloudOpacity = 0.0f,      // cloudOverPixel.a (numosApplyCloudComposite)
+  float cloudMeanDepthKm = 0.0f)  // cloudDepth's y
 {
-  float forward;
-  const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
+  float forward, cloudForward;
+  const vec2 screenUV = numosAirNearCoord(camera, args, pixelCoordinate, primaryMiss, viewDistance, cloudOpacity,
+                                          cloudMeanDepthKm, forward, cloudForward);
   const vec3 nearS = apSampleNear(apNearScatter, apTileDepth, apSampler, screenUV, forward, args).rgb;
-  return numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
+  vec3 nearSInFront = nearS;
+  if (cloudForward > 0.0f)
+  {
+    nearSInFront = apSampleNear(apNearScatter, apTileDepth, apSampler, screenUV, cloudForward, args).rgb;
+  }
+  return numosEvaluateAirImpl(camera, args, nearS, nearSInFront, apFarScatter, apFarTransmittance,
                               apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate, primaryMiss,
-                              viewDistance, cloudOpacity);
+                              viewDistance, cloudOpacity, cloudMeanDepthKm);
 }
 
 // Without the tile depth: plain bilinear near field.
@@ -298,14 +387,21 @@ NumosAirComposite numosEvaluateAir(
   uint2 pixelCoordinate,
   bool primaryMiss,
   float viewDistance,
-  float cloudOpacity = 0.0f)  // cloudOverPixel.a (numosApplyCloudComposite)
+  float cloudOpacity = 0.0f,      // cloudOverPixel.a (numosApplyCloudComposite)
+  float cloudMeanDepthKm = 0.0f)  // cloudDepth's y
 {
-  float forward;
-  const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
+  float forward, cloudForward;
+  const vec2 screenUV = numosAirNearCoord(camera, args, pixelCoordinate, primaryMiss, viewDistance, cloudOpacity,
+                                          cloudMeanDepthKm, forward, cloudForward);
   const vec3 nearS = apSampleNear(apNearScatter, apSampler, screenUV, forward, args).rgb;
-  return numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
+  vec3 nearSInFront = nearS;
+  if (cloudForward > 0.0f)
+  {
+    nearSInFront = apSampleNear(apNearScatter, apSampler, screenUV, cloudForward, args).rgb;
+  }
+  return numosEvaluateAirImpl(camera, args, nearS, nearSInFront, apFarScatter, apFarTransmittance,
                               apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate, primaryMiss,
-                              viewDistance, cloudOpacity);
+                              viewDistance, cloudOpacity, cloudMeanDepthKm);
 }
 
 // Lays an evaluated composite over `radianceOutput`. airInScatter and airTransmittance report what it
@@ -321,10 +417,25 @@ void numosApplyAir(
   out vec3 airTransmittance)
 {
   const vec3 inScatterWeight = volumeAttenuation * radianceThroughput;
+  vec3 nearS = c.nearS;
+  vec3 cloudAtCamera = vec3(0.0f);
+  if (c.cloudSplit)
+  {
+    // The cloud's light through what lies in front of it alone, and the cloud over the air behind it.
+    const float opacity = saturate(cloudOverPixel.a);
+    nearS -= opacity * c.nearSBehind;
+    cloudAtCamera = max(cloudOverPixel.rgb - opacity * c.cloudAirS * radianceThroughput, vec3(0.0f)) * c.cloudT
+                  + opacity * c.cloudFogS * radianceThroughput;
+  }
   if (c.mode == kNumosAirNear)
   {
-    airInScatter = c.nearS * inScatterWeight;
+    airInScatter = nearS * inScatterWeight;
     airTransmittance = c.nearT;
+    if (c.cloudSplit)
+    {
+      radianceOutput = (radianceOutput - cloudOverPixel.rgb) * airTransmittance + cloudAtCamera + airInScatter;
+      return;
+    }
     radianceOutput = radianceOutput * airTransmittance + airInScatter;
     return;
   }
@@ -341,8 +452,13 @@ void numosApplyAir(
                          * c.invFarTRange;
     const vec3 cloudBeyondMiss = max(cloudOverPixel.rgb - missCloudOpacity * c.farSRange * radianceThroughput, vec3(0.0f))
                                * c.invFarTRange;
-    airInScatter = (c.nearS + c.nearT * c.fogS * (1.0f - missCloudOpacity)) * inScatterWeight;
+    airInScatter = (nearS + c.nearT * c.fogS * (1.0f - missCloudOpacity)) * inScatterWeight;
     airTransmittance = c.nearT * c.fogT;
+    if (c.cloudSplit)
+    {
+      radianceOutput = airInScatter + c.nearT * (c.fogT * skyBeyond) + cloudAtCamera;
+      return;
+    }
     radianceOutput = airInScatter + c.nearT * (c.fogT * skyBeyond + cloudBeyondMiss);
     return;
   }
@@ -357,8 +473,13 @@ void numosApplyAir(
   // The fog beyond the near field (fogS, fogT) reaches the surface's share only: the cloud composite
   // already applied the fog between the near field and the cloud, and the fog behind the cloud is
   // hidden by it.
-  airInScatter = (c.nearS + c.nearT * (1.0f - cloudOpacity) * (c.fogS + c.fogT * c.airS)) * inScatterWeight;
+  airInScatter = (nearS + c.nearT * (1.0f - cloudOpacity) * (c.fogS + c.fogT * c.airS)) * inScatterWeight;
   airTransmittance = c.nearT * c.fogT * c.airT;
+  if (c.cloudSplit)
+  {
+    radianceOutput = surface * airTransmittance + cloudAtCamera + airInScatter;
+    return;
+  }
   radianceOutput = surface * airTransmittance + c.nearT * cloudBeyond + airInScatter;
 }
 
@@ -381,11 +502,13 @@ void apCompositeAir(
   vec4 cloudOverPixel,
   inout vec3 radianceOutput,
   out vec3 airInScatter,
-  out vec3 airTransmittance)
+  out vec3 airTransmittance,
+  float cloudMeanDepthKm = 0.0f)
 {
   const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apFarScatter, apFarTransmittance,
                                                apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate,
-                                               primaryMiss, viewDistance, saturate(cloudOverPixel.a));
+                                               primaryMiss, viewDistance, saturate(cloudOverPixel.a),
+                                               cloudMeanDepthKm);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
 }
 
@@ -453,7 +576,8 @@ void numosApplyAerialPerspective(
   vec3 volumeAttenuation,
   vec3 radianceThroughput,
   vec4 cloudOverPixel,
-  inout vec3 radianceOutput)
+  inout vec3 radianceOutput,
+  float cloudMeanDepthKm = 0.0f)  // cloudDepth's y
 {
   if (args.apFroxelSizeX == 0u || hostSkyOverride)
   {
@@ -464,7 +588,7 @@ void numosApplyAerialPerspective(
   const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apTileDepth, apFarScatter,
                                                apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler,
                                                pixelCoordinate, primaryMiss, viewDistance,
-                                               saturate(cloudOverPixel.a));
+                                               saturate(cloudOverPixel.a), cloudMeanDepthKm);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
   if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
   {
@@ -492,7 +616,8 @@ void numosApplyAerialPerspective(
   vec3 volumeAttenuation,
   vec3 radianceThroughput,
   vec4 cloudOverPixel,
-  inout vec3 radianceOutput)
+  inout vec3 radianceOutput,
+  float cloudMeanDepthKm = 0.0f)  // cloudDepth's y
 {
   if (args.apFroxelSizeX == 0u || hostSkyOverride)
   {
@@ -502,7 +627,7 @@ void numosApplyAerialPerspective(
   vec3 airTransmittance;
   apCompositeAir(camera, args, apNearScatter, apFarScatter, apFarTransmittance, apFroxelAux, apLights,
                  apLightClusters, apSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
-                 radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
+                 radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, cloudMeanDepthKm);
   if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
   {
     radianceOutput = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss,
@@ -688,9 +813,9 @@ void numosApplyCloudComposite(
   float opaqueVisibility = performedPSR ? 0.0f : 1.0f;
 
   // The march already carries the aerial perspective in front of the cloud (cloudAerialPerspective),
-  // but only the atmosphere's. The height fog between the near field's edge and the cloud (the near
-  // field itself is numosApplyAerialPerspective's) is applied here, extinction and in-scatter, and
-  // numosApplyAerialPerspective leaves the cloud's share alone.
+  // but only the atmosphere's. The height fog between the near field's edge and the cloud is applied
+  // here, extinction and in-scatter. The near field's, up to the cloud or that edge, is
+  // numosApplyAerialPerspective's, and the fog past the edge there reaches only the rest of the pixel.
   if (args.fogExtinctionPerKm > 0.0f && meanKm > 0.0f && cloud.a > 0.0f)
   {
     const vec2 cloudScreenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));

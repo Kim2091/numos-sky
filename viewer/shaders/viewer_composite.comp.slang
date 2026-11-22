@@ -225,7 +225,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
   // After the clouds: the near field (lamp glow, shadowed air) is in front of them.
   numosApplyAerialPerspective(camera, args, false, apNearScatter, apTileDepth, apFarScatter, apFarTransmittance, apFroxelAux,
                               apLights, apLightClusters, apSampler,
-                              pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
+                              pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance,
+                              cloudDepth.Load(int3(pixel, 0)).y);
 
   // Offline stand-in for a host's temporal denoiser: a still camera's running average in linear light.
   if (viewer.accumFrames > 0u)

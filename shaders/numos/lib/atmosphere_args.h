@@ -15,6 +15,7 @@ NUMOS_SHARED_BEGIN
 #define AP_LIGHT_HOST_KEY  2u  // the host's evaluations use the key light (aerialPerspectiveHostKeyLight)
 #define AP_LIGHT_SKY       4u  // the sky's other lights reach the haze (aerialPerspectiveTwilightSkyLight)
 #define AP_LIGHT_CLOUD_GLOW 8u // the lamp glow lights cloud layers too (aerialPerspectiveLocalLightClouds)
+#define AP_COMPOSITE_CLOUD_DEPTH 16u // the composite splits the air at the cloud's depth (aerialPerspectiveCloudDepth)
 
 // The angular radius, in degrees, of a moon in the key light's slot (Renderer::Impl::getCloudArgs).
 #define NUMOS_KEY_MOON_RADIUS_DEGREES 0.2605f
@@ -440,6 +441,7 @@ struct AtmosphereArgs {
   float padCirrus2;
 
   // Which lights reach the haze (AP_LIGHT_*).
+  // Which lights reach the haze (AP_LIGHT_*), and the composite's switches (AP_COMPOSITE_*).
   uint  apLightFlags;
 
   // The real sun, which getCloudArgs replaces with the key light: its twilight lights the haze under

@@ -203,22 +203,33 @@ Frame makeFrame(const Settings& s) {
 float luminance(vec4 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
 
 // The values of tests/shaders/shader_math.comp.slang.
-enum class Case : uint32_t { Segment, Sky, FarFog, Extinction, Cloud, Composite, AirSegment };
+enum class Case : uint32_t { Segment, Sky, FarFog, Extinction, Cloud, Composite, AirSegment, Pixel, Ray };
+
+const uint32_t kWithCloudDepth = 1u, kWithTileDepth = 2u;
 
 struct CaseConstants {
   vec4 a, b, c;
-  uint32_t mode, pad0, pad1, pad2;
+  uint32_t mode, flags, pixelX, pixelY;
 };
 
 struct Results {
   vec4 v[8];
 };
 
+// The slices of a test's air column: fine enough that the filtered reads follow its exponentials.
+const uint32_t kColumnSlices = 1024u;
+
 // The bakes of one frame and the test shader over them.
 class World {
 public:
   std::vector<AerialPerspectiveLight> lights { AerialPerspectiveLight {} };
   std::vector<uint32_t> clusters { std::vector<uint32_t>(4096, 0u) };
+  // What Case::Pixel composites: one cloud texel and one column of each air volume.
+  Image cloudRender { 1, 1, 1, 0.0f }, cloudDepth { 1, 1, 1, 0.0f }, tileDepth { 1, 1, 1, 1e30f };
+  Image nearScatter { 1, 1, kColumnSlices, 0.0f, false, true };
+  Image farScatter { 1, 1, kColumnSlices, 0.0f, false, true };
+  Image farTransmittance { 1, 1, kColumnSlices, 1.0f, false, true };
+  uint32_t flags = 0u, pixelX = 32u, pixelY = 16u;
 
   static bool load() {
     s_transmittance = loadEntry("transmittance");
@@ -273,7 +284,7 @@ public:
     alignas(16) AtmosphereArgs args = argsIn;
     // No cloud shadow maps here: the march marches its own light paths.
     args.cloudShadowLive = 0u;
-    CaseConstants constants { a, b, c, uint32_t(mode), 0u, 0u, 0u };
+    CaseConstants constants { a, b, c, uint32_t(mode), flags, pixelX, pixelY };
     Results results {};
     struct {
       const AtmosphereArgs* args; const CaseConstants* test; vec4* results; size_t resultCount;
@@ -283,9 +294,12 @@ public:
       CpuTextureInterface* sdf; CpuTextureInterface* detail; const Camera* camera;
       CpuTextureInterface* emptyVolume; CpuTextureInterface* clearVolume;
       const AerialPerspectiveLight* lights; size_t lightCount; const uint32_t* clusters; size_t clusterCount;
+      CpuTextureInterface* cloudRender; CpuTextureInterface* cloudDepth; CpuTextureInterface* tileDepth;
+      CpuTextureInterface* nearScatter; CpuTextureInterface* farScatter; CpuTextureInterface* farTransmittance;
     } g { &args, &constants, results.v, 8, m_transmittance, m_multiscattering, &m_skyView, {}, &m_black,
           &m_blackVolume, {}, &m_black, &m_blueNoise, &m_noBody, &m_noise, &m_camera, &m_blackVolume, &m_clearVolume,
-          lights.data(), lights.size(), clusters.data(), clusters.size() };
+          lights.data(), lights.size(), clusters.data(), clusters.size(),
+          &cloudRender, &cloudDepth, &tileDepth, &nearScatter, &farScatter, &farTransmittance };
     Group one { { 0u, 0u, 0u }, { 1u, 1u, 1u } };
     s_math(&one, nullptr, &g);
     return results;
@@ -667,6 +681,263 @@ void testLampInCloud() {
   CHECK(f.host.apLocalLightCount == 0u && f.aerial.apLocalLightCount == 0u);
 }
 
+vec3 rgb(vec4 v) { return vec3(v.x, v.y, v.z); }
+
+void setTexel(Image& image, uint32_t slice, vec4 value) {
+  const uint32_t at[3] = { 0u, 0u, slice };
+  std::memcpy(image.refAt(at), &value, sizeof(value));
+}
+
+void setCloud(World& world, vec3 radiance, float opacity, float entryKm, float meanKm) {
+  setTexel(world.cloudRender, 0u, vec4(radiance, 1.0f - opacity));
+  setTexel(world.cloudDepth, 0u, vec4(entryKm, meanKm, 0.0f, 0.0f));
+}
+
+// One pixel's air: a ray of the test camera, and the transmittances along it.
+struct AirColumn {
+  World& world;
+  AtmosphereArgs args;      // the composite's
+  AtmosphereArgs clearAir;  // the same without the height fog
+  vec4 ray;                 // Y-up direction, forward distance per distance
+
+  AirColumn(World& worldIn, const AtmosphereArgs& argsIn, uint32_t pixelY) : world(worldIn), args(argsIn) {
+    world.pixelX = 32u;
+    world.pixelY = pixelY;
+    ray = world.eval(Case::Ray, args, vec4(0.0f, 0.0f, 1.0f, 0.0f)).v[0];
+    args.apFroxelSlices = kColumnSlices;
+    args.apFarSlices = kColumnSlices;
+    args.cloudRenderRTEnable = 1u;
+    clearAir = args;
+    clearAir.fogExtinctionPerKm = 0.0f;
+  }
+  vec4 at(float distance) const { return vec4(ray.x, ray.y, ray.z, distance); }
+  vec3 transmittance(float distance) const { return rgb(world.eval(Case::Extinction, args, at(distance)).v[0]); }
+  vec3 airTransmittance(float distance) const { return rgb(world.eval(Case::Extinction, clearAir, at(distance)).v[0]); }
+  float range() const { return args.apFroxelRange / ray.w; }
+  static float sliceEnd(uint32_t slice, float linear, float logScale) {
+    return linear * (std::exp(logScale * float(slice + 1u) / float(kColumnSlices)) - 1.0f);
+  }
+
+  // Air and fog that send back `source` per unit of their opacity, the same everywhere.
+  void fillUniform(vec3 source) const {
+    for (uint32_t k = 0; k < kColumnSlices; ++k) {
+      const vec3 nearT = transmittance(sliceEnd(k, args.apFroxelLinearDepth, args.apFroxelLogScale) / ray.w);
+      const vec3 farT = airTransmittance(sliceEnd(k, args.apFarLinearDepthKm, args.apFarLogScale) * args.apWorldUnitsPerKm);
+      setTexel(world.nearScatter, k, vec4(source * (vec3(1.0f) - nearT), 1.0f));
+      setTexel(world.farScatter, k, vec4(source * (vec3(1.0f) - farT), 1.0f));
+      setTexel(world.farTransmittance, k, vec4(farT, 1.0f));
+    }
+  }
+  // The air as the passes integrate it, unshadowed.
+  void fillLit(const AtmosphereArgs& aerial) const {
+    const vec4 open(1.0f, 1.0f, 0.0f, 1.0f), openAir(1.0f, 1.0f, 0.0f, 0.0f);
+    for (uint32_t k = 0; k < kColumnSlices; ++k) {
+      const float nearEnd = sliceEnd(k, args.apFroxelLinearDepth, args.apFroxelLogScale) / ray.w;
+      const float farEnd = sliceEnd(k, args.apFarLinearDepthKm, args.apFarLogScale) * args.apWorldUnitsPerKm;
+      setTexel(world.nearScatter, k, world.eval(Case::Segment, aerial, at(nearEnd), open).v[0]);
+      const Results airOnly = world.eval(Case::Segment, aerial, at(farEnd), openAir);
+      setTexel(world.farScatter, k, airOnly.v[0]);
+      setTexel(world.farTransmittance, k, vec4(airTransmittance(farEnd), 1.0f));
+    }
+  }
+  void clearScatter() const {
+    for (uint32_t k = 0; k < kColumnSlices; ++k) {
+      setTexel(world.nearScatter, k, vec4(0.0f));
+      setTexel(world.farScatter, k, vec4(0.0f));
+    }
+  }
+  // The pixel as a host composites it. surface: 0 for the sky.
+  vec3 pixel(float surface, vec3 behind, bool withDepth, bool withTileDepth = false) const {
+    world.flags = (withDepth ? kWithCloudDepth : 0u) | (withTileDepth ? kWithTileDepth : 0u);
+    return rgb(world.eval(Case::Pixel, args, vec4(0.0f, 0.0f, 1.0f, surface), vec4(behind, 0.0f)).v[0]);
+  }
+};
+
+// `a` is within `tolerance` of `b`, per channel, as a share of `scale`.
+bool near3(vec3 a, vec3 b, vec3 scale, float tolerance) {
+  return std::fabs(a.x - b.x) <= tolerance * scale.x && std::fabs(a.y - b.y) <= tolerance * scale.y
+      && std::fabs(a.z - b.z) <= tolerance * scale.z;
+}
+
+// Clouds in a medium whose source function is one constant J, where the radiance has a closed form:
+// J seen through (1 - T), a sheet's light through what is in front of it, and what is behind the sheet
+// through (1 - opacity) of it.
+void testCloudInUniformAir() {
+  const Frame f = makeFrame(fogScene(60.0f));
+  World world(f);
+  struct View { uint32_t pixelY; float altitudeKm; };
+  float worst = 0.0f, worstOff = 0.0f;
+  for (const View view : { View { 16u, 0.002f }, View { 12u, 0.002f }, View { 12u, 3.0f } }) {
+    AtmosphereArgs args = f.host;
+    args.apCameraAltitudeKm = view.altitudeKm;
+    const AirColumn column(world, args, view.pixelY);
+    AirColumn off = column;
+    off.args.apLightFlags &= ~AP_COMPOSITE_CLOUD_DEPTH;
+    const vec3 J = rgb(world.eval(Case::FarFog, column.args, column.at(0.0f)).v[0]);
+    column.fillUniform(J);
+    const float range = column.range();
+    const float skyDistance = 20000.0f;
+    const vec3 airInf = column.airTransmittance(skyDistance);
+    const float fogInf = std::exp(-world.eval(Case::Extinction, column.args, column.at(1e30f)).v[1].x);
+
+    const float surfaces[] = { 60.0f, 600.0f, 0.999f * range, 1.001f * range, 8000.0f, 0.0f };
+    const float clouds[] = { 5.0f, 40.0f, 400.0f, 0.999f * range, 1.001f * range, 5000.0f };
+    for (float surface : surfaces) {
+      const bool miss = surface == 0.0f;
+      const vec3 toEnd = miss ? airInf * fogInf : column.transmittance(surface);
+      for (float behindShare : { 1.0f, 0.0f }) {
+        const vec3 behind = J * behindShare;
+        // A sky pixel comes in holding its whole column of air.
+        const vec3 input = miss ? J * (vec3(1.0f) - airInf) + behind * airInf : behind;
+
+        // No cloud: bit for bit the composite without a depth, whatever the depth says.
+        setCloud(world, vec3(0.0f), 0.0f, 0.04f, 0.04f);
+        const vec3 plain = off.pixel(surface, input, false);
+        for (const vec3& same : { column.pixel(surface, input, true), column.pixel(surface, input, false),
+                                  off.pixel(surface, input, true) }) {
+          CHECK(std::memcmp(&same, &plain, 3 * sizeof(float)) == 0);
+        }
+        const vec3 plainDepthAware = off.pixel(surface, input, false, true);
+        const vec3 depthAware = column.pixel(surface, input, true, true);
+        CHECK(std::memcmp(&depthAware, &plainDepthAware, 3 * sizeof(float)) == 0);
+
+        for (float distance : clouds) {
+          if (!miss && distance >= surface) {
+            continue;
+          }
+          const vec3 toCloud = column.transmittance(distance);
+          const vec3 airToCloud = column.airTransmittance(distance);
+          for (float opacity : { 0.02f, 0.5f, 1.0f }) {
+            for (float lightShare : { 1.0f, 0.5f, 0.0f }) {
+              const vec3 light = J * lightShare;
+              setCloud(world, (J * (vec3(1.0f) - airToCloud) + light * airToCloud) * opacity, opacity,
+                       distance * 0.001f, distance * 0.001f);
+              const vec3 expected = J * (vec3(1.0f) - toCloud) + toCloud * light * opacity
+                                  + (J * (toCloud - toEnd) + toEnd * behind) * (1.0f - opacity);
+              const vec3 got = column.pixel(surface, input, true);
+              CHECK(near3(got, expected, J, 0.01f));
+              CHECK(got.x <= 1.003f * J.x && got.y <= 1.003f * J.y && got.z <= 1.003f * J.z);
+              CHECK(got.x >= 0.0f && got.y >= 0.0f && got.z >= 0.0f);
+              CHECK(near3(got, column.pixel(surface, input, true, true), J, 1e-3f));
+              worst = std::max(worst, std::fabs(got.y - expected.y) / J.y);
+              // Without the depth, and with the setting off, it is one and the same.
+              const vec3 without = column.pixel(surface, input, false);
+              const vec3 switchedOff = off.pixel(surface, input, true);
+              CHECK(std::memcmp(&without, &switchedOff, 3 * sizeof(float)) == 0);
+              worstOff = std::max(worstOff, std::fabs(without.y - expected.y) / J.y);
+            }
+          }
+        }
+
+        // A cloud that crosses the range, marched finely: nothing is lost or made from its spread.
+        if (miss || surface > 1.5f * range) {
+          const float start = 0.5f * range, end = 1.5f * range, sigma = 2.0f / (end - start);
+          const uint32_t steps = 64u;
+          float kept = 1.0f, meanSum = 0.0f, weightSum = 0.0f;
+          vec3 radiance(0.0f);
+          for (uint32_t i = 0; i < steps; ++i) {
+            const float t = start + (float(i) + 0.5f) * (end - start) / float(steps);
+            const float covers = kept * (1.0f - std::exp(-sigma * (end - start) / float(steps)));
+            radiance = radiance + J * covers;  // a source of J keeps J through the air in front
+            const float weight = covers * column.airTransmittance(t).y;
+            meanSum += weight * t;
+            weightSum += weight;
+            kept *= std::exp(-sigma * (end - start) / float(steps));
+          }
+          setCloud(world, radiance, 1.0f - kept, start * 0.001f, 0.001f * meanSum / weightSum);
+          const vec3 expected = J * (vec3(1.0f) - toEnd * kept) + toEnd * behind * kept;
+          CHECK(near3(column.pixel(surface, input, true), expected, J, 0.01f));
+        }
+      }
+    }
+
+    // A thin cloud high above the fog: continuous across the range and from hit to miss.
+    if (view.altitudeKm > 1.0f) {
+      const auto thin = [&](float distance, float surface) {
+        const vec3 air = column.airTransmittance(distance);
+        setCloud(world, (J * (vec3(1.0f) - air) + J * 3.0f * air) * 0.05f, 0.05f, distance * 0.001f, distance * 0.001f);
+        return column.pixel(surface, surface > 0.0f ? J * 0.2f : J * (vec3(1.0f) - airInf) + J * 0.2f * airInf, true);
+      };
+      CHECK(near3(thin(0.9999f * range, 0.0f), thin(1.0001f * range, 0.0f), J, 0.002f));
+      CHECK(near3(thin(0.5f * range, 0.9999f * range), thin(0.5f * range, 1.0001f * range), J, 0.002f));
+      CHECK(near3(thin(5000.0f, skyDistance), thin(5000.0f, 0.0f), J, 0.002f));
+      CHECK(near3(thin(0.5f * range, skyDistance), thin(0.5f * range, 0.0f), J, 0.002f));
+    }
+  }
+  if (g_report) {
+    std::printf("cloud in uniform air, worst error against the integral: %.4f of the source, without the depth %.4f\n",
+                worst, worstOff);
+  }
+}
+
+// The Fog preset's bank around the camera: how much of its own light the composite lets through,
+// against the march's light integrated with the fog in front of every step.
+void testFogBank() {
+  for (float sun : { 60.0f, -30.0f }) {
+    Settings s = fogScene(sun);
+    s.cloudLayer2BaseHeightMeters = -20.0f;
+    s.cloudLayer2DepthMeters = 220.0f;
+    const Frame f = makeFrame(s);
+    World world(f);
+    const float nits = f.host.apDebugNitsPerUnit;
+    struct Pixel { uint32_t y; float surface; };
+    // Row 15 looks a degree up, 12 seven.
+    for (const Pixel p : { Pixel { 15u, 0.0f }, Pixel { 15u, 200.0f }, Pixel { 15u, 5000.0f }, Pixel { 12u, 0.0f } }) {
+      const AirColumn column(world, f.host, p.y);
+      AirColumn off = column;
+      off.args.apLightFlags &= ~AP_COMPOSITE_CLOUD_DEPTH;
+      AirColumn dark = column, darkOff = off;
+      dark.args = unlit(column.args);
+      darkOff.args = unlit(off.args);
+
+      const float marchEndKm = p.surface > 0.0f ? p.surface * 0.001f : 1e6f;
+      const Results march = world.eval(Case::Cloud, f.aerial, column.at(0.0f), vec4(0.5f, marchEndKm, 0.0f, 0.0f));
+      const float opacity = 1.0f - march.v[0].w;
+      setCloud(world, rgb(march.v[0]), opacity, march.v[1].x, march.v[1].y);
+
+      // The reference: each stretch of the march's light through the fog in front of it.
+      AtmosphereArgs fine = f.aerial;
+      fine.cloudViewSamples = 256u;
+      const float endMeters = p.surface > 0.0f ? p.surface : 4000.0f;
+      float expected = 0.0f, last = 0.0f, lastMeters = 0.0f;
+      const int stretches = 64;
+      for (int i = 1; i <= stretches; ++i) {
+        const float meters = endMeters * float(i * i) / float(stretches * stretches);
+        const float light = luminance(world.eval(Case::Cloud, fine, column.at(0.0f), vec4(0.5f, meters * 0.001f, 0.0f, 0.0f)).v[0]);
+        const float tau = world.eval(Case::Extinction, column.args, column.at(0.5f * (lastMeters + meters))).v[1].x;
+        expected += (light - last) * std::exp(-tau);
+        last = light;
+        lastMeters = meters;
+      }
+      expected /= last;
+
+      column.fillLit(f.aerial);
+      const vec3 behind = p.surface > 0.0f ? vec3(0.0f) : rgb(world.eval(Case::Sky, f.host, column.at(0.0f)).v[2]);
+      const float before = luminance(vec4(off.pixel(p.surface, behind, true), 0.0f));
+      const float after = luminance(vec4(column.pixel(p.surface, behind, true), 0.0f));
+
+      // The bank's own light alone: nothing lights the air or the fog and nothing is behind.
+      column.clearScatter();
+      const float own = luminance(march.v[0]);
+      const float ownBefore = luminance(vec4(darkOff.pixel(p.surface, vec3(0.0f), true), 0.0f)) / own;
+      const float ownAfter = luminance(vec4(dark.pixel(p.surface, vec3(0.0f), true), 0.0f)) / own;
+      if (g_report) {
+        std::printf("fog bank sun %3.0f row %u surface %4.0f: opacity %.3f mean %3.0f m, own light %.3e cd/m^2, kept %.2e -> %.3f "
+                    "(integral %.3f), pixel %.3e -> %.3e cd/m^2\n",
+                    sun, p.y, p.surface, opacity, march.v[1].y * 1000.0f, own * nits, ownBefore, ownAfter, expected,
+                    before * nits, after * nits);
+      }
+      // One depth for the whole bank stays under the integral, whose near steps see less fog (exp is convex).
+      CHECK(ownAfter > 0.55f * expected && ownAfter <= 1.02f * expected);
+      CHECK(ownBefore < 0.7f * ownAfter);
+      if (p.y == 15u && p.surface != 200.0f) {
+        CHECK(ownBefore < 1e-3f && ownAfter > 0.2f);
+        CHECK(opacity > 0.99f);
+      }
+    }
+  }
+}
+
 void report() {
   std::printf("sun  moon  key |  sky horiz  skyMean/2  Psi_ms    glow*T   fog     farFogHost farFogKey bankT bank\n");
   struct Light { float sun; float moon; };
@@ -709,6 +980,8 @@ int main(int argc, char** argv) {
   testTwilight();
   testCloudNightAmbient();
   testLampInCloud();
+  testCloudInUniformAir();
+  testFogBank();
   if (g_report) {
     report();
   }

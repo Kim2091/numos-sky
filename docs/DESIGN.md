@@ -95,6 +95,7 @@ Every crossing, and the side it converts on:
 | Froxel / far-field segment lengths and positions -> media, fog, glow | in | `apSampleMedium`, `apIntegrateSegment`, `apFogOpticalDepth`, `apNearTransmittance`, far pass |
 | Far-field slice distance -> world position | out | `aerial_perspective_far` |
 | View distance -> far-field LUT | in | `numosApplyAerialPerspective`, `numosAerialPerspectiveAlongRay` |
+| Cloud mean depth (`cloudMeanDepthKm`) -> where the composite splits the air | out, then in (haze km) | `numosApplyAerialPerspective`, `numosEvaluateAir` |
 | Medium coefficients per world unit | out | `numosAirMedium` |
 | Host volumetrics handoff `volumetricsHandoffWorldUnits` | none (compared in world units) | `apStartDistance` |
 | Local lights (position, size, cull radius) | none until integrated; glow path length converts in | `buildAerialPerspectiveLights`, `apLocalLightAirlight` |

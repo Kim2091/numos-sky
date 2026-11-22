@@ -400,7 +400,8 @@ threads; atmosphere only, planet shadow, sun transmittance, Psi_ms, and the clou
 It depends on sun, altitude and clouds, so it is rebuilt every frame; at ~0.8 M medium evaluations
 it costs a small fraction of the old volume.
 
-Only the host's composite reads it, and only for pixels that miss or lie past the froxel range. The
+Only the host's composite reads it: for pixels that miss or lie past the froxel range, and at the
+depth of a cloud inside the range (4.4), where a LUT a few frames old makes no difference. The
 integration pass counts the froxel columns whose screen tile holds such a pixel (tile depth
 beyond `apFroxelRange`) and the count comes back through a three-slot readback ring. After 30 read-back
 frames without one (an interior, or a view at the ground) the LUT is rebuilt only every 8th frame, and
@@ -429,6 +430,28 @@ The miss line is what lets near-field shadows and lamp glow continue across a si
 sky: the sky already holds the unshadowed column, so the near volume replaces its first R of it.
 In clear air with nothing shadowed, S_n(R) = S_f(R) and the sky is unchanged. Transmittance is
 RGB everywhere (wavelength-dependent), including between the two fields.
+
+**Clouds** (`aerialPerspectiveCloudDepth`, default on). The cloud composite runs first, so the pixel
+comes in as (1 - a) x (surface or sky) + C, with a the cloud's opacity and C its premultiplied light
+(`cloudOverPixel`). C already holds the atmosphere out to the cloud, and past the range the fog
+(S_g, T_g) over [R, d], with d the cloud's mean depth (`cloudDepth`'s y). With d' = min(d, R, t):
+
+```
+S_n(R or t)  becomes  (1 - a) * S_n(R or t) + a * S_n(d')       the cloud covers the air behind it
+cloud inside the range  : T_n(d') * (C - a * S_f(d')) / T_f(d')
+cloud past the range    : T_n(R) * ( (C - a * (S_g + T_g * S_f(R))) / T_f(R) + a * S_g )
+```
+
+The share (1 - a) of the surface or the sky keeps the rule above. So each stretch of air and fog dims
+the cloud once, and the cloud hides what is behind it. In a medium with one constant source this is
+the exact integral, and it is continuous across the range and from hit to miss. The lamp glow is not
+split: it carries the cloud layer's extinction itself (4.2.1).
+
+The whole cloud stands at its mean depth. exp is convex, so a deep cloud keeps less light than the
+integral over its depth: a thin or distant cloud loses nothing, an opaque bank around the camera in
+fog of the same order (the Fog preset) keeps about 60 % of what the integral gives it. Two layers on
+one ray share one mean. Where the render has no depth under a filtered sliver of opacity (mean 0) and where
+the host passes none, C is dimmed over the whole near span and covers none of its in-scatter.
 
 **Camera in another medium.** Every line above assumes the camera ray starts in air. With the
 camera under water the first part of every ray is water: its extinction and in-scatter belong to
@@ -468,11 +491,12 @@ map covering ~100 km) would drop in here unchanged.
 ### 4.7 Path tracer API (`numos_host.slangh`)
 
 * `numosApplyAerialPerspective(...)`: the composite rule above, for primary hits and misses. It is
-  `numosEvaluateAir` (everything that depends only on the pixel's ray and distance: near field, lamp
-  glow, fog, far field, returned as a `NumosAirComposite`) followed by `numosApplyAir` (laying that
-  over a radiance, with the host's throughput, volumetrics attenuation and cloud layer), then the
+  `numosEvaluateAir` (everything that depends only on the pixel's ray, distance and cloud: near field,
+  lamp glow, fog, far field, returned as a `NumosAirComposite`) followed by `numosApplyAir` (laying
+  that over a radiance, with the host's throughput, volumetrics attenuation and cloud layer), then the
   debug view. A host that composites several layers of one pixel evaluates once and applies per
-  layer.
+  layer. For the cloud rule both take the cloud's mean depth as an optional last argument
+  (`cloudMeanDepthKm = cloudDepth.Load(int3(pixel, 0)).y`, beside `cloudOpacity` in `numosEvaluateAir`).
 * `numosAerialPerspectiveAlongRay(dirWorld, distanceWorld, ...)`: far LUT + fog for any direction
   from the camera, returning in-scatter and RGB transmittance. For reflections and other secondary
   rays whose origin is near the camera, and for clouds.
@@ -581,7 +605,10 @@ uploads for the Fog preset. It checks, among others, that extinction never depen
 closed-form transmittance, the integration's, the fog bank's march (transmittance and entry, which
 the early exit and the empty-pixel skip read) and the composite's three branches are the same at
 noon, in twilight, on a moonless night, under a moon and with no light at all.
-`numos_shader_math --report` prints the fog's luminance against its sky's over sun elevations.
+It composites clouds in a medium with one constant source against the closed-form integral (inside,
+across and past the range, on hits and misses) and the Fog preset's bank against its march.
+`numos_shader_math --report` prints the fog's luminance against its sky's over sun elevations, and
+those comparisons.
 
 ## 5. Costs (reasoned, not measured)
 
@@ -596,7 +623,7 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | hidden depth (skip on) | 32.4 K columns | 9 tile depth texels (25 with the local-light filter at radius 1) | 0 |
 | froxel integrate | 32.4 K columns | 1 + 8 tile depth texels, 96 slices x (2 LUT taps + 1 D_sun tap + fog + 9 sky taps) | 0 |
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
-| composite | per pixel | 2 near taps (4 near and 4 tile depth taps depth-aware) + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile | 0 |
+| composite | per pixel | 2 near taps (4 near and 4 tile depth taps depth-aware) + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile; under cloud inside the range once more the near taps + 2 far taps + the closed-form transmittance, under cloud past it one fog column | 0 |
 
 Rays per frame: at most ~3.1 M outdoors plus one per froxel that has a light in its cluster,
 fewer indoors, where the froxels past the first walls are skipped, against Remix's ~2.3 M (plus its
