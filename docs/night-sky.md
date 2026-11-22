@@ -15,6 +15,7 @@ This page is for host integrators and for anyone changing the night code.
 | Milky Way | Every fainter star, from the NASA SVS Deep Star Maps (Gaia DR2), calibrated against Hipparcos. The north galactic pole comes to 23.6 V mag/arcsec^2, against a measured 23.5. | `night_sky.slangh` |
 | Airglow | Emission from a layer 92 km up and 12 km thick, 130 S10 at the zenith. It is integrated along each ray's path through the layer, so the brightening toward the horizon (van Rhijn) comes from the geometry. Its colour is the CIE colour of a typical line + continuum spectrum (`tools/airglow_colour.py`). | `evalNightSkyGlow`, sky-view bake |
 | Zodiacal light | Leinert et al. 1998 Table 17 (S10 by helio-ecliptic longitude and latitude), solar coloured. | `zodiacal_light_table.slangh` |
+| Night glow on the clouds | The same sky, through the clouds' ambient: `skyRadianceDown` and the horizon streams are integrals of the sky-view LUT, which holds all three. A fog bank (layer 2) on a moonless night is lit by them. | `buildCloudShadeContext` |
 | Night glow on the air | Airglow, zodiacal light and starlight averaged over the sky above, scattered by the air below them and by the height fog. | `evalAtmosphereRadiance`, `apOtherSkyLight` |
 
 Calibration (moonless, no clouds):

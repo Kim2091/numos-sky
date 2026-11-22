@@ -556,6 +556,30 @@ void testTwilight() {
   }
 }
 
+// A cloud or a fog bank takes the night sky through its ambient: skyRadianceDown comes from the
+// sky-view LUT, whose night holds the airglow, the zodiacal light and the starlight.
+void testCloudNightAmbient() {
+  const vec4 bankCase(0.5f, 0.1f, 0.0f, 0.0f);
+  const Frame f = makeFrame(fogScene(-30.0f));
+  World world(f);
+  const float nits = f.host.apDebugNitsPerUnit;
+  const Results bank = world.eval(Case::Cloud, f.aerial, kAlong, bankCase);
+  const Results sky = world.eval(Case::Sky, f.host, kAlong);
+  const float down = luminance(bank.v[2]);
+  CHECK(down * nits > 5e-5f);  // the natural night sky
+  CHECK(std::fabs(down / luminance(sky.v[1]) - 1.0f) < 0.3f);  // the irradiance of that sky, over pi
+  const float perOpacity = luminance(bank.v[0]) / (1.0f - bank.v[0].w);
+  CHECK(perOpacity > 0.4f * 0.5f * luminance(sky.v[0]) && perOpacity < 2.0f * 0.5f * luminance(sky.v[0]));
+  // It is the sky's light: without it the moonless bank is black.
+  Settings gained = fogScene(-30.0f);
+  gained.nightGainStops = 3.0f;
+  const Frame fGained = makeFrame(gained);
+  World worldGained(fGained);
+  const Results bright = worldGained.eval(Case::Cloud, fGained.aerial, kAlong, bankCase);
+  const float ratio = luminance(bright.v[0]) * fGained.host.apDebugNitsPerUnit / (luminance(bank.v[0]) * nits);
+  CHECK(std::fabs(ratio - 8.0f) < 0.4f);
+}
+
 void report() {
   std::printf("sun  moon  key |  sky horiz  skyMean/2  Psi_ms    glow*T   fog     farFogHost farFogKey bankT bank\n");
   struct Light { float sun; float moon; };
@@ -596,6 +620,7 @@ int main(int argc, char** argv) {
   testNightSkyLight();
   testKeyLight();
   testTwilight();
+  testCloudNightAmbient();
   if (g_report) {
     report();
   }
