@@ -125,6 +125,8 @@ vec3 evalMoonDisk(vec3 viewDir, uint moonIdx, AtmosphereArgs args, vec3 sunDirYU
     eastT = dot(eastT, eastT) > 1e-8f ? normalize(eastT) : east0;
     const vec3 northT = normalize(pole - sphereNormal * dot(pole, sphereNormal) + eastT * 1e-6f);
     normal = normalize(sphereNormal - eastT * (slope.x / max(cos(lat), 0.05f)) + northT * slope.y);
+    // A slope tilted past the limb has no visible face. Bending it back keeps it dark at new moon.
+    normal = normalize(normal - moonDir * max(dot(normal, moonDir), 0.0f));
   }
 #endif
   const float mu = max(dot(normal, -moonDir), 1e-3f);
@@ -133,7 +135,9 @@ vec3 evalMoonDisk(vec3 viewDir, uint moonIdx, AtmosphereArgs args, vec3 sunDirYU
   // Sunlit: L = E x LS(mu0, mu) / (0.5 x Phi_LS(phase) x drawn solid angle), which integrates to E.
   const float solidAngle = 2.0f * kPi * (1.0f - cosRadius);
   vec3 radiance = vec3(0.0f);
-  if (mu0 > 0.0f) {
+  // Below kMinMu0 the cosine is rounding, which the phase normalization amplifies near new moon.
+  const float kMinMu0 = 1e-5f;
+  if (mu0 > kMinMu0) {
     radiance = m.illuminance * (mu0 / (mu0 + mu)) / (0.5f * lommelSeeligerPhase(m.phaseAngle) * solidAngle);
   }
   // Earthshine: the Earth, seen from the moon close to the observer's direction, lights the whole
