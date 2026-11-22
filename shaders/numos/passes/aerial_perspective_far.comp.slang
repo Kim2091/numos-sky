@@ -94,7 +94,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
           const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(midKm, args);
           const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
           apIntegrateSegment(worldPos, dirYUp, numosAirKmToWorld(stepKm, args), /*includeNearMedia=*/false,
-                             1.0f, 1.0f, cloudT, vec3(0.0f), args,
+                             1.0f, 1.0f, cloudT, vec3(0.0f), /*skyAmbient (no fog here)=*/vec3(0.0f), args,
                              transmittanceLutInput, multiscatteringLutInput, lutSampler,
                              inScatter, transmittance);
         }

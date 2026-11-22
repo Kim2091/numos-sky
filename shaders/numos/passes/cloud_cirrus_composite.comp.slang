@@ -99,7 +99,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     const float distanceWorld = numosKmToWorld(distanceKm, args);
     const float nearEdgeWorld = min(args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f), distanceWorld);
     const float fogT = exp(-apFogOpticalDepth(viewDirYUp, nearEdgeWorld, distanceWorld, args));
-    const vec3 fogLight = apFarFogRadiance(viewDirYUp, args, transmittanceLut, multiscatteringLut, lutSampler);
+    const vec3 fogLight = apFarFogRadiance(viewDirYUp, apSkyAmbient(args, skyViewLut, lutSampler), args,
+                                             transmittanceLut, multiscatteringLut, lutSampler);
     cirrus.rgb = cirrus.rgb * fogT + fogLight * ((1.0f - fogT) * cirrus.a);
   }
   cloudOutput[pixel] = cirrusLayerWithCloud(cloud, cirrus, args);

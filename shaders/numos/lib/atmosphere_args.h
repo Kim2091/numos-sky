@@ -13,6 +13,7 @@ NUMOS_SHARED_BEGIN
 // AtmosphereArgs::apLightFlags.
 #define AP_LIGHT_NIGHT_SKY 1u  // the night sky's glow lights the air and the fog (aerialPerspectiveNightSkyLight)
 #define AP_LIGHT_HOST_KEY  2u  // the host's evaluations use the key light (aerialPerspectiveHostKeyLight)
+#define AP_LIGHT_SKY       4u  // the sky's other lights reach the haze (aerialPerspectiveTwilightSkyLight)
 
 // The angular radius, in degrees, of a moon in the key light's slot (Renderer::Impl::getCloudArgs).
 #define NUMOS_KEY_MOON_RADIUS_DEGREES 0.2605f
@@ -439,6 +440,14 @@ struct AtmosphereArgs {
 
   // Which lights reach the haze (AP_LIGHT_*).
   uint  apLightFlags;
+
+  // The real sun, which getCloudArgs replaces with the key light: its twilight lights the haze under
+  // a moon too (apOtherSkyLight). And how much of the sky's own downward light floors the fog's
+  // (apSkyAmbient): 1 for a sun 6 to 15 degrees down, 0 by day and at night.
+  vec3  apSkySunDirection;
+  float apSkyAmbientWeight;
+  vec3  apSkySunIlluminance;      // x radianceScale
+  float padAp3;
 };
 
 NUMOS_SHARED_END

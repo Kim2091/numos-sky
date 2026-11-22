@@ -145,6 +145,9 @@ namespace {
     args.apUpsampleDepthTolerance      = 0.0f;
     args.cloudTemporalInCloudMinFrames = 0.0f;
     args.apLightFlags                  = 0u;
+    args.apSkySunDirection             = vec3(0.0f, 0.0f, 0.0f);
+    args.apSkyAmbientWeight            = 0.0f;
+    args.apSkySunIlluminance           = vec3(0.0f, 0.0f, 0.0f);
     args.cloudReprojectDepthTolerance  = 0.0f;
     args.cloudDomeInterleave           = 0u;
     // Detail LOD applies to the view march only; the bakes pass lod 0 themselves.
@@ -1312,7 +1315,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       static_cast<int>(AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)));
     args.apUpsampleDepthTolerance = std::clamp(m_settings.aerialPerspectiveUpsampleDepthTolerance, 0.0f, 1.0f);
     args.apLightFlags = (m_settings.aerialPerspectiveNightSkyLight ? AP_LIGHT_NIGHT_SKY : 0u)
-      | (m_settings.aerialPerspectiveHostKeyLight ? AP_LIGHT_HOST_KEY : 0u);
+      | (m_settings.aerialPerspectiveHostKeyLight ? AP_LIGHT_HOST_KEY : 0u)
+      | (m_settings.aerialPerspectiveTwilightSkyLight ? AP_LIGHT_SKY : 0u);
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
   }
 
@@ -1425,6 +1429,14 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
   args.apLocalLightIntensity *= m_radianceScale;  // the local-light gain; host injection is the host's own units
   args.airglowEmission = args.airglowEmission * m_radianceScale;
   args.nightGlowInScatter = args.nightGlowInScatter * m_radianceScale;
+  args.apSkySunDirection = args.sunDirection;
+  args.apSkySunIlluminance = args.sunIlluminance;
+  if (m_settings.aerialPerspectiveTwilightSkyLight) {
+    // The fog's sky floor through twilight: none by day, all from a sun 6 degrees down (civil dusk) to 15,
+    // none again from astronomical night (18 degrees), where the night sky's glow is all there is.
+    const auto fade = [](float x) { x = std::min(std::max(x, 0.0f), 1.0f); return x * x * (3.0f - 2.0f * x); };
+    args.apSkyAmbientWeight = fade((-3.5f - sunElevationDeg) / 2.5f) * fade((18.0f + sunElevationDeg) / 3.0f);
+  }
   args.apDebugRadianceScale = m_radianceScale;
   args.apDebugNitsPerUnit = luxPerUnit(m_settings) / m_radianceScale;
 
@@ -2386,6 +2398,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     rec.bindSampler(AP_INTEGRATE_CLOUD_SAMPLER, cloudSampler);
     rec.bindTexture(AP_INTEGRATE_OUTPUT, m_apNearScatter);
     rec.bindTexture(AP_INTEGRATE_TILE_DEPTH, m_apTileDepth[current]);
+    rec.bindTexture(AP_INTEGRATE_SKY_VIEW, m_skyViewLut);
     rec.bindBuffer(AP_INTEGRATE_FAR_USAGE, m_apFarUsage);
     rec.setPass(PassId::aerial_perspective_froxel_integrate);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);

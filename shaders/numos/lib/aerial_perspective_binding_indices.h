@@ -52,6 +52,7 @@
 #define AP_INTEGRATE_CLOUD_SAMPLER       8
 #define AP_INTEGRATE_OUTPUT              9
 #define AP_INTEGRATE_TILE_DEPTH          10
+#define AP_INTEGRATE_SKY_VIEW            11
 #define AP_INTEGRATE_FAR_USAGE           12
 
 // aerial_perspective_tile_depth(_dilate): the deepest visible surface of every froxel column's screen

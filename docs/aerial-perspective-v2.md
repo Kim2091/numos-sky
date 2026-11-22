@@ -112,6 +112,21 @@ One participating medium, evaluated identically by both volumes:
   level at the horizon and twice an unlit ground's. The fog then hides what is behind it in the sky's
   color instead of in black; seeing it takes an exposure that shows the night sky itself (about 8
   stops over one that puts 1 cd/m^2 at display white, for a few percent of white).
+* **Twilight and the sky's other lights** (`aerialPerspectiveTwilightSkyLight`, default on). Psi_ms of
+  the sun below the horizon keeps the haze within about 15 % of what the sky above would light it with
+  down to a sun 6 degrees under, but it belongs to the key light, and the key passes to a risen moon
+  while the sky is still bright: at a sun 6 degrees down the fog was then 30x darker, and at the
+  hand-over (about 4 degrees down under a full moon) it dropped over 200x in a frame. So the sun's Psi_ms stays under a moon's key light, and every other moon that lights the
+  sky bake adds its own, both as in that bake (`apOtherSkyLight`). In deeper twilight Psi_ms falls
+  short of the sky (2x at 12 degrees under, 10x at 15), whose light comes from high air that is
+  still lit. Through twilight (`args.apSkyAmbientWeight`: fading in from a sun 3.5 to 6 degrees under,
+  out from 15 to 18, where the night sky's glow is all there is) the height fog's isotropic light is
+  therefore floored at half the mean radiance of the baked sky's upper hemisphere
+  (`apSkyAmbient`, 4 sky-view taps per column, and per far-fog evaluation), the light the clouds'
+  ambient is built from. With it the fog holds 0.7-0.9 of what that sky would light it with (its albedo
+  and the deck overhead are the rest). A floor,
+  not a sum: nothing is counted twice. The atmosphere's own share takes no floor, because it must stay
+  the sky bake's for the miss branch.
 * Local-light glow also uses haze km. The haze, the fog and the glow share one scale,
   `rtx.atmosphere.hazeWorldScale` (default 1, the game's measured size); the clouds use
   `rtx.atmosphere.worldScale`. With the haze on World Scale, a World Scale below 1 hazed the game's

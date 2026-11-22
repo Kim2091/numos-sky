@@ -95,13 +95,15 @@
 //                                the local-light shadowing the per-pixel glow reads
 //   apLights/apLightClusters     the culled local lights and their per-tile lists
 //   linearClampSampler           for all of them
-// The far fog's lighting reads AtmosphereTransmittanceLut / AtmosphereMultiscatteringLut when the
-// host defines ATMOSPHERE_AVAILABLE; without them the far fog only attenuates.
+// The far fog's lighting reads AtmosphereTransmittanceLut / AtmosphereMultiscatteringLut /
+// AtmosphereSkyViewLut when the host defines ATMOSPHERE_AVAILABLE; without them the far fog only
+// attenuates.
 
 vec3 numosFarFogRadiance(vec3 dirYUp, AtmosphereArgs args)
 {
 #ifdef ATMOSPHERE_AVAILABLE
-  return apFarFogRadiance(dirYUp, apKeyLightArgs(args), AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
+  return apFarFogRadiance(dirYUp, apSkyAmbient(args, AtmosphereSkyViewLut, AtmosphereSkyViewSampler),
+                          apKeyLightArgs(args), AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
                           AtmosphereSkyViewSampler);
 #else
   return vec3(0.0f);
@@ -553,6 +555,11 @@ vec3 numosAirSegment(
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
   const uint count = clamp(steps, 1u, 64u);
   const float step = lengthWorld / float(count);
+#ifdef ATMOSPHERE_AVAILABLE
+  const vec3 skyAmbient = apSkyAmbient(args, AtmosphereSkyViewLut, AtmosphereSkyViewSampler);
+#else
+  const vec3 skyAmbient = vec3(0.0f);
+#endif
   for (uint i = 0u; i < count; ++i)
   {
     const vec3 p = originWorld + dirWorld * ((float(i) + jitter) * step);
@@ -566,7 +573,7 @@ vec3 numosAirSegment(
     }
     const float cloudT = apCloudSunTransmittance(p, args, cloudShadowMap, cloudSampler);
     apIntegrateSegment(p, dirYUp, step, true, lighting.a, skyVisibility, cloudT,
-                       lighting.rgb * args.apLocalLightIntensity, args,
+                       lighting.rgb * args.apLocalLightIntensity, skyAmbient, args,
                        transmittanceLut, multiscatteringLut, apSampler, inScatter, transmittance);
   }
   return inScatter;

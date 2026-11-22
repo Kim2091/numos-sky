@@ -56,6 +56,10 @@ RWTexture3D<float4> nearScatterOutput;
 layout(binding = AP_INTEGRATE_TILE_DEPTH)
 Texture2D<float> tileDepth;
 
+// The baked sky, for the floor of the fog's light at night (apSkyAmbient).
+layout(binding = AP_INTEGRATE_SKY_VIEW)
+Texture2D<float4> skyViewLutInput;
+
 // [0]: the number of columns whose screen tile shows the sky or a surface past the froxel range, the
 // pixels the composite takes the far field for. The renderer reads it back to skip far-field updates
 // nothing reads.
@@ -86,6 +90,7 @@ void main(uint2 column : SV_DispatchThreadID) {
   const uint slices = max(args.apFroxelSlices, 1u);
   float startWorld = 0.0f;
   const float debugVisibility = apDebugZeroesSunAndSky(args) ? 0.0f : 1.0f;
+  const vec3 skyAmbient = apSkyAmbient(args, skyViewLutInput, lutSampler);
   const float tileForward = tileDepth.Load(int3(column, 0));
   if (tileForward > args.apFroxelRange) {
     InterlockedAdd(farUsage[0], 1u);
@@ -138,7 +143,7 @@ void main(uint2 column : SV_DispatchThreadID) {
       const vec3 worldPos = args.cameraPosition + dirWorld * midWorld;
       const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
       apIntegrateSegment(worldPos, dirYUp, endWorld - segmentStart, /*includeNearMedia=*/true,
-                         sunVisibility * debugVisibility, skyVisibility * debugVisibility, cloudT, vec3(0.0f), args,
+                         sunVisibility * debugVisibility, skyVisibility * debugVisibility, cloudT, vec3(0.0f), skyAmbient, args,
                          transmittanceLutInput, multiscatteringLutInput, lutSampler,
                          inScatter, transmittance);
     }

@@ -228,28 +228,44 @@ public:
     return s_transmittance && s_multiscattering && s_skyView && s_math;
   }
 
+  // The sky view at a quarter of its resolution; the tests' scenes all share one atmosphere, so also
+  // one transmittance and one multiscattering bake.
   explicit World(const Frame& frame)
-    : m_transmittance(512, 128, 1, 0.0f), m_multiscattering(32, 64, 1, 0.0f), m_skyView(512, 256, 1, 0.0f),
+    : m_skyView(128, 64, 1, 0.0f),
       m_black(1, 1, 1, 0.0f), m_blackVolume(1, 1, 1, 0.0f, true, true), m_blueNoise(1, 1, 1, 0.5f, true, true),
       m_noBody(1, 1, 1, 10.0f, true, true), m_noise(1, 1, 1, 0.5f, true, true),
       m_clearVolume(1, 1, 1, 1.0f, false, true), m_camera(frame.camera) {
     alignas(16) AtmosphereArgs args = frame.host;
+    static Image transmittance(512, 128, 1, 0.0f);
+    static Image multiscattering(32, 64, 1, 0.0f);
+    static bool baked = false;
+    m_transmittance = &transmittance;
+    m_multiscattering = &multiscattering;
+    if (!baked) {
+      baked = true;
+      bakeShared(args);
+    }
+    args.skyViewLutWidth = 128u;
+    args.skyViewLutHeight = 64u;
     {
-      struct { const AtmosphereArgs* args; CpuTextureInterface* out; } g { &args, &m_transmittance };
+      struct {
+        const AtmosphereArgs* args; CpuTextureInterface* t; CpuTextureInterface* ms; CpuSampler s;
+        CpuTextureInterface* out; CpuTextureInterface* stars;
+      } g { &args, m_transmittance, m_multiscattering, {}, &m_skyView, &m_black };
+      run(s_skyView, &g, 8, 4);
+    }
+  }
+
+  void bakeShared(const AtmosphereArgs& args) {
+    {
+      struct { const AtmosphereArgs* args; CpuTextureInterface* out; } g { &args, m_transmittance };
       run(s_transmittance, &g, 32, 8);
     }
     {
       struct {
         const AtmosphereArgs* args; CpuTextureInterface* t; CpuSampler s; CpuTextureInterface* out;
-      } g { &args, &m_transmittance, {}, &m_multiscattering };
+      } g { &args, m_transmittance, {}, m_multiscattering };
       run(s_multiscattering, &g, 4, 8);  // the twilight table is the second half
-    }
-    {
-      struct {
-        const AtmosphereArgs* args; CpuTextureInterface* t; CpuTextureInterface* ms; CpuSampler s;
-        CpuTextureInterface* out; CpuTextureInterface* stars;
-      } g { &args, &m_transmittance, &m_multiscattering, {}, &m_skyView, &m_black };
-      run(s_skyView, &g, 32, 16);
     }
   }
 
@@ -267,7 +283,7 @@ public:
       CpuTextureInterface* sdf; CpuTextureInterface* detail; const Camera* camera;
       CpuTextureInterface* emptyVolume; CpuTextureInterface* clearVolume;
       const AerialPerspectiveLight* lights; size_t lightCount; const uint32_t* clusters; size_t clusterCount;
-    } g { &args, &constants, results.v, 8, &m_transmittance, &m_multiscattering, &m_skyView, {}, &m_black,
+    } g { &args, &constants, results.v, 8, m_transmittance, m_multiscattering, &m_skyView, {}, &m_black,
           &m_blackVolume, {}, &m_black, &m_blueNoise, &m_noBody, &m_noise, &m_camera, &m_blackVolume, &m_clearVolume,
           lights.data(), lights.size(), clusters.data(), clusters.size() };
     Group one { { 0u, 0u, 0u }, { 1u, 1u, 1u } };
@@ -277,7 +293,9 @@ public:
 
 private:
   static Entry s_transmittance, s_multiscattering, s_skyView, s_math;
-  Image m_transmittance, m_multiscattering, m_skyView, m_black, m_blackVolume, m_blueNoise, m_noBody, m_noise,
+  Image* m_transmittance = nullptr;
+  Image* m_multiscattering = nullptr;
+  Image m_skyView, m_black, m_blackVolume, m_blueNoise, m_noBody, m_noise,
     m_clearVolume;
   alignas(16) Camera m_camera;
 };
@@ -313,6 +331,8 @@ AtmosphereArgs unlit(AtmosphereArgs args) {
     args.moons[i].illuminance = vec3(0.0f);
   }
   args.lightningFlashIntensity = 0.0f;
+  args.apSkySunIlluminance = vec3(0.0f);
+  args.apSkyAmbientWeight = 0.0f;  // the baked sky's light
   return args;
 }
 
@@ -413,7 +433,7 @@ void testNightSkyLight() {
 
 // Which light is the key, from a game's moon0 and from the real moon, and the host's evaluations lit by it.
 void testKeyLight() {
-  World world(makeFrame(fogScene(-30.0f)));  // the LUTs used here know nothing of the sun or the moons
+  World world(makeFrame(fogScene(-30.0f)));  // both sides of every comparison read the same LUTs
   // The Fog preset's 1.2 km deck top: the sun reaches a visible cloud down to about 2.2 degrees under.
   const float reach = 2.0f * std::sqrt(2.0f * 1.2f / 6371.0f) * 180.0f / 3.14159265f;
   uint32_t moonKeys = 0, realMoonKeys = 0, realMoonOtherwise = 0;
@@ -472,8 +492,68 @@ void testKeyLight() {
   // Under a full moon the fog beyond the range was black: 100x and more below its moonlit value.
   Settings off = withMoon(-30.0f);
   off.aerialPerspectiveHostKeyLight = false;
+  off.aerialPerspectiveTwilightSkyLight = false;  // which would floor it with the sky's light
   const float moonlit = luminance(world.eval(Case::FarFog, makeFrame(withMoon(-30.0f)).host, kAlong).v[0]);
   CHECK(moonlit > 50.0f * luminance(world.eval(Case::FarFog, makeFrame(off).host, kAlong).v[0]));
+}
+
+// Through twilight the fog is lit as its own sky would light it, with or without a moon, and by day
+// nothing changes.
+void testTwilight() {
+  const vec4 openSky(1.0f, 1.0f, 0.0f, 1.0f);
+  for (float sun : { -4.0f, -6.0f, -9.0f, -12.0f, -15.0f, -30.0f }) {
+    for (int moon = 0; moon < 2; ++moon) {
+      const Settings s = moon ? withMoon(sun) : fogScene(sun);
+      const Frame f = makeFrame(s);
+      World world(f);
+      const float fog = luminance(world.eval(Case::Segment, f.aerial, kAlong, openSky).v[0]);
+      const Results sky = world.eval(Case::Sky, f.host, kAlong);
+      const float skyLight = 0.5f * luminance(sky.v[0]);
+      // The four taps stand in for the whole sky.
+      if (f.host.apSkyAmbientWeight > 0.0f) {
+        CHECK(std::fabs(luminance(sky.v[5]) / skyLight - 1.0f) < 0.3f);
+      }
+      if (g_report) {
+        std::printf("twilight sun %5.1f moon %d key %u: fog / sky light %.3f, taps / sky %.3f\n", sun, moon,
+                    f.host.cloudKeyLight, fog / skyLight, luminance(sky.v[5]) / skyLight);
+      }
+      // Albedo 0.95 and the deck overhead take it a little under the sky's light.
+      CHECK(fog > 0.64f * skyLight);
+      if (!moon) {
+        CHECK(fog < 1.3f * skyLight);  // and nothing is counted twice
+      }
+      CHECK(luminance(world.eval(Case::Segment, f.aerial, kAlong, vec4(0.0f, 0.0f, 0.0f, 1.0f)).v[0]) == 0.0f);
+      // The air alone stays under the sky the miss branch takes it out of.
+      const vec4 up(1.0f, 0.4f, 0.3f, 50000.0f);
+      CHECK(luminance(world.eval(Case::Segment, f.aerial, up, vec4(1.0f, 1.0f, 0.0f, 0.0f)).v[0])
+            < luminance(world.eval(Case::Sky, f.host, up).v[2]));
+    }
+  }
+  {
+    // As the key passes from the sun to a risen moon the fog holds its level.
+    float handover = -1.0f;
+    while (handover > -8.0f && makeFrame(withMoon(handover)).host.cloudKeyLight == 0u) {
+      handover -= 0.05f;
+    }
+    const Frame before = makeFrame(withMoon(handover + 0.05f));
+    const Frame after = makeFrame(withMoon(handover));
+    CHECK(before.host.cloudKeyLight == 0u && after.host.cloudKeyLight == 1u);
+    World worldBefore(before), worldAfter(after);
+    const float a = luminance(worldBefore.eval(Case::Segment, before.aerial, kAlong, openSky).v[0]) * before.host.apDebugNitsPerUnit;
+    const float b = luminance(worldAfter.eval(Case::Segment, after.aerial, kAlong, openSky).v[0]) * after.host.apDebugNitsPerUnit;
+    CHECK(b > 0.75f * a && b < 1.1f * a);
+  }
+  for (float sun : { 60.0f, 5.0f, 0.5f }) {
+    const Settings s = withMoon(sun);
+    Settings off = s;
+    off.aerialPerspectiveTwilightSkyLight = false;
+    const Frame f = makeFrame(s);
+    const Frame fOff = makeFrame(off);
+    World world(f);
+    CHECK(same(world.eval(Case::Segment, f.aerial, kAlong, openSky).v[0],
+               world.eval(Case::Segment, fOff.aerial, kAlong, openSky).v[0], 0.0f));
+    CHECK(same(world.eval(Case::FarFog, f.host, kAlong).v[0], world.eval(Case::FarFog, fOff.host, kAlong).v[0], 0.0f));
+  }
 }
 
 void report() {
@@ -515,6 +595,7 @@ int main(int argc, char** argv) {
   testExtinctionIgnoresLight();
   testNightSkyLight();
   testKeyLight();
+  testTwilight();
   if (g_report) {
     report();
   }

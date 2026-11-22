@@ -65,10 +65,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     vec3 inScatter = vec3(0.0f);
     vec3 transmittance = vec3(1.0f);
     const uint steps = 64u;
+    const vec3 skyAmbient = apSkyAmbient(args, AtmosphereSkyViewLut, AtmosphereSkyViewSampler);
     for (uint i = 0u; i < steps; ++i) {
       apIntegrateSegment(args.cameraPosition + dir * ((float(i) + 0.5f) * lengthWorld / float(steps)), dir,
                          lengthWorld / float(steps), testCase.b.w > 0.0f, testCase.b.x, testCase.b.y, 1.0f, vec3(0.0f),
-                         args, AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut, AtmosphereSkyViewSampler,
+                         skyAmbient, args, AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut, AtmosphereSkyViewSampler,
                          inScatter, transmittance);
     }
     testResults[0] = vec4(inScatter, 0.0f);
@@ -94,6 +95,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     testResults[2] = vec4(sampleSkyViewLutForRay(dir, AtmosphereSkyViewLut, AtmosphereSkyViewSampler), 0.0f);
     testResults[3] = vec4(sampleMultiscatteringLut(AtmosphereMultiscatteringLut, AtmosphereSkyViewSampler,
                             max(args.cameraAltitudeKm, 0.0f), normalize(args.sunDirection).y, args) * args.sunIlluminance, 0.0f);
+    testResults[5] = vec4(apSkyAmbient(args, AtmosphereSkyViewLut, AtmosphereSkyViewSampler), 0.0f);
     testResults[4] = vec4(sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler,
                             max(args.cameraAltitudeKm, 0.0f), 0.5f, args), 0.0f);
   } else if (mode == kTestFarFog) {
