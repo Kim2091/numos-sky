@@ -396,18 +396,23 @@ vec3 apLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> lights, Struc
     const float thetaA = atan((a - t0) / h);
     const float thetaB = atan((b - t0) / h);
     const float dTheta = (thetaB - thetaA) / float(kApAirlightTaps);
+    // The cloud layer's part of the ray in this light's angle.
+    const float cloudTheta0 = cloud.present ? atan((cloud.startWorld - t0) / h) : 0.0f;
+    const float cloudTheta1 = cloud.present ? atan((cloud.endWorld - t0) / h) : 0.0f;
     vec3 sum = vec3(0.0f);
     for (uint i = 0u; i < kApAirlightTaps; ++i) {
       const float theta = thetaA + (float(i) + 0.5f) * dTheta;
       const float cosTheta = cos(theta);
       const float t = t0 + h * tan(theta);
       const vec3 p = args.cameraPosition + dirWorld * t;
-      const ApMediumSample m = apSampleMedium(p, args);
+      // The reach and cone test comes first: a tap it rejects adds nothing, so it skips the medium,
+      // the phase, the transmittance and the froxel fetch.
       vec3 toLamp;
       const float geometry = aerialPerspectiveLightGeometry(light, p, toLamp);
       if (geometry <= 0.0f) {
         continue;
       }
+      const ApMediumSample m = apSampleMedium(p, args);
       const vec3 radiance = light.radiance * (geometry * apPhaseMixWeight(toLamp, dirWorld, apPhaseMixAt(m), args));
       // Not past the slice holding the pixel's surface (endWorld): the froxel behind it describes
       // other rays' air, moved in front of their own surfaces.
@@ -425,8 +430,8 @@ vec3 apLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> lights, Struc
       const float dimming = exp(-apCloudOpticalDepthTo(cloud, tKm) - apCloudOpticalDepthToLamp(cloud, tKm, towardLampKm));
       vec3 source = radiance * (m.atmosphere.scattering + m.fogScattering) * lengthKm;
 
-      const float inside0 = max(thetaA + float(i) * dTheta, atan((cloud.startWorld - t0) / h));
-      const float inside1 = min(thetaA + float(i + 1u) * dTheta, atan((cloud.endWorld - t0) / h));
+      const float inside0 = max(thetaA + float(i) * dTheta, cloudTheta0);
+      const float inside1 = min(thetaA + float(i + 1u) * dTheta, cloudTheta1);
       if (inside1 > inside0) {
         const float cosToLamp = dot(dirWorld, toLamp);
         const float phase = lerp(apLobeMeanOverAngles(inside0, inside1, args.cloudPhaseG1),
