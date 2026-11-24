@@ -268,6 +268,14 @@ metric = { type = "dark", max = 0.0 }
 known_issue = "the ground fog bank (cloud layer 2) is lit inside the closed room: up to 5 of 255 here, about 4e-4 of the fog outside; Haze and Overcast stay exactly black"
 
 [[case]]
+name = "scene-fog-bank-shadow-wall"
+description = "A wall hides a low sun in the fog bank: walls and roofs shadow the bank near the camera, and with the setting off the bank looks as it did before."
+args = ["--scene", "farwall", "--weather", "Fog", "--sun-elevation", "4", "--sun-azimuth", "0",
+        "--yaw", "0", "--pitch", "2", "--set", "rtx.atmosphere.mieAnisotropy=0.97"]
+needs = ["scene", "depth-out"]
+toggle = { key = "rtx.atmosphere.aerialPerspectiveCloudSceneShadow" }
+
+[[case]]
 name = "scene-sealed-room-fog-night"
 description = "Inside a closed room on a foggy night. Both main and the haze branch hold a faint uniform light here (about 1e-7, 3e-4 of the fog outside); the 8-bit image must stay black."
 args = ["--scene", "room", "--weather", "Fog", "--sun-elevation", "-20", "--yaw", "0", "--pitch", "0",
