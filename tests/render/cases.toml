@@ -21,7 +21,8 @@ changed_share_limit = 0.0
 hdr_rel_tolerance = 1e-4
 # Two runs of the same arguments may differ by this many 8-bit steps.
 determinism_tolerance = 0
-# Checks every case runs; a case adds its own with `checks`, `temporal`, `motion`, `toggle`, `metric`.
+# Checks every case runs; a case adds its own with `checks`, `temporal`, `motion`, `toggle`, `metric`,
+# `reference`.
 checks = ["finite", "determinism", "validate"]
 
 [report]
@@ -139,9 +140,10 @@ temporal = { frames = 64, warmup = 25 }
 
 [[case]]
 name = "fly-through-fog-bank"
-description = "The camera flies through the Fog preset's ground bank at 20 m/s: in-cloud noise and smear."
+description = "The camera flies through the Fog preset's ground bank at 20 m/s: in-cloud noise and smear. Cloud Depth on draws the bank's sunward glow (and with it a dark clump), off matches main."
 args = ["--weather", "Fog", "--sun-elevation", "20", "--pitch", "0"]
 motion = { kind = "fly", speed = 20.0 }
+toggle = { key = "rtx.atmosphere.aerialPerspectiveCloudDepth" }
 temporal = { frames = 64, warmup = 24 }
 
 [[case]]
@@ -190,6 +192,26 @@ name = "fly-haze-day"
 args = ["--weather", "Haze", "--sun-elevation", "35", "--pitch", "2"]
 needs = ["fly-offset"]
 motion = { kind = "fly", speed = 30.0 }
+
+# ---- The march against the reference path tracer (cloudProfilingMode 9, cloud layer 1 only) -------
+
+[[case]]
+name = "reference-partlycloudy"
+description = "Cumulus by day, the march against the path tracer."
+args = ["--weather", "PartlyCloudy", "--sun-elevation", "35", "--pitch", "20"]
+reference = { frames = 256 }
+
+[[case]]
+name = "reference-fog-deck"
+description = "The Fog preset's low deck in its settings form without the ground bank (layer 2, which the path tracer does not trace), seen from the fly case's end, against the path tracer."
+args = ["--sun-elevation", "20", "--pitch", "0", "--fly-offset", "16",
+        "--set", "rtx.atmosphere.cloudCoverageMean=0.75", "--set", "rtx.atmosphere.cloudTypeMean=0",
+        "--set", "rtx.atmosphere.cloudTypeSpread=0.1", "--set", "rtx.atmosphere.cloudBaseHeightMeters=400",
+        "--set", "rtx.atmosphere.cloudDepthMeters=800", "--set", "rtx.atmosphere.aerosolDensity=2.5",
+        "--set", "rtx.atmosphere.fogVisibilityMeters=300", "--set", "rtx.atmosphere.fogHeightFalloffMeters=150",
+        "--set", "rtx.atmosphere.fogAlbedo=0.95", "--set", "rtx.atmosphere.cloudLayer2Enable=False"]
+needs = ["fly-offset"]
+reference = { frames = 256 }
 
 # ---- Test scenes with geometry (--scene, traced by NUMOS through a TLAS) ---------------------------
 

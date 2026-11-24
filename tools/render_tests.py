@@ -203,6 +203,11 @@ def build_commit(rev, use_patch, slangc, rebuild):
     tag = hashlib.sha1(patch).hexdigest()[:8] if patch else 'plain'
     tree = TREES / f'{sha[:12]}-{tag}'
     stamp = tree / 'build' / 'render_tests_stamp.json'
+    if not slangc:
+        # Without slangc a tree built earlier is used as it is.
+        if stamp.is_file() and not rebuild:
+            return tree, json.loads(stamp.read_text())
+        raise HarnessError(f'building {rev} needs slangc: --slangc, NUMOS_SLANGC or git config numos.slangc')
     info = {'rev': rev, 'commit': sha, 'viewer_patch': tag, 'patch_base': base, 'slangc': slangc_version(slangc)}
     if stamp.is_file() and not rebuild:
         old = json.loads(stamp.read_text())
@@ -273,8 +278,6 @@ def prepare_side(label, rev, path, args, slangc):
             log(f'building {label} in {root}')
             build_path(root, slangc, root / 'build' / 'render_tests_build.log')
         return Side(label, root, {'path': str(root)})
-    if not slangc:
-        raise HarnessError(f'building {rev} needs slangc: --slangc, NUMOS_SLANGC or git config numos.slangc')
     tree, info = build_commit(rev, not args.no_viewer_patch, slangc, args.rebuild)
     return Side(label, tree, info)
 
@@ -427,10 +430,14 @@ class Runner:
             cmd.append('--require-discrete')
         hdr_mode = None
         if hdr:
-            if 'hdr-raw' in side.caps:
+            if '--accumulate' in cmd:
+                # An accumulating run (the reference check) writes its average.
+                cmd += ['--hdr-out', str(stem) + '.pfm']
+                hdr_mode = 'accumulate'
+            elif 'hdr-raw' in side.caps:
                 cmd += ['--hdr-raw', str(stem) + '.pfm']
                 hdr_mode = 'raw'
-            elif '--accumulate' not in cmd:
+            else:
                 # Without --hdr-raw the PFM is a one-frame accumulation, which drops non-finite values.
                 cmd += ['--accumulate', '1', '--hdr-out', str(stem) + '.pfm']
                 hdr_mode = 'accumulate'
@@ -609,8 +616,8 @@ def run_case(case, ref, cand, runner, cfg):
     tol = case['pixel_tolerance']
     need_depth = bool(case.get('metric')) or 'mask_max_z' in case.get('temporal', {})
 
-    def get(side, tag, *a, **k):
-        r = runner.run(side, case, tag, *a, **k)
+    def get(side, tag, *a, runner_case=None, **k):
+        r = runner.run(side, runner_case or case, tag, *a, **k)
         if not r.ok:
             raise RuntimeError(f'{side.label} {tag}: exit {r.returncode}: {r.error} (log {r.log})')
         return r
@@ -699,6 +706,8 @@ def run_case(case, ref, cand, runner, cfg):
         check_motion(res, case, ref, cand, runner, get)
     if case.get('toggle'):
         check_toggle(res, case, ref, cand, get, cfg, ra)
+    if case.get('reference'):
+        check_reference(res, case, ref, cand, get)
     return res
 
 
@@ -833,6 +842,67 @@ def check_motion(res, case, ref, cand, runner, get):
     res.sheet_rows.append((f'motion ({kind})', tiles))
 
 
+# Settings that hold the clouds still, so an accumulation averages noise and not motion.
+FREEZE_CLOUDS = ['--set', 'rtx.atmosphere.cloudWindSpeed=0', '--set', 'rtx.atmosphere.cloudEvolutionSpeed=0',
+                 '--set', 'rtx.atmosphere.cloudBoilSpeed=0']
+
+
+def check_reference(res, case, ref, cand, get):
+    """The normal cloud march against NUMOS's reference path tracer (cloudProfilingMode 9), on each
+    build: both accumulated over the same frames with the clouds frozen, compared in HDR luminance on
+    sky pixels away from the sun.
+
+    The path tracer covers cloud layer 1 only: layer 2, the height fog, the near-field haze and the
+    air in front of a cloud stay real time in both renders (a layer-2 case compares against a frame
+    that has no layer 2). Each build is compared with its own reference, so a change that moves the
+    march away from the path tracer shows as a larger error than the reference build's."""
+    r = case['reference']
+    n = int(r.get('frames', 256))
+    sub = dict(case, frames=n)
+    acc = ['--accumulate', str(n), *FREEZE_CLOUDS]
+    out = {'frames': n, 'status': 'pass', 'covers': 'cloud layer 1 only'}
+    tiles = []
+    for side, key in ((cand, 'candidate'), (ref, 'reference')):
+        try:
+            normal = get(side, 'normal', acc, runner_case=sub)
+            traced = get(side, 'traced', acc + ['--set', 'rtx.atmosphere.cloudProfilingMode=9'], runner_case=sub)
+        except Skip as e:
+            out[key] = f'skipped: {e}'
+            continue
+        except RuntimeError as e:
+            res.fail('reference', f'{key}: {e}')
+            return
+        if normal.sun_direction is None:
+            res.skip('reference', 'the viewer does not print the sun direction')
+            return
+        rays = camera_rays(case, case['args'])
+        angle = np.degrees(np.arccos(np.clip(rays @ -np.array(normal.sun_direction), -1, 1)))
+        mask = (rays[..., 1] > 0.02) & (angle > r.get('sun_exclude_deg', 2.0))
+        la, lb = luminance(traced.hdr)[mask], luminance(normal.hdr)[mask]
+        rel = np.abs(lb - la) / np.maximum(la, 1e-6)
+        out[key] = {'rel_mean': round(float(rel.mean()), 4), 'rel_p95': round(float(np.percentile(rel, 95)), 4),
+                    'mean_ratio': round(float(lb.mean() / max(float(la.mean()), 1e-30)), 4)}
+        if key == 'candidate':
+            per_pixel = np.zeros(mask.shape, np.float32)
+            per_pixel[mask] = rel
+            tiles = [(traced.png, 'candidate path traced'), (normal.png, 'candidate march'),
+                     (heat(per_pixel, 0.25), '|march - traced| / traced (white = 25 %)')]
+    res.checks['reference'] = out
+    c, b = out.get('candidate'), out.get('reference')
+    if not isinstance(c, dict):
+        res.skip('reference', c)
+        return
+    if 'max_rel_mean' in r and c['rel_mean'] > r['max_rel_mean']:
+        res.fail('reference', f'mean relative error {c["rel_mean"]} above {r["max_rel_mean"]}')
+    if isinstance(b, dict):
+        limit = b['rel_mean'] * r.get('max_ratio', 1.5) + r.get('floor', 0.01)
+        out['limit'] = round(limit, 4)
+        if c['rel_mean'] > limit:
+            res.fail('reference', f'mean relative error {c["rel_mean"]} against the reference build\'s '
+                                  f'{b["rel_mean"]} (limit {limit:.4f})')
+    res.sheet_rows.append(('path-traced reference (cloud layer 1)', tiles))
+
+
 def check_toggle(res, case, ref, cand, get, cfg, ra):
     """The candidate with the setting on against off; also off against the reference, which is
     where a fix behind a setting usually has to land."""
@@ -938,6 +1008,11 @@ def fmt_check(res, name):
         o = c.get('off_vs_reference')
         extra = f'; off vs ref {o["changed_share"] * 100:.2f} % px, max {o["max_abs"]}' if o else ''
         return f'{flag}{c["changed_share"] * 100:.2f} % px, max {c["max_abs"]}{extra}'
+    if name == 'reference':
+        def v(k):
+            x = c.get(k)
+            return f'{x["rel_mean"]} (x{x["mean_ratio"]})' if isinstance(x, dict) else '-'
+        return f'{flag}{v("reference")} -> {v("candidate")}'
     if name == 'metric':
         def v(k):
             x = c.get(k)
@@ -977,12 +1052,13 @@ def write_report(outdir, meta, results, cfg):
     L.append(f'- suite: {meta["suite"]}; pixel values are 8-bit display steps after the viewer\'s tone map.')
     L.append('')
     L.append('| case | expect | status | A/B (changed px, max, mean) | determinism | NaN/Inf/neg | validation | '
-             'flicker ref -> cand | motion ref -> cand | toggle | metric |')
-    L.append('|' + '---|' * 11)
+             'flicker ref -> cand | motion ref -> cand | toggle | metric | path tracer error ref -> cand |')
+    L.append('|' + '---|' * 12)
     for r in results:
         name = f'[{r.case["name"]}]({r.sheet})' if r.sheet else r.case['name']
         L.append(f'| {name} | {r.case["expect"]} | **{r.status}** | ' + ' | '.join(
-            fmt_check(r, c) for c in ('ab', 'determinism', 'finite', 'validate', 'temporal', 'motion', 'toggle', 'metric'))
+            fmt_check(r, c) for c in ('ab', 'determinism', 'finite', 'validate', 'temporal', 'motion', 'toggle', 'metric',
+                                      'reference'))
             + ' |')
     L.append('')
     fails = [r for r in results if r.status in ('fail', 'known') or r.notes]

@@ -14,7 +14,7 @@
 cases = [
   "fog-*", "storm-*", "haze-*", "*-night", "night-*", "twilight-*",
   "cirrus-*", "weather-switch-*", "fly-*", "lamp-*", "lens", "sun-moving-*",
-  "scene-halo-*", "scene-sun-glow-*", "scene-ghost-*", "scene-doorway-*", "scene-sealed-room-fog-day",
+  "scene-halo-*", "scene-sun-glow-*", "scene-ghost-*", "scene-doorway-*", "reference-*", "scene-sealed-room-fog-day",
   "overcast-*", "cloudy-*", "altostratus-*", "drizzle-*", "secondary-sky", "scene-branches-*",
 ]
 

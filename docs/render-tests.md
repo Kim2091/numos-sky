@@ -31,7 +31,8 @@ python tools/render_tests.py --list                            # the selected ca
 - **Commit builds.** A commit is checked out as a detached git worktree under
   `build/render_tests/trees/<commit>-<patch>` (gitignored), its shaders are generated with the slangc
   above and `numos_viewer` is built there with tests and the UI off. The tree is kept and reused for
-  the same commit, patch and slangc version; `--rebuild` builds it again. To remove one:
+  the same commit, patch and slangc version (without slangc, a tree built earlier is reused as it
+  is); `--rebuild` builds it again. To remove one:
   `git worktree remove --force build/render_tests/trees/<name>`.
 - **The test viewer.** The test options of the viewer (below) are newer than most commits, so a commit
   build gets the committed viewer changes of this branch since its merge base with the commit
@@ -85,6 +86,7 @@ to every case.
 | motion | the last frame of a moving camera (`kind = "fly"`, `--fly-speed`) or sun (`kind = "sun"`, `--sun-speed`) against a still render that ends in the same state and has the same frame count (so the wind matches): mean error ("lag") and, with `band_px`, the error in a band of that many pixels around near objects ("trail") against the rest | the candidate's lag (or trail) exceeds the reference's x `max_ratio` (1.25) + `floor` (0.1 steps), or `max` |
 | toggle | the candidate with a setting on against off, and off against the reference | `expect = "differs"` and they match, `expect = "same"` and they differ, or `off_matches_reference` and off differs from the reference. Skipped when the candidate has no such setting. |
 | metric | a scene measurement on the candidate and the reference: `halo`, `sun_glow` or `dark` (below) | outside `min` / `max` (and `max_hdr` for `dark`) |
+| reference | the cloud march against NUMOS's reference path tracer (`rtx.atmosphere.cloudProfilingMode = 9`) on each build: both accumulated over `frames` (256) with the wind, evolution and boil frozen, compared in HDR luminance on sky pixels more than `sun_exclude_deg` (2) from the sun: mean and p95 relative error, mean ratio | the candidate's mean relative error exceeds the reference build's x `max_ratio` (1.5) + `floor` (0.01), or `max_rel_mean` |
 | timings | GPU zone times of the last frame (`--timings`), both sides, in summary.json | never: they are recorded and labeled unreliable |
 
 Why these thresholds: two runs of the same build are bit-identical (8-bit and HDR, also with the
@@ -98,6 +100,16 @@ Measured on main 41842c6 at 384x216 (RTX 5080 Laptop): flicker 0.029 steps in fo
 at sunset, 0.24 after a weather jump, 0.007 in the doorway room; motion lag 0.08 flying through the
 fog bank, 0.20 through the deck, 0.018 over haze, 2.6 with the sun sinking at 3 degrees per second;
 pillar trail 0.68.
+
+### The path-tracer reference
+
+The path tracer replaces the march of cloud layer 1 only. Layer 2 (the Fog preset's ground bank and
+the grey sheets of Overcast, Storm, Drizzle and Altostratus), the height fog, the near-field haze, the
+air in front of a cloud and the composite stay real time in both renders. So a reference case must
+not have layer 2: a weather preset that turns it on cannot be switched off with `--set`, so such a
+case spells the preset out as settings (`reference-fog-deck` does this for Fog). At 256 frames the
+traced image still has firefly noise near the horizon, which the relative error includes; compare the
+two builds' numbers rather than reading either as an absolute error.
 
 ### Scene metrics
 
@@ -144,6 +156,7 @@ temporal = { frames = 64, warmup = 24 }
 motion = { kind = "fly", speed = 20.0 }
 toggle = { key = "rtx.atmosphere.aerialPerspectiveLocalLights", expect = "differs" }
 metric = { type = "halo", rim_px = 2, min = 0.9, max = 1.1 }
+reference = { frames = 256 }          # the march against the path tracer (cloud layer 1 only)
 known_issue = "Why it fails today."   # its metric failures are reported as known, not failed
 suite = "full"                         # only with --full
 ```
