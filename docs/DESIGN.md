@@ -20,9 +20,11 @@ host                                   numos
 setSettings(settings)        ───▶      (any time; applied at next beginFrame)
 beginFrame(gpu, FrameInputs) ───▶      CPU: time of day, anchors, wind, lightning, weather blend, args;
                                        GPU: sky LUTs, cloud bakes, shadow maps, secondary LUT,
-                                       aerial perspective (uses the host TLAS if given)
+                                       aerial perspective far field and light cull
   ... host renders its scene, producing linear view depth ...
-dispatchPostDepth(gpu, depth)───▶      screen-space cloud pass
+dispatchPostDepth(gpu, depth)───▶      aerial perspective near field (froxel lighting against the
+                                       host TLAS if given, integration), then the screen-space
+                                       cloud pass, which reads the froxel visibility
 outputs()                    ◀───      textures, samplers, args buffer, sun/moon light descriptions
   ... host shaders call numos_host functions with those outputs; host composites ...
 ```
@@ -87,6 +89,7 @@ Every crossing, and the side it converts on:
 | Ground datum `groundLevelWorldUnits` | in | `updateFrame` (`m_groundLevelYUpKm`) |
 | Cloud vertical offset `cloudVerticalOffsetWorldUnits` | in | `cloudFrameCameraKm`; "Center Layer at Player" back out (`getCloudOffsetAtPlayer`) |
 | Linear view Z -> surface distance for the cloud march | in | `cloudSurfaceDistanceKm` (cloud_render) |
+| Cloud march distance -> forward distance in the froxel grid (scene visibility of the cloud samples) | out | `cloudSceneVisibilityBeginRay` (cloud_march_common) |
 | Cloud temporal reprojection (cloud distance, wind step, layer-2 follow step, camera move; docs/cloud-temporal-filter.md) | out / in | `cloudTemporalHistory` (cloud_render) |
 | Cloud depth (`cloudDepth`) vs a surface: alpha-blend hit distance, fog in front of the cloud | in / out | `numosApplyCloudComposite` |
 | `foregroundDepthKm` | in (host converts with `numosWorldToKm`) | `numosApplyCloudComposite` |

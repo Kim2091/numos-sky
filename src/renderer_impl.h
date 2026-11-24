@@ -314,6 +314,7 @@ struct Renderer::Impl {
   Texture  m_apHiddenDepth;         // the tile depth's maximum over the columns a froxel's readers reach
   Texture  m_apTileDepth[2];       // per froxel column: the deepest surface of its screen tile (paired with the history)
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
+  Texture  m_cloudNoSceneVisibility;  // 1x1x1 stand-in for the cloud pass's scene visibility volumes (all 1)
   uint32_t m_apHistoryIndex = 0u;  // the pair holding the latest result
   // The aux volume the outputs name: the latest result, or the spare one holding its filtered copy.
   uint32_t m_apAuxOutputIndex = 0u;

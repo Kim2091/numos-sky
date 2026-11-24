@@ -3737,6 +3737,22 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   }
   AtmosphereArgs args = getCloudArgs();
   traceCloudPlacement(args);
+
+  // Scene visibility for the cloud samples inside the haze's range (aerialPerspectiveCloudSceneShadow).
+  // dispatchAerialPerspectiveNear wrote this frame's froxel volumes earlier in dispatchPostDepth, and
+  // the barrier there orders them before this pass. The volumes are read only when they were traced
+  // against the scene this frame; otherwise every froxel holds 1 and the stand-in is bound.
+  const bool sceneVisibility = m_settings.aerialPerspectiveCloudSceneShadow && args.apFroxelSizeX != 0u
+    && args.apSceneShadow != 0u && m_inputs.opaqueTlas != 0 && m_apHistoryValid
+    && m_apLastFrame == m_inputs.frameIndex && m_apFroxelLighting[m_apHistoryIndex].isValid();
+  if (sceneVisibility) {
+    args.apLightFlags |= AP_CLOUD_SCENE_SHADOW;
+  } else if (!m_cloudNoSceneVisibility.isValid()) {
+    replaceTexture(rec, m_cloudNoSceneVisibility, createTexture(rec, "Atmosphere Cloud No Scene Visibility",
+      TextureType::Tex3D, Format::RGBA16Float, 1, 1, 1, 1));
+    const float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    rec.gpu().clearTexture(m_cloudNoSceneVisibility.handle, one);
+  }
   m_cloudProfileState.samples = args.cloudViewSamples;
   m_cloudProfileState.maxSamples = static_cast<uint32_t>(args.cloudViewSamplesMax);
   m_cloudProfileState.sampleSpacingKm = args.cloudViewStepKm;
@@ -3756,6 +3772,8 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
 
   rec.bindConstants(0, &args, sizeof(AtmosphereArgs));
   rec.bindSampler(2, cloudSampler);
+  rec.bindTexture(3, sceneVisibility ? m_apFroxelLighting[m_apHistoryIndex] : m_cloudNoSceneVisibility);
+  rec.bindTexture(4, sceneVisibility ? m_apFroxelAux[m_apHistoryIndex] : m_cloudNoSceneVisibility);
   rec.bindTexture(5, blueNoise());
   rec.bindTexture(6, m_cloudRenderRT);
   rec.bindTexture(7, m_skyViewLut);

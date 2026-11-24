@@ -229,6 +229,8 @@ public:
   Image nearScatter { 1, 1, kColumnSlices, 0.0f, false, true };
   Image farScatter { 1, 1, kColumnSlices, 0.0f, false, true };
   Image farTransmittance { 1, 1, kColumnSlices, 1.0f, false, true };
+  // The haze's scene visibility the cloud march reads with AP_CLOUD_SCENE_SHADOW: sun in A, sky in R.
+  Image sceneSun { 1, 1, 1, 1.0f, false, true }, sceneSky { 1, 1, 1, 1.0f, false, true };
   uint32_t flags = 0u, pixelX = 32u, pixelY = 16u;
 
   static bool load() {
@@ -293,11 +295,13 @@ public:
       CpuSampler noiseSampler; CpuTextureInterface* cloudSecondary; CpuTextureInterface* blueNoise;
       CpuTextureInterface* sdf; CpuTextureInterface* detail; const Camera* camera;
       CpuTextureInterface* emptyVolume; CpuTextureInterface* clearVolume;
+      CpuTextureInterface* sceneSun; CpuTextureInterface* sceneSky;
       const AerialPerspectiveLight* lights; size_t lightCount; const uint32_t* clusters; size_t clusterCount;
       CpuTextureInterface* cloudRender; CpuTextureInterface* cloudDepth; CpuTextureInterface* tileDepth;
       CpuTextureInterface* nearScatter; CpuTextureInterface* farScatter; CpuTextureInterface* farTransmittance;
     } g { &args, &constants, results.v, 8, m_transmittance, m_multiscattering, &m_skyView, {}, &m_black,
           &m_blackVolume, {}, &m_black, &m_blueNoise, &m_noBody, &m_noise, &m_camera, &m_blackVolume, &m_clearVolume,
+          &sceneSun, &sceneSky,
           lights.data(), lights.size(), clusters.data(), clusters.size(),
           &cloudRender, &cloudDepth, &tileDepth, &nearScatter, &farScatter, &farTransmittance };
     Group one { { 0u, 0u, 0u }, { 1u, 1u, 1u } };
@@ -1145,6 +1149,66 @@ void report() {
   }
 }
 
+// The Fog preset's bank around the camera by day, in front of a surface 100 m away. Inside the haze's
+// range the march takes the haze's scene visibility: none in a sealed room, so no light at all, and
+// with full visibility the light it had. Past the range, and with the read off, nothing changes, and
+// the bank's extinction never depends on the visibility.
+void testCloudSceneShadow() {
+  Settings s = fogScene(30.0f);
+  s.cloudLayer2BaseHeightMeters = -20.0f;
+  s.cloudLayer2DepthMeters = 220.0f;
+  const Frame f = makeFrame(s);
+  World world(f);
+  CHECK(f.aerial.apFroxelSizeX != 0u && (f.aerial.apLightFlags & AP_CLOUD_SCENE_SHADOW) == 0u);
+  world.pixelX = 32u;
+  world.pixelY = 15u;  // a degree up
+  const vec4 ray = world.eval(Case::Ray, f.aerial, vec4(0.0f, 0.0f, 1.0f, 0.0f)).v[0];
+  const vec4 dir(ray.x, ray.y, ray.z, 0.0f);
+  const AtmosphereArgs off = f.aerial;
+  AtmosphereArgs on = off;
+  on.apLightFlags |= AP_CLOUD_SCENE_SHADOW;
+  const auto march = [&](const AtmosphereArgs& args, float sun, float sky, float fromKm, float toKm) {
+    world.sceneSun = Image(1, 1, 1, sun, false, true);
+    world.sceneSky = Image(1, 1, 1, sky, false, true);
+    return world.eval(Case::Cloud, args, dir, vec4(0.5f, toKm, 0.0f, ray.w), vec4(fromKm, 0.0f, 0.0f, 0.0f));
+  };
+
+  const Results plain = march(off, 0.0f, 0.0f, 0.0f, 0.1f);
+  const Results open = march(on, 1.0f, 1.0f, 0.0f, 0.1f);
+  const Results sealed = march(on, 0.0f, 0.0f, 0.0f, 0.1f);
+  const Results noSun = march(on, 0.0f, 1.0f, 0.0f, 0.1f);
+  const Results noSky = march(on, 1.0f, 0.0f, 0.0f, 0.1f);
+  // The ray meets the grid at its own pixel, with the pixel's forward distance per distance.
+  CHECK(plain.v[3].x == 0.0f);
+  CHECK(std::fabs(open.v[3].x / (ray.w * f.aerial.worldUnitsPerKm) - 1.0f) < 1e-3f);
+  CHECK(std::fabs(open.v[3].y - 32.5f / 64.0f) < 1e-3f && std::fabs(open.v[3].z - 15.5f / 32.0f) < 1e-3f);
+  CHECK(luminance(plain.v[0]) > 0.0f && plain.v[0].w < 0.9f);
+  CHECK(same(open.v[0], plain.v[0]));
+  CHECK(sealed.v[0].x == 0.0f && sealed.v[0].y == 0.0f && sealed.v[0].z == 0.0f);
+  CHECK(luminance(noSun.v[0]) > 0.0f && luminance(noSun.v[0]) < 0.9f * luminance(plain.v[0]));
+  CHECK(luminance(noSky.v[0]) > 0.0f && luminance(noSky.v[0]) < 0.9f * luminance(plain.v[0]));
+  for (const Results& r : { open, sealed, noSun, noSky }) {
+    CHECK(r.v[0].w == plain.v[0].w && r.v[1].x == plain.v[1].x && r.v[1].y == plain.v[1].y);
+  }
+  if (g_report) {
+    std::printf("fog bank scene shadow: open %.3e, no sun %.3e, no sky %.3e, sealed %.3e\n",
+                luminance(open.v[0]), luminance(noSun.v[0]), luminance(noSky.v[0]), luminance(sealed.v[0]));
+  }
+
+  // Past the range: bit for bit the march without the read.
+  const float rangeKm = f.aerial.apFroxelRange / open.v[3].x;
+  const Results farOff = march(off, 0.0f, 0.0f, 1.2f * rangeKm, 3.0f * rangeKm);
+  const Results farSealed = march(on, 0.0f, 0.0f, 1.2f * rangeKm, 3.0f * rangeKm);
+  CHECK(luminance(farOff.v[0]) > 0.0f);
+  CHECK(std::memcmp(&farOff.v[0], &farSealed.v[0], sizeof(vec4)) == 0);
+  CHECK(std::memcmp(&farOff.v[1], &farSealed.v[1], sizeof(vec4)) == 0);
+  // Across it (the bank is opaque within the range, so from just inside it): only the part inside is dark.
+  const Results acrossOff = march(off, 0.0f, 0.0f, 0.9f * rangeKm, 1.5f * rangeKm);
+  const Results acrossSealed = march(on, 0.0f, 0.0f, 0.9f * rangeKm, 1.5f * rangeKm);
+  CHECK(luminance(acrossSealed.v[0]) > 0.0f && luminance(acrossSealed.v[0]) < luminance(acrossOff.v[0]));
+  CHECK(acrossSealed.v[0].w == acrossOff.v[0].w);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1163,6 +1227,7 @@ int main(int argc, char** argv) {
   testFogBank();
   testGlowOnSurfaces();
   testDistantCloudAir();
+  testCloudSceneShadow();
   if (g_report) {
     report();
   }

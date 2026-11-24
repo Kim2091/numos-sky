@@ -473,6 +473,41 @@ on a surface 300 m away, 880 cd/m^2 toward it against 4 cd/m^2 15 degrees beside
 Sky pixels, the dome LUT and the cloud's transmittance and depths are unchanged. Without the depth the
 composite cannot know s and keeps taking a * S_f(R) out of cloud over a surface past the range.
 
+**Clouds in the scene's shadow** (`aerialPerspectiveCloudSceneShadow`, default on). The march lights
+each cloud sample by the key light through the cloud shadow maps and its own cloud, and by the sky,
+the ground and the horizon by diffusion. None of that knows the host's walls and roofs, so a layer
+around the camera (the Fog preset turns layer 2 into a ground fog bank: base -20 m, 220 m deep) was
+sunlit inside a sealed room (the viewer's box room: up to 5/255 by day, HDR 2.8e-4 against 0.70
+outside) and behind a building that hides the sun. Inside the range R the march now takes the haze's
+own visibility, the one the integration lights the air and the height fog with, so a wall shadows the
+fog bank and the height fog alike:
+
+* the key light's term (all its octaves) is scaled by the sun visibility (lighting volume, A), and the
+  diffuse streams (sky, ground, horizon) by the sky visibility (aux volume, R), both at the sample's
+  point in the grid. A ray from the camera projects to one screen point, so the march finds the ray's
+  UV and its forward distance per km once (`cloudSceneVisibilityBeginRay`), and each lit sample reads
+  one tap of each volume (`cloudSceneVisibility`). The sun visibility is read at the ray's own column,
+  interpolated in depth only, as the integration reads it (shafts keep their edges); the sky visibility
+  bilinearly across columns, the counterpart of the integration's box filter;
+* the volumes are this frame's: `dispatchPostDepth` runs `dispatchAerialPerspectiveNear` (tile depth,
+  lighting, its barrier, filter, integration) and then, after its own barrier, the cloud pass, which
+  binds the latest lighting and aux volumes (`m_apHistoryIndex`) at its slots 3 and 4. The filter's
+  copy of the aux volume differs only in B, which the march does not read. No reprojection is needed;
+* past R, without a TLAS, with Scene Shadows off, with the near field off or not run this frame, and in
+  the secondary-ray cloud LUT and the reference path tracer, nothing changes: the renderer leaves
+  `AP_CLOUD_SCENE_SHADOW` off the cloud pass's arguments and binds a 1x1x1 stand-in (all 1). Past R the
+  haze is unshadowed too, so the two agree on both sides of the range;
+* the lighting LOD reuses the last lit sample's light only on the same side of R; a sample across it
+  is lit anew, so shadow inside the range never carries past it or the open light back in;
+* the transmittance, the entry and the mean depth never depend on it (the extinction test).
+
+Approximations: the samples the LOD reuses take the last lit sample's visibility, so a shadow edge
+along the ray moves by up to one lit step in the dim part of the march; the multiply scattered octaves
+are cut by the same visibility as the single scattering, so in thick fog a wall's shadow is a little
+too sharp and dark at its edge (light scattered in from the sunlit fog beside it is not counted); the
+sky visibility is per froxel, not per sample; and the lamp glow in clouds, the lightning flash and the
+disk aureole (sky rays only) are not scene shadowed by it. The host needs no new bindings.
+
 **Camera in another medium.** Every line above assumes the camera ray starts in air. With the
 camera under water the first part of every ray is water: its extinction and in-scatter belong to
 the host's medium, and the scene-visibility rays (`OBJECT_MASK_OPAQUE`) pass through the water
@@ -628,7 +663,10 @@ noon, in twilight, on a moonless night, under a moon and with no light at all.
 It composites clouds in a medium with one constant source against the closed-form integral (inside,
 across and past the range, on hits and misses) and the Fog preset's bank against its march. It marches
 that bank at sunset in front of surfaces around the sun's direction, where no glow may be left, and a
-deck past the range, which has to look the same over a far surface as on the sky.
+deck past the range, which has to look the same over a far surface as on the sky. With the scene
+visibility read on, the bank in front of a surface 100 m away by day gets no light at all where the
+visibility is 0 (a sealed room), less with no sun or no sky, its old light (to rounding) at visibility 1 and,
+past the range, bit for bit its light with the read off; its transmittance and entry never change.
 `numos_shader_math --report` prints the fog's luminance against its sky's over sun elevations, and
 those comparisons.
 
@@ -645,6 +683,7 @@ At a 1920 x 1080 render resolution with the defaults (240 x 135 x 96 near, 128 x
 | hidden depth (skip on) | 32.4 K columns | 9 tile depth texels (25 with the local-light filter at radius 1) | 0 |
 | froxel integrate | 32.4 K columns | 1 + 8 tile depth texels, 96 slices x (2 LUT taps + 1 D_sun tap + fog + 9 sky taps) | 0 |
 | far LUT | 8.2 K | 96 sub-steps x (2 LUT taps + 1 D_sun tap) | 0 |
+| cloud march (scene shadow on) | per marched ray | one 3x3 and one 4x4 transform per ray; per lit sample inside R one log and 2 trilinear taps (lighting A at the column, aux R bilinear); at most one extra lit sample per crossing of R | 0 |
 | composite | per pixel | 2 near taps (4 near and 4 tile depth taps depth-aware) + 2-4 far taps + analytic fog + 8 taps per light in the pixel's tile; under cloud inside the range once more the near taps + 2 far taps + the closed-form transmittance, under cloud past it one fog column (the cloud march: one transmittance tap per cloudy ray that ends on a surface) | 0 |
 
 Rays per frame: at most ~3.1 M outdoors plus one per froxel that has a light in its cluster,

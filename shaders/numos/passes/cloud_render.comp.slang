@@ -119,6 +119,15 @@ Texture2D<float4> AtmosphereSkyViewLut;
 layout(binding = 9)
 SamplerState AtmosphereSkyViewSampler;
 
+// The haze's near-field scene visibility (cloudSceneVisibility in cloud_march_common.slangh): this
+// frame's froxel lighting volume (sun visibility in A) and aux volume (sky visibility in R), read
+// through the slot 9 sampler. The renderer binds a stand-in when the march does not read them.
+layout(binding = 3)
+Texture3D<float4> CloudSceneSunVisibility;
+layout(binding = 4)
+Texture3D<float4> CloudSceneSkyVisibility;
+#define CLOUD_SCENE_VISIBILITY_AVAILABLE
+
 // The cloud body SDF (front buffer; km, negative inside, texture y vertical, see cloud_nvdf.h) and
 // the 128^3 RGBA8 detail volume, read by sampleCloudDensityNubis3 through the slot 2 repeat sampler.
 // The samplers clamp the SDF's vertical coordinate half a texel inside, so repeat never wraps the
@@ -251,6 +260,7 @@ CloudPixelResult marchCloudPixel(uint2 pixelCoord, vec3 viewDirYUp, float cosToF
   // colour and pattern would leak onto the surface.
   g_cloudMarchSamples = 0u;
   ctx.airFromKm = cloudAirFromKm(tSurfaceKm, cosToForward, args);
+  cloudSceneVisibilityBeginRay(ctx, cloudCamera, viewDirYUp, args);
   marchCloudLayers(viewDirYUp, jitter, jitterStatic,
                    /*tMinClamp=*/0.0f,
                    /*tMaxClamp=*/tSurfaceKm,

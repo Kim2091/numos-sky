@@ -234,6 +234,19 @@ still holds over clear sky. Clear sky and terrain under the deck
 pay only the gather. A cloud that has just left a pixel can clear a frame sooner than through the
 filter.
 
+## Scene shadow in the history
+
+Inside the haze's range the march scales each sample's light by the haze's scene visibility
+(`aerialPerspectiveCloudSceneShadow`, docs/aerial-perspective-v2.md 4.4). That visibility is itself a
+temporal average (the froxel history), so when a shadow moves or a door opens the march's input changes
+over a few frames rather than in a step, and the filter follows it like any lighting change: the change
+test sees the long and the fast history part, shortens the history and clips it toward the fresh
+neighborhood. No extra rejection is added. A per-pixel record of the visibility would need a channel the
+state texture does not have, and the change test already compares the light the visibility produces.
+While the camera moves through a fog bank the history is reprojected at the cloud's mean depth, which
+inside the bank lies in its near part, the air the march weighs most; a shadow edge deeper along the ray
+can lag by about the in-cloud history length (`cloudTemporalInCloudMinFrames` and the lag cap).
+
 ## What it costs and what to check in game
 
 - One more RGBA16F pair at the cloud render resolution; per pixel a few more ALU in the resolve.

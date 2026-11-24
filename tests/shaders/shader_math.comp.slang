@@ -38,6 +38,11 @@ layout(binding = 13) Texture3D<float4> AtmosphereCloudDetailNoise3D;
 layout(binding = 14) ConstantBuffer<Camera> testCamera;
 layout(binding = 15) Texture3D<float4> testEmptyVolume;  // no in-scatter
 layout(binding = 16) Texture3D<float4> testClearVolume;  // transmittance and visibility 1
+// The haze's scene visibility the cloud march reads (sun in A, sky in R), when the case sets
+// AP_CLOUD_SCENE_SHADOW.
+layout(binding = 25) Texture3D<float4> CloudSceneSunVisibility;
+layout(binding = 26) Texture3D<float4> CloudSceneSkyVisibility;
+#define CLOUD_SCENE_VISIBILITY_AVAILABLE
 
 #include "numos/lib/atmosphere_common.slangh"
 #include "numos/lib/cloud_march_common.slangh"
@@ -118,18 +123,21 @@ void main(uint3 id : SV_DispatchThreadID) {
   } else if (mode == kTestCloud) {
     // b.y: the surface's distance in km; b.w: the pixel's forward distance per distance, where the test
     // marches as the screen pass does, 0 for a march that takes all of the air light.
+    // c.x: where the march starts, in km (0: at the camera).
     CloudShadeContext ctx = buildCloudShadeContext(args);
     if (testCase.b.w > 0.0f) {
       ctx.airFromKm = cloudAirFromKm(testCase.b.y, testCase.b.w, args);
     }
+    cloudSceneVisibilityBeginRay(ctx, testCamera, dir, args);
     vec3 radiance = vec3(0.0f);
     float transmittance = 1.0f;
     float entryKm, meanKm;
-    marchCloudLayers(dir, testCase.b.x, testCase.b.x, 0.0f, testCase.b.y, args.cloudViewSamples, ctx, args,
+    marchCloudLayers(dir, testCase.b.x, testCase.b.x, testCase.c.x, testCase.b.y, args.cloudViewSamples, ctx, args,
                      radiance, transmittance, entryKm, meanKm);
     testResults[0] = vec4(radiance, transmittance);
     testResults[1] = vec4(entryKm, meanKm, 0.0f, 0.0f);
     testResults[2] = vec4(ctx.skyRadianceDown, 0.0f);
+    testResults[3] = vec4(ctx.sceneForwardPerKm, ctx.sceneUv, 0.0f);
   } else if (mode == kTestComposite) {
     // a.w: the surface's distance, 0 for a sky pixel; b: the radiance behind the air; c: the cloud
     // laid over it (cloudOverPixel).

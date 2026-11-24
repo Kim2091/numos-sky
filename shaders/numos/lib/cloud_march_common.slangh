@@ -92,6 +92,10 @@ struct CloudShadeContext {
   float airFromKm;           // the march's air light starts here: the haze's range on a ray that ends
                              // on a surface (cloudAirFromKm), else 0
   vec3  airBeforeFrom;       // the air light up to there (cloudNearAirShare)
+  // Where the ray's samples fall in the haze's froxel grid (cloudSceneVisibilityBeginRay): the ray's
+  // screen UV and its forward distance in world units per km along it. 0 reads no scene visibility.
+  vec2  sceneUv;
+  float sceneForwardPerKm;
 };
 
 // Per-sample cloud lighting. `direct` is the sun in-scatter radiance and `ambient` the sky,
@@ -551,6 +555,9 @@ static float g_cloudFlashAccum = 0.0f;
 // The last sample's sun + sky light on this ray, reused by samples below cloudLightingLodThreshold.
 static vec3 g_cloudLastLight = vec3(0.0f);
 static bool g_cloudHasLight = false;
+// Whether that sample took the scene visibility (cloudSceneVisibilityReaches). A sample on the other
+// side of the froxel range is lit anew, so light from inside it never carries out of it, or back in.
+static bool g_cloudLastLightInScene = false;
 // Layer 2's share of the ray's depth-companion weight, for the temporal filter's reprojection of a
 // layer that follows the camera (marchCloudLayers sets g_cloudLayer2Share once per ray).
 static float g_cloudLayer2Weight = 0.0f;
@@ -897,10 +904,12 @@ CloudShadeContext buildCloudShadeContextFromRing(AtmosphereArgs args, vec3 ringD
   ctx.deckKeep     = cloudDeckLightKeep(args);
   ctx.groundShadow = evalCloudGroundShadow(ctx.sunDirYUp, args);
 
-  // Ray-constant fields stay zeroed until cloudShadeContextBeginRay runs, but airFromKm, which a
-  // screen march sets before it.
+  // Ray-constant fields stay zeroed until cloudShadeContextBeginRay runs, but airFromKm and the scene
+  // visibility fields, which a screen march sets before it.
   ctx.airFromKm = 0.0f;
   ctx.airBeforeFrom = vec3(0.0f);
+  ctx.sceneUv = vec2(0.0f);
+  ctx.sceneForwardPerKm = 0.0f;
   ctx.sunCosTheta  = 0.0f;
   ctx.sunOctavePhase = vec4(0.0f);
   ctx.sunOctavePhase2 = vec4(0.0f);
@@ -1053,6 +1062,67 @@ vec3 evalLightningFlash(vec3 samplePos, AtmosphereArgs args) {
 #endif
 
 // =============================================================================
+// Scene visibility (aerialPerspectiveCloudSceneShadow, docs/aerial-perspective-v2.md 4.4). The march
+// lights its samples without the host's walls and roofs, so a layer around the camera (a ground fog
+// bank) would be sunlit inside a sealed room and behind a building that hides the sun. Inside the
+// haze's froxel range a sample takes the haze's own visibility instead, the one its integration
+// lights the air and the height fog with: the sun's from the lighting volume (A) and the sky's from
+// the aux volume (R), both traced against the host's scene this frame, kept in front of the visible
+// surfaces and filtered over time. A pass that binds the two volumes (CloudSceneSunVisibility,
+// CloudSceneSkyVisibility, read through AtmosphereSkyViewSampler) defines
+// CLOUD_SCENE_VISIBILITY_AVAILABLE; every other pass, and every sample past the range, sees 1.
+// =============================================================================
+#ifdef CLOUD_SCENE_VISIBILITY_AVAILABLE
+#include "numos/lib/aerial_perspective.slangh"
+
+// Sets where the ray along viewDirYUp meets the froxel grid. A ray from the camera projects to one
+// screen point, so the UV holds for every sample, and the forward distance grows linearly along it.
+// Leaves the read off without AP_CLOUD_SCENE_SHADOW, the near grid, or for a ray that looks backward.
+void cloudSceneVisibilityBeginRay(inout CloudShadeContext ctx, Camera camera, vec3 viewDirYUp,
+                                  AtmosphereArgs args) {
+  ctx.sceneForwardPerKm = 0.0f;
+  if ((args.apLightFlags & AP_CLOUD_SCENE_SHADOW) == 0u || args.apFroxelSizeX == 0u) {
+    return;
+  }
+  const vec3 dirWorld = atmosphereYUpToWorld(viewDirYUp, args.isZUp != 0u, args.flipUpAxis != 0u);
+  const vec3 viewPos = mul(mat3(camera.worldToView), dirWorld) * numosKmToWorld(1.0f, args);
+  const float forward = apForwardDistance(viewPos, camera);
+  const vec4 clip = mul(camera.viewToProjection, vec4(viewPos, 1.0f));
+  if (!(forward > 0.0f) || !(clip.w > 0.0f)) {
+    return;
+  }
+  ctx.sceneUv = cameraNDCToScreenUV(camera, clip.xy / clip.w);
+  ctx.sceneForwardPerKm = forward;
+}
+#endif
+
+// Whether a sample at distance tKm along the ray reads the scene visibility: inside the froxel range.
+bool cloudSceneVisibilityReaches(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {
+  const float forward = tKm * ctx.sceneForwardPerKm;
+  return forward > 0.0f && forward < args.apFroxelRange;
+}
+
+// Scene visibility of the key light (x) and the sky (y) at distance tKm along the ray: 1 past the
+// froxel range, as for the haze there. Two taps. The sun's is read at the ray's own column and
+// interpolated only in depth, as the haze's integration reads it, so shafts keep their edges. The
+// sky's is bilinear across the neighboring columns: sky light varies slowly across the screen and
+// its estimate is noisy in shaded air, which the integration's box filter also smooths.
+vec2 cloudSceneVisibility(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {
+#ifdef CLOUD_SCENE_VISIBILITY_AVAILABLE
+  if (cloudSceneVisibilityReaches(tKm, ctx, args)) {
+    const float w = apFroxelDepthToSlice(tKm * ctx.sceneForwardPerKm, args);
+    const vec2 grid = vec2(float(args.apFroxelSizeX), float(max(args.apFroxelSizeY, 1u)));
+    const vec2 uv = saturate(ctx.sceneUv);
+    const vec2 column = (min(floor(uv * grid), grid - 1.0f) + 0.5f) / grid;
+    const float sun = CloudSceneSunVisibility.SampleLevel(AtmosphereSkyViewSampler, vec3(column, w), 0).a;
+    const float sky = CloudSceneSkyVisibility.SampleLevel(AtmosphereSkyViewSampler, vec3(uv, w), 0).r;
+    return saturate(vec2(sun, sky));
+  }
+#endif
+  return vec2(1.0f);
+}
+
+// =============================================================================
 // Per-sample shading + Beer-Lambert accumulation shared by the march loops of marchCloudSlab:
 // evaluates the slab's density at camera distance tSampleKm along viewDirYUp, lights the sample
 // (key light octaves, sky and ground diffusion, lightning) and folds a Beer-Lambert segment of
@@ -1172,7 +1242,8 @@ bool integrateCloudSample(float tSampleKm,
     lodThreshold *= 1.0f + kCloudLightingLodFarGain
                          * saturate((tSampleKm - kCloudLightingLodNearKm) / (kCloudLightingLodFarKm - kCloudLightingLodNearKm));
   }
-  bool  refineLighting     = sampleWeight >= lodThreshold;
+  const bool inScene = cloudSceneVisibilityReaches(tSampleKm, ctx, args);
+  bool  refineLighting     = sampleWeight >= lodThreshold || inScene != g_cloudLastLightInScene;
 
   vec3 surfaceLight;
   if (refineLighting || !g_cloudHasLight) {
@@ -1308,9 +1379,12 @@ bool integrateCloudSample(float tSampleKm,
 
     NubisCubedLighting lighting = evalNubisCubedSampleCore(
         samplePos, tauAbove, tauBelow, tauSunward, tauAntiSunward, ctx, args, dSun, dSunSoft, slab);
-    surfaceLight = lighting.direct + lighting.ambient;
+    // The host's scene shadows the key light and every diffuse stream (sky, ground, horizon) alike.
+    const vec2 sceneVisibility = cloudSceneVisibility(tSampleKm, ctx, args);
+    surfaceLight = lighting.direct * sceneVisibility.x + lighting.ambient * sceneVisibility.y;
     g_cloudLastLight = surfaceLight;
     g_cloudHasLight = true;
+    g_cloudLastLightInScene = inScene;
   } else {
     surfaceLight = g_cloudLastLight;
   }
