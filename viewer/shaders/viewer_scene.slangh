@@ -1,0 +1,76 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+// The viewer's test scene (--scene): axis-aligned boxes from ViewerArgs::sceneBoxes, intersected
+// analytically. The depth pass and the composite use the same functions, so they agree on every hit.
+// Include it after the pass's `viewer` constant buffer.
+#pragma once
+
+struct SceneHit
+{
+  float t;       // distance along the ray, or kSceneNoHit
+  vec3  normal;  // the face's outward normal
+  float albedo;
+};
+
+static const float kSceneNoHit = 3.0e38f;
+
+// The nearest box the ray enters at a distance in (tMin, tMax).
+SceneHit intersectScene(vec3 origin, vec3 dir, float tMin, float tMax)
+{
+  SceneHit hit;
+  hit.t = kSceneNoHit;
+  hit.normal = vec3(0.0f, 1.0f, 0.0f);
+  hit.albedo = 0.0f;
+  const vec3 invDir = 1.0f / select(abs(dir) < 1e-12f, vec3(1e-12f), dir);
+  for (uint i = 0u; i < viewer.sceneBoxCount; ++i)
+  {
+    const vec4 lo = viewer.sceneBoxes[i * 2u];
+    const vec4 hi = viewer.sceneBoxes[i * 2u + 1u];
+    const vec3 t0 = (lo.xyz - origin) * invDir;
+    const vec3 t1 = (hi.xyz - origin) * invDir;
+    const vec3 tNear = min(t0, t1);
+    const vec3 tFar = max(t0, t1);
+    const float enter = max(max(tNear.x, tNear.y), tNear.z);
+    const float exit = min(min(tFar.x, tFar.y), tFar.z);
+    if (enter <= exit && enter > tMin && enter < min(tMax, hit.t))
+    {
+      hit.t = enter;
+      hit.albedo = lo.w;
+      if (enter == tNear.x)
+      {
+        hit.normal = vec3(-sign(dir.x), 0.0f, 0.0f);
+      }
+      else if (enter == tNear.y)
+      {
+        hit.normal = vec3(0.0f, -sign(dir.y), 0.0f);
+      }
+      else
+      {
+        hit.normal = vec3(0.0f, 0.0f, -sign(dir.z));
+      }
+    }
+  }
+  return hit;
+}
+
+// True when a box blocks the ray before tMax. A ray that starts inside a box is blocked, so a point
+// that rounding puts just inside a seam between two boxes stays in shadow.
+bool sceneOccluded(vec3 origin, vec3 dir, float tMax)
+{
+  const vec3 invDir = 1.0f / select(abs(dir) < 1e-12f, vec3(1e-12f), dir);
+  for (uint i = 0u; i < viewer.sceneBoxCount; ++i)
+  {
+    const vec3 t0 = (viewer.sceneBoxes[i * 2u].xyz - origin) * invDir;
+    const vec3 t1 = (viewer.sceneBoxes[i * 2u + 1u].xyz - origin) * invDir;
+    const vec3 tNear = min(t0, t1);
+    const vec3 tFar = max(t0, t1);
+    const float enter = max(max(tNear.x, tNear.y), tNear.z);
+    const float exit = min(min(tFar.x, tFar.y), tFar.z);
+    if (enter <= exit && exit > 0.0f && enter < tMax)
+    {
+      return true;
+    }
+  }
+  return false;
+}

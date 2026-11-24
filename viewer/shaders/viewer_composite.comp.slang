@@ -47,6 +47,31 @@ layout(binding = VIEWER_LINEAR_VIEW_Z)   Texture2D<float> linearViewZ;
 layout(binding = VIEWER_OUTPUT, rgba8)   RWTexture2D<float4> output;
 layout(binding = VIEWER_ACCUM, rgba32f)  RWTexture2D<float4> accum;
 
+#include "viewer_scene.slangh"
+
+// The share of the sky a test-scene surface sees: kSceneSkyRays cosine-weighted rays about its normal
+// that leave above the horizon and miss every box. The same fixed directions for every pixel, so
+// the result has no noise.
+static const uint kSceneSkyRays = 16u;
+float sceneSkyVisibility(vec3 position, vec3 normal)
+{
+  uint open = 0u;
+  for (uint i = 0u; i < kSceneSkyRays; ++i)
+  {
+    const vec2 u = (vec2(float(i % 4u), float(i / 4u)) + 0.5f) / 4.0f;
+    const float r = sqrt(u.x);
+    const float phi = 2.0f * kPi * u.y;
+    const vec3 t = abs(normal.x) < 0.9f ? normalize(cross(normal, vec3(1, 0, 0))) : normalize(cross(normal, vec3(0, 1, 0)));
+    const vec3 b = cross(normal, t);
+    const vec3 dir = t * (r * cos(phi)) + normal * sqrt(max(1.0f - u.x, 0.0f)) + b * (r * sin(phi));
+    if (dir.y > 0.0f && !sceneOccluded(position, dir, kSceneNoHit))
+    {
+      ++open;
+    }
+  }
+  return float(open) / float(kSceneSkyRays);
+}
+
 vec3 acesFilm(vec3 x)
 {
   return saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
@@ -178,8 +203,25 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
   else
   {
     viewDistance = viewZ / max(abs(ray.viewDirection.z), 1e-6f);
-    const vec3 position = origin + ray.worldDirection * viewDistance;
-    const vec3 normal = groundNormal;
+    vec3 position = origin + ray.worldDirection * viewDistance;
+    vec3 normal = groundNormal;
+    vec3 albedo = viewer.groundAlbedo;
+    // The test scene's boxes: the nearest hit gives the normal and albedo, and the boxes shadow the
+    // sun, the moon and the sky (the scene is not lit by bounces).
+    float sunVisibility = 1.0f, moonVisibility = 1.0f, skyVisibility = 1.0f;
+    if (viewer.sceneBoxCount > 0u)
+    {
+      const SceneHit box = intersectScene(origin, ray.worldDirection, 0.0f, viewDistance * 1.001f + 1e-3f);
+      if (box.t < kSceneNoHit)
+      {
+        normal = box.normal;
+        albedo = vec3(box.albedo);
+      }
+      position += normal * 1e-3f;
+      sunVisibility = sceneOccluded(position, -viewer.sunDirection, kSceneNoHit) ? 0.0f : 1.0f;
+      moonVisibility = sceneOccluded(position, -viewer.moonDirection, kSceneNoHit) ? 0.0f : 1.0f;
+      skyVisibility = sceneSkyVisibility(position, normal);
+    }
     const vec3 toSun = -viewer.sunDirection;
 
     // Sun and moon, shadowed by the clouds as a host does for lights NUMOS marks cloudShadowed.
@@ -195,11 +237,11 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
       moonCloudT = sampleCloudGroundShadow_OptionB(position, toMoon, args, isZUp);
     }
     // Treat the emitted distant-light value as irradiance at normal incidence (viewer-only shading).
-    const vec3 direct = viewer.sunRadiance * kPi * saturate(dot(normal, toSun)) * cloudT
-                      + viewer.moonRadiance * kPi * saturate(dot(normal, toMoon)) * moonCloudT;
+    const vec3 direct = viewer.sunRadiance * kPi * saturate(dot(normal, toSun)) * cloudT * sunVisibility
+                      + viewer.moonRadiance * kPi * saturate(dot(normal, toMoon)) * moonCloudT * moonVisibility;
 
     // Lambertian: radiance = albedo / pi * (sun irradiance + sky irradiance).
-    radiance = viewer.groundAlbedo * (direct + skyIrradiance) / kPi;
+    radiance = albedo * (direct + skyIrradiance * skyVisibility) / kPi;
 
     // The lightning flash: NUMOS's sphere light, unshadowed (it is not cloudShadowed). Irradiance
     // pi L r^2 cos / d^2.
@@ -209,7 +251,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
       const float r2 = viewer.flashRadius * viewer.flashRadius;
       const float d2 = max(dot(toFlash, toFlash), r2);
       const float cosine = saturate(dot(normal, toFlash) * rsqrt(d2));
-      radiance += viewer.groundAlbedo * viewer.flashRadiance * (r2 / d2 * cosine);
+      radiance += albedo * viewer.flashRadiance * (r2 / d2 * cosine);
     }
   }
 
@@ -227,8 +269,13 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
                               apLights, apLightClusters, apSampler,
                               pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
 
+  // --hdr-raw: this frame's radiance as it is, non-finite values included.
+  if (viewer.hdrRaw != 0u)
+  {
+    accum[pixel] = vec4(radiance, 1.0f);
+  }
   // Offline stand-in for a host's temporal denoiser: a still camera's running average in linear light.
-  if (viewer.accumFrames > 0u)
+  else if (viewer.accumFrames > 0u)
   {
     const vec3 history = viewer.accumFrames == 1u ? vec3(0.0f) : accum[pixel].rgb;
     // One non-finite sample would poison the average for good; drop it.

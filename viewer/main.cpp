@@ -12,18 +12,27 @@
 //                [--night-sky dir] [--no-ground] [--sky-ambient-check n]
 //                [--light x,y,z,r,g,b,radius]...   (sphere light in metres, radiance in viewer units)
 //                [--weather Preset] [--lightning-at frame]... [--lightning-pos x,y,z]  (strike there, metres)
+//                [--weather-to Preset] [--weather-seconds s] [--weather-switch-frame n] (blend to it from frame n)
 //                [--sequence-dir dir] [--sequence-every n]  (also write every nth frame as dir/fNNNNN.ppm)
 //                [--seed NUMOS1-...] (the whole configuration from a seed; --set still applies over it)
 //                [--print-seed]      (print the seed of the configuration, weather and clocks at the end)
 //                [--sun-speed deg/s] (sun elevation changes by this much per second of 60 fps frames)
 //                [--lens MAG[,RADIUS]] (a magnifier on the view axis, eyepiece radius in metres)
 //                [--interactive]     (window, free camera and settings UI; needs NUMOS_BUILD_VIEWER_UI)
+//                [--fly-speed m/s] [--fly-offset m] (the eye moves, or starts ahead, along the view direction)
+//                [--hdr-out file.pfm] (with --accumulate: the accumulated radiance x exposure)
+//                [--hdr-raw file.pfm] (the last frame's unfiltered radiance x exposure, NaN and Inf kept)
+//                [--depth-out file.pfm] (the last frame's linear view Z, one channel)
+//                [--scene NAME]      (a test scene of boxes, traced by NUMOS through a TLAS; viewer_scene.h)
+//                [--require-discrete] (fail unless a discrete GPU is found)
+//                [--validate]        (Vulkan validation layer; prints the message count at the end)
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -101,13 +110,30 @@ int main(int argc, char** argv) try {
   std::vector<VkPhysicalDevice> gpus(count);
   vkEnumeratePhysicalDevices(instance, &count, gpus.data());
   VkPhysicalDevice pd = gpus.at(0);
+  bool discrete = false;
   for (VkPhysicalDevice g : gpus) {
     VkPhysicalDeviceProperties p;
     vkGetPhysicalDeviceProperties(g, &p);
     if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
       pd = g;
+      discrete = true;
       std::printf("GPU: %s\n", p.deviceName);
       break;
+    }
+  }
+  if (opt.requireDiscrete && !discrete) {
+    throw std::runtime_error("--require-discrete: no discrete GPU found");
+  }
+
+  // --scene: the boxes, and the ray-query device features NUMOS needs to trace them.
+  std::vector<SceneBox> scene;
+  SceneDeviceFeatures sceneFeatures;
+  if (!opt.scene.empty()) {
+    scene = sceneBoxes(opt.scene);
+    const std::string lacks = SceneDeviceFeatures::missing(pd);
+    if (!lacks.empty()) {
+      std::fprintf(stderr, "numos_viewer: --scene unsupported: the device lacks %s\n", lacks.c_str());
+      return 3;
     }
   }
 
@@ -134,6 +160,14 @@ int main(int argc, char** argv) try {
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
   dci.pEnabledFeatures = &features;
+  if (!scene.empty()) {
+    dci.pNext = sceneFeatures.chain();
+    sceneFeatures.address.bufferDeviceAddress = VK_TRUE;
+    sceneFeatures.accel.accelerationStructure = VK_TRUE;
+    sceneFeatures.rayQuery.rayQuery = VK_TRUE;
+    dci.enabledExtensionCount = uint32_t(SceneDeviceFeatures::extensions().size());
+    dci.ppEnabledExtensionNames = SceneDeviceFeatures::extensions().data();
+  }
   VkDevice device;
   check(vkCreateDevice(pd, &dci, nullptr, &device), "vkCreateDevice");
   VkQueue queue;
@@ -164,11 +198,17 @@ int main(int argc, char** argv) try {
     gci.device = device;
     gci.spirvDirectory = opt.root + "/build/spirv";
     gci.framesInFlight = kFramesInFlight;
+    gci.rayQuerySupported = !scene.empty();
     const std::string cachePath = pipelineCachePath(opt.root);
     const std::vector<uint8_t> loadedCache = readPipelineCache(cachePath);
     gci.pipelineCacheData = loadedCache;
     vulkan::VulkanGpu gpu(gci);
     const ViewerPasses viewerPasses = registerViewerPasses(gpu, opt.root);
+    std::unique_ptr<SceneAccel> sceneAccel;
+    if (!scene.empty()) {
+      sceneAccel = std::make_unique<SceneAccel>(pd, device, queue, family, scene);
+      std::printf("scene %s: %zu boxes\n", opt.scene.c_str(), scene.size());
+    }
 
     Renderer renderer;
     renderer.setSettings(settings);
@@ -195,16 +235,20 @@ int main(int argc, char** argv) try {
       renderer.setSettings(settings);
     }
     WeatherBlender blender(useWeather ? weather : weatherFromSettings(settings));
+    // --weather-to: the blend starts at frame --weather-switch-frame (1: before the first frame).
+    WeatherSnapshot weatherTarget;
     if (!opt.weatherTo.empty()) {
       WeatherPreset preset;
       if (!weatherPresetFromName(opt.weatherTo.c_str(), preset)) {
         throw std::runtime_error("unknown weather preset " + opt.weatherTo);
       }
-      WeatherSnapshot target = weatherPreset(preset, settings);
+      weatherTarget = weatherPreset(preset, settings);
       if (!opt.lightningAt.empty()) {
-        target.lightningStrikesPerMinute = 0.0f;
+        weatherTarget.lightningStrikesPerMinute = 0.0f;
       }
-      blender.setTarget(target, opt.weatherSeconds);
+      if (opt.weatherSwitchFrame <= 1) {
+        blender.setTarget(weatherTarget, opt.weatherSeconds);
+      }
       useWeather = true;
     }
     // The night sky's data, from the repository's assets (built by tools/build_nightsky_assets.py).
@@ -220,7 +264,7 @@ int main(int argc, char** argv) try {
     // --fly-speed moves the eye along the view direction each frame, so the previous-frame
     // matrices differ from the current ones the way a host's do.
     auto eyeAt = [&](uint32_t f) {
-      const float d = opt.flySpeed * float(f) / 60.0f;
+      const float d = opt.flyOffset + opt.flySpeed * float(f) / 60.0f;
       return Vector3(eye0.x + forward.x * d, eye0.y + forward.y * d, eye0.z + forward.z * d);
     };
 
@@ -327,10 +371,14 @@ int main(int argc, char** argv) try {
       std::memcpy(in.projectionToView, projectionToView.m, sizeof(in.projectionToView));
       in.zUp = false;
       in.hostUnitsPerMeter = 1.0f;  // viewer world units are metres
+      if (!opt.weatherTo.empty() && opt.weatherSwitchFrame > 1 && frame == opt.weatherSwitchFrame) {
+        blender.setTarget(weatherTarget, opt.weatherSeconds);
+      }
       blender.update(frame > 1 ? 1.0f / 60.0f : 0.0f);
       in.weather = useWeather ? &blender.current() : nullptr;
       in.renderWidth = opt.width;
       in.renderHeight = opt.height;
+      in.opaqueTlas = sceneAccel ? reinterpret_cast<GpuHandle>(sceneAccel->tlas()) : 0;
       in.localLights = opt.lights.empty() ? nullptr : opt.lights.data();
       in.localLightCount = uint32_t(opt.lights.size());
       in.lightningStrike = std::find(opt.lightningAt.begin(), opt.lightningAt.end(), frame) != opt.lightningAt.end();
@@ -373,6 +421,8 @@ int main(int argc, char** argv) try {
       vp.height = opt.height;
       vp.secondarySky = opt.secondarySky;
       vp.skyAmbientCheck = opt.skyAmbientCheck;
+      vp.hdrRaw = !opt.hdrRaw.empty() && frame == opt.frames;
+      vp.scene = scene.empty() ? nullptr : &scene;
       {
         const uint32_t firstAccumFrame = opt.frames - std::min(opt.accumulate, opt.frames) + 1;
         vp.accumFrames = opt.accumulate && frame >= firstAccumFrame ? frame - firstAccumFrame + 1 : 0;
@@ -418,8 +468,11 @@ int main(int argc, char** argv) try {
     VkBufferCreateInfo rbi { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
     const VkDeviceSize pixels = VkDeviceSize(opt.width) * opt.height;
     const VkDeviceSize hdrOffset = (pixels * 4 + 15) & ~VkDeviceSize(15);
-    const bool wantHdr = !opt.hdrOut.empty() && accum;
-    rbi.size = wantHdr ? hdrOffset + pixels * 16 : pixels * 4;
+    const std::string hdrPath = !opt.hdrRaw.empty() ? opt.hdrRaw : opt.hdrOut;
+    const bool wantHdr = !hdrPath.empty() && accum;
+    const VkDeviceSize depthOffset = hdrOffset + pixels * 16;
+    const bool wantDepth = !opt.depthOut.empty() && depth;
+    rbi.size = wantDepth ? depthOffset + pixels * 4 : wantHdr ? hdrOffset + pixels * 16 : pixels * 4;
     rbi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VkBuffer rb;
     check(vkCreateBuffer(device, &rbi, nullptr, &rb), "vkCreateBuffer");
@@ -454,6 +507,10 @@ int main(int argc, char** argv) try {
       copy.bufferOffset = hdrOffset;
       vkCmdCopyImageToBuffer(cmd, gpu.image(accum), VK_IMAGE_LAYOUT_GENERAL, rb, 1, &copy);
     }
+    if (wantDepth) {
+      copy.bufferOffset = depthOffset;
+      vkCmdCopyImageToBuffer(cmd, gpu.image(depth), VK_IMAGE_LAYOUT_GENERAL, rb, 1, &copy);
+    }
     check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
     VkSubmitInfo si { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
@@ -465,7 +522,7 @@ int main(int argc, char** argv) try {
     writePpm(opt.out, opt.width, opt.height, static_cast<const uint8_t*>(mapped));
     if (wantHdr) {
       // PFM: little-endian float RGB, rows bottom to top. For an offline denoiser (OIDN).
-      std::ofstream pfm(opt.hdrOut, std::ios::binary);
+      std::ofstream pfm(hdrPath, std::ios::binary);
       pfm << "PF\n" << opt.width << " " << opt.height << "\n-1.0\n";
       const float* hdr = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped) + hdrOffset);
       std::vector<float> row(size_t(opt.width) * 3);
@@ -476,6 +533,15 @@ int main(int argc, char** argv) try {
           }
         }
         pfm.write(reinterpret_cast<const char*>(row.data()), std::streamsize(row.size() * sizeof(float)));
+      }
+    }
+    if (wantDepth) {
+      // One-channel PFM, rows bottom to top.
+      std::ofstream pfm(opt.depthOut, std::ios::binary);
+      pfm << "Pf\n" << opt.width << " " << opt.height << "\n-1.0\n";
+      const float* z = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped) + depthOffset);
+      for (uint32_t y = opt.height; y-- > 0;) {
+        pfm.write(reinterpret_cast<const char*>(z + size_t(y) * opt.width), std::streamsize(opt.width * sizeof(float)));
       }
     }
     vkUnmapMemory(device, rbm);
@@ -499,6 +565,10 @@ int main(int argc, char** argv) try {
                     flash.radiance.x, flash.radiance.y, flash.radiance.z, renderer.outputs().radianceScale);
       }
     }
+    {
+      const EmittedLight& sun = renderer.outputs().lights[FrameOutputs::kSunLight];
+      std::printf("sun direction %g %g %g\n", sun.direction.x, sun.direction.y, sun.direction.z);
+    }
     std::printf("wrote %s (%ux%u, %u frames); sun radiance %.3f %.3f %.3f\n", opt.out.c_str(), opt.width, opt.height,
                 opt.frames, renderer.outputs().lights[0].radiance.x, renderer.outputs().lights[0].radiance.y,
                 renderer.outputs().lights[0].radiance.z);
@@ -507,6 +577,7 @@ int main(int argc, char** argv) try {
       std::printf("seed: %s\n", encodeSeed(renderer.settings(), useWeather ? &blender.current() : nullptr, &sim).c_str());
     }
     renderer.releaseGpuResources(gpu);
+    sceneAccel.reset();
   }
 
   for (VkFence f : fences) vkDestroyFence(device, f, nullptr);

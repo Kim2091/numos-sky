@@ -18,6 +18,7 @@
 #include "numos/settings.h"
 #include "numos_vulkan.h"
 #include "shaders/viewer_common.h"
+#include "viewer_scene.h"
 
 namespace numos::viewer {
 
@@ -60,6 +61,7 @@ struct Options {
   std::string weather;    // --weather Preset: render that weather preset over the settings
   std::string weatherTo;  // --weather-to Preset: blend toward it over --weather-seconds from frame 1
   float weatherSeconds = 1.0f;
+  uint32_t weatherSwitchFrame = 1;  // --weather-switch-frame: the frame the --weather-to blend starts
   bool noGround = false;  // no ground plane: every ray misses, as a skybox with no terrain below it
   uint32_t skyAmbientCheck = 0;  // --sky-ambient-check n: diagnostic output (viewer_composite.comp.slang)
   std::vector<uint32_t> lightningAt;  // --lightning-at f: force a strike at frame f (automatic strikes off)
@@ -73,6 +75,11 @@ struct Options {
   bool printSeed = false;      // --print-seed
   float sunSpeed = 0.0f;       // --sun-speed: degrees of sun elevation per second (fast time cycles)
   bool interactive = false;    // --interactive: open the window (app_main.cpp) instead of rendering headless
+  std::string hdrRaw;          // --hdr-raw: the last frame's unfiltered radiance x exposure as PFM
+  std::string depthOut;        // --depth-out: the last frame's linear view Z as PFM (misses hold kMissLinearViewZ)
+  float flyOffset = 0.0f;      // --fly-offset: metres the eye starts ahead along the view direction
+  bool requireDiscrete = false;  // --require-discrete: fail unless a discrete GPU is found
+  std::string scene;           // --scene: a test scene of boxes (viewer_scene.h), traced by NUMOS through a TLAS
 };
 
 Options parse(int argc, char** argv);
@@ -122,6 +129,8 @@ struct ViewerFrameParams {
   uint32_t skyAmbientCheck = 0;
   uint32_t accumFrames = 0;       // ViewerArgs::accumFrames
   vec3     groundAlbedo = vec3(0.18f, 0.17f, 0.15f);
+  bool     hdrRaw = false;        // ViewerArgs::hdrRaw
+  const std::vector<SceneBox>* scene = nullptr;  // the test scene's boxes, if any
 };
 // The composite's constants for this frame, from the renderer's outputs after beginFrame.
 ViewerArgs makeViewerArgs(const FrameOutputs& outs, const ViewerFrameParams& p);

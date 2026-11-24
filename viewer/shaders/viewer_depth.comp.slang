@@ -1,7 +1,8 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
-// NUMOS viewer: linear view Z of a flat ground plane (the "scene" the cloud pass clamps against).
+// NUMOS viewer: linear view Z of a flat ground plane and the test scene's boxes (what the cloud pass
+// and the aerial perspective clamp against).
 #include "viewer_common.h"
 #include "numos/util/camera.slangh"
 
@@ -13,6 +14,8 @@ ConstantBuffer<Camera> camera;
 
 layout(binding = VIEWER_DEPTH_OUTPUT, r32f)
 RWTexture2D<float> linearViewZ;
+
+#include "viewer_scene.slangh"
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -29,15 +32,17 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float upOrigin = viewer.zUp != 0 ? origin.z : origin.y;
   const float upDir = viewer.zUp != 0 ? ray.worldDirection.z : ray.worldDirection.y;
 
-  float depth = viewer.missLinearViewZ;
+  float t = kSceneNoHit;
   if (upDir < -1e-6f)
   {
-    const float t = (viewer.groundHeight - upOrigin) / upDir;
-    if (t > 0.0f)
+    const float tGround = (viewer.groundHeight - upOrigin) / upDir;
+    if (tGround > 0.0f)
     {
-      // Linear view Z is distance along the camera's forward axis.
-      depth = t * abs(ray.viewDirection.z);
+      t = tGround;
     }
   }
+  t = min(t, intersectScene(origin, ray.worldDirection, 0.0f, t).t);
+  // Linear view Z is distance along the camera's forward axis.
+  const float depth = t < kSceneNoHit ? t * abs(ray.viewDirection.z) : viewer.missLinearViewZ;
   linearViewZ[pixel] = depth;
 }

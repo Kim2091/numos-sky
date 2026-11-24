@@ -6,6 +6,9 @@
 
 #include "numos/util/shader_types.h"
 
+// The most boxes a --scene test scene may hold.
+#define VIEWER_MAX_SCENE_BOXES 32
+
 NUMOS_SHARED_BEGIN
 
 struct ViewerArgs {
@@ -27,11 +30,13 @@ struct ViewerArgs {
   vec3  moonRadiance;       // the brightest active moon light, FrameOutputs::lights[kFirstMoonLight + i]
   uint  skyAmbientCheck;   // --sky-ambient-check: 0 off; 1-3 write a diagnostic (viewer_composite)
   vec3  moonDirection;      // its propagation direction
-  float pad2;
+  uint  hdrRaw;             // 1: write this frame's unfiltered radiance into the accumulation texture
   vec3  flashPosition;      // FrameOutputs::lights[kLightningLight], a sphere light (render space)
   float flashRadius;
   vec3  flashRadiance;      // 0 while there is no flash
-  float pad3;
+  uint  sceneBoxCount;      // boxes in sceneBoxes (--scene)
+  // Axis-aligned boxes of the test scene, two rows each: (min, albedo) and (max, unused).
+  vec4  sceneBoxes[VIEWER_MAX_SCENE_BOXES * 2];
 };
 
 NUMOS_SHARED_END

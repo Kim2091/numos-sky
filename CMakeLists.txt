@@ -52,7 +52,7 @@ if(NUMOS_BUILD_VULKAN)
   target_include_directories(numos_vulkan PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan)
   target_link_libraries(numos_vulkan PUBLIC numos Vulkan::Vulkan)
 
-  add_executable(numos_viewer viewer/main.cpp viewer/viewer_shared.cpp)
+  add_executable(numos_viewer viewer/main.cpp viewer/viewer_shared.cpp viewer/viewer_scene.cpp)
   target_include_directories(numos_viewer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/viewer)
   target_link_libraries(numos_viewer PRIVATE numos_vulkan)
 

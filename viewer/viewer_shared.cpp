@@ -105,6 +105,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--weather") o.weather = next();
     else if (a == "--weather-to") o.weatherTo = next();
     else if (a == "--weather-seconds") o.weatherSeconds = std::stof(next());
+    else if (a == "--weather-switch-frame") o.weatherSwitchFrame = uint32_t(std::stoul(next()));
     else if (a == "--sky-ambient-check") o.skyAmbientCheck = uint32_t(std::stoul(next()));
     else if (a == "--lightning-at") o.lightningAt.push_back(uint32_t(std::stoul(next())));
     else if (a == "--sequence-dir") o.sequenceDir = next();
@@ -112,6 +113,11 @@ Options parse(int argc, char** argv) {
     else if (a == "--print-seed") o.printSeed = true;
     else if (a == "--sequence-every") o.sequenceEvery = std::max(1u, uint32_t(std::stoul(next())));
     else if (a == "--interactive") o.interactive = true;
+    else if (a == "--hdr-raw") o.hdrRaw = next();
+    else if (a == "--depth-out") o.depthOut = next();
+    else if (a == "--fly-offset") o.flyOffset = std::stof(next());
+    else if (a == "--require-discrete") o.requireDiscrete = true;
+    else if (a == "--scene") o.scene = next();
     else if (a == "--lens") {
       const std::string v = next();
       if (std::sscanf(v.c_str(), "%f,%f", &o.lensMagnification, &o.lensRadius) < 1 || !(o.lensMagnification > 0.0f)) {
@@ -139,6 +145,9 @@ Options parse(int argc, char** argv) {
       o.lights.push_back(l);
     }
     else throw std::runtime_error("unknown option " + a);
+  }
+  if (!o.hdrRaw.empty() && o.accumulate) {
+    throw std::runtime_error("--hdr-raw and --accumulate both use the accumulation texture: pick one");
   }
   return o;
 }
@@ -255,6 +264,15 @@ ViewerArgs makeViewerArgs(const FrameOutputs& outs0, const ViewerFrameParams& p)
   va.secondarySky = p.secondarySky ? 1u : 0u;
   va.skyAmbientCheck = p.skyAmbientCheck;
   va.accumFrames = p.accumFrames;
+  va.hdrRaw = p.hdrRaw ? 1u : 0u;
+  if (p.scene) {
+    va.sceneBoxCount = uint32_t(std::min<size_t>(p.scene->size(), VIEWER_MAX_SCENE_BOXES));
+    for (uint32_t i = 0; i < va.sceneBoxCount; ++i) {
+      const SceneBox& b = (*p.scene)[i];
+      va.sceneBoxes[i * 2] = vec4(b.min.x, b.min.y, b.min.z, b.albedo);
+      va.sceneBoxes[i * 2 + 1] = vec4(b.max.x, b.max.y, b.max.z, 0.0f);
+    }
+  }
   return va;
 }
 
