@@ -46,7 +46,7 @@ void addRoom(std::vector<SceneBox>& out, bool doorway) {
 } // namespace
 
 const char* sceneNames() {
-  return "room, doorway, pillars, window, branches";
+  return "room, doorway, pillars, window, farwall, branches";
 }
 
 std::vector<SceneBox> sceneBoxes(const std::string& name) {
@@ -67,6 +67,9 @@ std::vector<SceneBox> sceneBoxes(const std::string& name) {
     out.push_back(box(1.0f, -0.1f, 15.0f, 30.0f, 8.0f, 15.5f, a));
     out.push_back(box(-1.0f, -0.1f, 15.0f, 1.0f, 3.0f, 15.5f, a));
     out.push_back(box(-1.0f, 5.0f, 15.0f, 1.0f, 8.0f, 15.5f, a));
+  } else if (name == "farwall") {
+    // An 800 m wide, 60 m tall wall across +Z at 300 m: a surface deep in fog that hides a low sun.
+    out.push_back(box(-400.0f, -0.1f, 300.0f, 400.0f, 60.0f, 305.0f, 0.4f));
   } else if (name == "branches") {
     // A trunk at 12 m and thin crossing bars against the sky, from 6 cm to 20 cm thick.
     const float a = 0.25f;

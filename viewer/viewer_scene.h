@@ -1,7 +1,7 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
-// The viewer's test scenes (--scene NAME): a few rooms, walls and pillars made of axis-aligned boxes
+// The viewer's test scenes (--scene NAME): rooms, walls, pillars and bars made of axis-aligned boxes
 // on the ground plane. The viewer's depth pass and composite intersect the boxes analytically, and
 // the same boxes (and the ground) go into a bottom- and top-level acceleration structure that NUMOS
 // traces as FrameInputs::opaqueTlas, so the haze's scene shadows have something to act on.
