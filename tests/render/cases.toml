@@ -1,0 +1,299 @@
+# NUMOS render test cases for tools/render_tests.py (docs/render-tests.md).
+#
+# Each [[case]] renders the viewer with `args` on the reference and the candidate build and runs
+# the checks below. `expect` says how the candidate compares with the reference: "unchanged" fails
+# on any real difference, "changed" reports where and how much. Keys left out come from [defaults].
+# Viewer arguments: viewer/main.cpp. The camera looks along yaw (0 = +Z) from 2 m by default;
+# --sun-azimuth 135 (the default) with --yaw 135 (the default) looks toward the sun.
+
+[defaults]
+width = 384
+height = 216
+full_width = 768          # with --full
+full_height = 432
+frames = 48
+expect = "unchanged"
+# A pixel counts as changed when a channel differs by more than this many 8-bit steps.
+pixel_tolerance = 0
+# "unchanged" fails when more than this share of pixels changed.
+changed_share_limit = 0.0
+# "unchanged" also fails when the linear luminance differs: rel_p99 above this (hdr_stats).
+hdr_rel_tolerance = 1e-4
+# Two runs of the same arguments may differ by this many 8-bit steps.
+determinism_tolerance = 0
+# Checks every case runs; a case adds its own with `checks`, `temporal`, `motion`, `toggle`, `metric`.
+checks = ["finite", "determinism", "validate"]
+
+[report]
+heat_scale = 16           # 8-bit difference drawn white in the diff heat maps
+tile_width = 384
+
+# ---- Weather presets at day, sunset and night ---------------------------------------------------
+
+[[case]]
+name = "clear-day"
+args = ["--weather", "Clear", "--sun-elevation", "35"]
+
+[[case]]
+name = "clear-sunset"
+args = ["--weather", "Clear", "--sun-elevation", "2", "--exposure", "0.6"]
+
+[[case]]
+name = "clear-night"
+args = ["--weather", "Clear", "--sun-elevation", "-20", "--exposure", "30000"]
+
+[[case]]
+name = "fog-day"
+description = "The Fog preset: a ground fog bank in cloud layer 2 and height fog under a low deck."
+args = ["--weather", "Fog", "--sun-elevation", "35"]
+temporal = { frames = 64, warmup = 24 }
+toggle = { key = "rtx.atmosphere.aerialPerspectiveCloudDepth" }
+
+[[case]]
+name = "fog-sunset"
+args = ["--weather", "Fog", "--sun-elevation", "2", "--exposure", "0.6"]
+
+[[case]]
+name = "fog-night"
+args = ["--weather", "Fog", "--sun-elevation", "-20", "--exposure", "30000"]
+
+[[case]]
+name = "storm-day"
+args = ["--weather", "Storm", "--sun-elevation", "35", "--set", "rtx.atmosphere.lightningEnable=False"]
+
+[[case]]
+name = "storm-sunset"
+args = ["--weather", "Storm", "--sun-elevation", "2", "--exposure", "1", "--set", "rtx.atmosphere.lightningEnable=False"]
+
+[[case]]
+name = "storm-night"
+args = ["--weather", "Storm", "--sun-elevation", "-20", "--exposure", "30000", "--set", "rtx.atmosphere.lightningEnable=False"]
+
+[[case]]
+name = "haze-day"
+args = ["--weather", "Haze", "--sun-elevation", "35"]
+
+[[case]]
+name = "haze-sunset"
+args = ["--weather", "Haze", "--sun-elevation", "2", "--exposure", "0.6"]
+temporal = { frames = 64, warmup = 24 }
+
+[[case]]
+name = "haze-night"
+args = ["--weather", "Haze", "--sun-elevation", "-20", "--exposure", "30000"]
+
+# ---- Fixes and features ---------------------------------------------------------------------------
+
+[[case]]
+name = "fog-sun-glow"
+description = "Fog with a sharp Mie lobe and the sun just above the horizon: the open-sky glow must not be drawn over surfaces behind the bank."
+args = ["--weather", "Fog", "--sun-elevation", "1", "--pitch", "2", "--exposure", "0.4",
+        "--set", "rtx.atmosphere.mieAnisotropy=0.97"]
+toggle = { key = "rtx.atmosphere.aerialPerspectiveCloudSurfaceAir", expect = "differs" }
+
+[[case]]
+name = "night-fog-moonless"
+description = "Moonless night in fog: the night sky lights the air and the fog."
+args = ["--weather", "Fog", "--sun-elevation", "-25", "--exposure", "3000000",
+        "--set", "rtx.atmosphere.realMoonEnabled=False"]
+toggle = { key = "rtx.atmosphere.aerialPerspectiveNightSkyLight" }
+
+[[case]]
+name = "night-fog-fullmoon"
+args = ["--weather", "Fog", "--sun-elevation", "-25", "--exposure", "20000",
+        "--set", "rtx.atmosphere.realMoonEnabled=False", "--set", "rtx.atmosphere.moon0.enabled=True",
+        "--set", "rtx.atmosphere.moon0.phase=0.5", "--set", "rtx.atmosphere.moon0.elevation=30",
+        "--set", "rtx.atmosphere.moon0.rotation=135"]
+toggle = { key = "rtx.atmosphere.aerialPerspectiveHostKeyLight" }
+
+[[case]]
+name = "twilight-moon-key"
+description = "Sun 6 degrees down under a full moon: the moon is the key light and the fog keeps the twilight."
+args = ["--weather", "Fog", "--sun-elevation", "-6", "--exposure", "2000",
+        "--set", "rtx.atmosphere.realMoonEnabled=False", "--set", "rtx.atmosphere.moon0.enabled=True",
+        "--set", "rtx.atmosphere.moon0.phase=0.5", "--set", "rtx.atmosphere.moon0.elevation=20",
+        "--set", "rtx.atmosphere.moon0.rotation=315"]
+toggle = { key = "rtx.atmosphere.aerialPerspectiveTwilightSkyLight" }
+
+[[case]]
+name = "cirrus-on"
+description = "Cirrus from the settings (a weather preset sets its own cirrus)."
+args = ["--sun-elevation", "40", "--pitch", "25",
+        "--set", "rtx.atmosphere.cloudCirrusEnable=True"]
+toggle = { key = "rtx.atmosphere.cloudCirrusEnable", expect = "differs" }
+
+[[case]]
+name = "cirrus-off"
+description = "Cirrus off must match the reference exactly."
+args = ["--sun-elevation", "40", "--pitch", "25",
+        "--set", "rtx.atmosphere.cloudCirrusEnable=False"]
+
+[[case]]
+name = "weather-switch-instant"
+description = "Clear to Storm in one frame at frame 24 (--weather-seconds 0): no blocky clouds while the history recovers."
+args = ["--weather", "Clear", "--weather-to", "Storm", "--weather-seconds", "0", "--weather-switch-frame", "24",
+        "--sun-elevation", "35", "--pitch", "15", "--set", "rtx.atmosphere.lightningEnable=False"]
+needs = ["weather-switch-frame"]
+frames = 64
+temporal = { frames = 64, warmup = 25 }
+
+[[case]]
+name = "fly-through-fog-bank"
+description = "The camera flies through the Fog preset's ground bank at 20 m/s: in-cloud noise and smear."
+args = ["--weather", "Fog", "--sun-elevation", "20", "--pitch", "0"]
+motion = { kind = "fly", speed = 20.0 }
+temporal = { frames = 64, warmup = 24 }
+
+[[case]]
+name = "fly-through-deck"
+description = "The camera flies level through the middle of the main cloud deck at 60 m/s."
+args = ["--weather", "Overcast", "--sun-elevation", "35", "--pitch", "0", "--eye-height", "1600"]
+needs = ["fly-offset"]
+motion = { kind = "fly", speed = 60.0 }
+
+[[case]]
+name = "lamp-glow-haze"
+args = ["--weather", "Haze", "--sun-elevation", "-20", "--exposure", "30000", "--yaw", "0", "--pitch", "4",
+        "--light", "0,4,25,2000,1500,900,0.3"]
+toggle = { key = "rtx.atmosphere.aerialPerspectiveLocalLights", expect = "differs" }
+
+[[case]]
+name = "lamp-glow-fog"
+description = "A lamp inside the Fog preset's ground bank (cloud layer 2)."
+args = ["--weather", "Fog", "--sun-elevation", "-20", "--exposure", "30000", "--yaw", "0", "--pitch", "4",
+        "--light", "0,4,25,2000,1500,900,0.3"]
+toggle = { key = "rtx.atmosphere.aerialPerspectiveLocalLightClouds" }
+
+[[case]]
+name = "lightning-night"
+args = ["--weather", "Storm", "--sun-elevation", "-20", "--exposure", "30000",
+        "--lightning-at", "40", "--lightning-pos", "1500,2500,3000"]
+
+[[case]]
+name = "lens"
+args = ["--weather", "PartlyCloudy", "--sun-elevation", "40", "--pitch", "20", "--lens", "4,0.15"]
+
+[[case]]
+name = "night-sky-gains"
+args = ["--weather", "Clear", "--sun-elevation", "-25", "--pitch", "40", "--exposure", "30000",
+        "--set", "rtx.atmosphere.nightGainStops=3", "--set", "rtx.atmosphere.starGainStops=2",
+        "--set", "rtx.atmosphere.moonlightGainStops=1", "--set", "rtx.atmosphere.moonDiscGainStops=-1"]
+
+[[case]]
+name = "sun-moving-sunset"
+description = "The sun sinks at 3 degrees per second through sunset in haze: lag of the history against a still render."
+args = ["--weather", "Haze", "--sun-elevation", "4", "--exposure", "0.6"]
+motion = { kind = "sun", speed = -3.0 }
+
+[[case]]
+name = "fly-haze-day"
+args = ["--weather", "Haze", "--sun-elevation", "35", "--pitch", "2"]
+needs = ["fly-offset"]
+motion = { kind = "fly", speed = 30.0 }
+
+# ---- Test scenes with geometry (--scene, traced by NUMOS through a TLAS) ---------------------------
+
+[[case]]
+name = "scene-halo-pillars-fog"
+description = "Pillars against the fog: no dark (or bright) rim in the haze around their silhouettes."
+args = ["--scene", "pillars", "--weather", "Fog", "--sun-elevation", "20", "--sun-azimuth", "60",
+        "--yaw", "0", "--pitch", "6"]
+needs = ["scene", "depth-out"]
+metric = { type = "halo", rim_px = 2, min = 0.9, max = 1.1 }
+toggle = { key = "rtx.atmosphere.aerialPerspectiveSilhouetteFix" }
+
+[[case]]
+name = "scene-halo-pillars-haze"
+description = "Backlit pillars in haze at a low sun."
+args = ["--scene", "pillars", "--weather", "Haze", "--sun-elevation", "8", "--sun-azimuth", "20",
+        "--yaw", "0", "--pitch", "6", "--exposure", "0.3"]
+needs = ["scene", "depth-out"]
+metric = { type = "halo", rim_px = 2, min = 0.9, max = 1.1 }
+
+[[case]]
+name = "scene-sun-glow-wall"
+description = "A sun 1 degree up hidden behind a wall 300 m away in the Fog preset with a sharp Mie lobe: no open-sky sun glow drawn over the wall."
+args = ["--scene", "farwall", "--weather", "Fog", "--sun-elevation", "1", "--sun-azimuth", "0",
+        "--yaw", "0", "--pitch", "3", "--exposure", "0.4", "--set", "rtx.atmosphere.mieAnisotropy=0.97"]
+needs = ["scene", "depth-out"]
+metric = { type = "sun_glow", surface_max_z = 400.0, min_ray_y = 0.0, max = 2.0 }
+toggle = { key = "rtx.atmosphere.aerialPerspectiveCloudSurfaceAir" }
+
+[[case]]
+name = "scene-ghost-pillars"
+description = "Flying past pillars at 10 m/s in haze: the fog they uncover must not keep a trail."
+args = ["--scene", "pillars", "--weather", "Haze", "--sun-elevation", "25", "--sun-azimuth", "60",
+        "--yaw", "0", "--pitch", "4"]
+needs = ["scene", "depth-out", "fly-offset"]
+motion = { kind = "fly", speed = 10.0, band_px = 6, object_max_z = 60.0 }
+toggle = { key = "rtx.atmosphere.aerialPerspectiveFastReveal" }
+
+[[case]]
+name = "scene-sealed-room"
+description = "Inside a closed room by day in haze: nothing may light the air or the walls."
+args = ["--scene", "room", "--weather", "Haze", "--sun-elevation", "35", "--yaw", "0", "--pitch", "0",
+        "--eye-height", "1.6", "--exposure", "2"]
+needs = ["scene", "depth-out"]
+metric = { type = "dark", max = 0.0, max_hdr = 0.0 }
+
+[[case]]
+name = "scene-sealed-room-fog-day"
+description = "Inside a closed room by day in the Fog preset."
+args = ["--scene", "room", "--weather", "Fog", "--sun-elevation", "35", "--yaw", "0", "--pitch", "0",
+        "--eye-height", "1.6", "--exposure", "2"]
+needs = ["scene", "depth-out"]
+metric = { type = "dark", max = 0.0 }
+known_issue = "the ground fog bank (cloud layer 2) is lit inside the closed room: up to 5 of 255 here, about 4e-4 of the fog outside; Haze and Overcast stay exactly black"
+
+[[case]]
+name = "scene-sealed-room-fog-night"
+description = "Inside a closed room on a foggy night. Both main and the haze branch hold a faint uniform light here (about 1e-7, 3e-4 of the fog outside); the 8-bit image must stay black."
+args = ["--scene", "room", "--weather", "Fog", "--sun-elevation", "-20", "--yaw", "0", "--pitch", "0",
+        "--eye-height", "1.6", "--exposure", "30000"]
+needs = ["scene", "depth-out"]
+metric = { type = "dark", max = 0.0 }
+
+[[case]]
+name = "scene-doorway-flicker"
+description = "A dark room lit only by the sky through its doorway: flicker of the room's air and walls over time."
+args = ["--scene", "doorway", "--weather", "Haze", "--sun-elevation", "35", "--sun-azimuth", "180",
+        "--yaw", "0", "--pitch", "-5", "--eye-height", "1.6", "--exposure", "8"]
+needs = ["scene", "depth-out"]
+temporal = { frames = 96, warmup = 32, mask_max_z = 3.4 }
+
+# ---- Full suite only (--full) ----------------------------------------------------------------------
+
+[[case]]
+name = "overcast-day"
+suite = "full"
+args = ["--weather", "Overcast", "--sun-elevation", "35"]
+
+[[case]]
+name = "cloudy-sunset"
+suite = "full"
+args = ["--weather", "Cloudy", "--sun-elevation", "3", "--exposure", "0.6"]
+temporal = { frames = 96, warmup = 32 }
+
+[[case]]
+name = "altostratus-day"
+suite = "full"
+args = ["--weather", "Altostratus", "--sun-elevation", "30", "--pitch", "20"]
+
+[[case]]
+name = "drizzle-day"
+suite = "full"
+args = ["--weather", "Drizzle", "--sun-elevation", "35"]
+
+[[case]]
+name = "secondary-sky"
+suite = "full"
+args = ["--weather", "PartlyCloudy", "--sun-elevation", "30", "--pitch", "20", "--secondary-sky"]
+
+[[case]]
+name = "scene-branches-haze"
+suite = "full"
+description = "Thin bars against a hazy sky: halos at sub-froxel silhouettes."
+args = ["--scene", "branches", "--weather", "Haze", "--sun-elevation", "10", "--sun-azimuth", "20",
+        "--yaw", "0", "--pitch", "12", "--exposure", "0.3"]
+needs = ["scene", "depth-out"]
+metric = { type = "halo", rim_px = 1, min = 0.85, max = 1.15 }

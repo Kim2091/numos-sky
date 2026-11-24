@@ -1,0 +1,24 @@
+# Expected image changes of feat/20261121-haze-review-fixes (4e4c16e) against main (41842c6), from
+# its commits. Use with: python tools/render_tests.py --ref 41842c6 --cand 4e4c16e --expect <this file>
+#
+# - The composite dims a cloud by the air in front of it only (58a01b8): every cloud pixel with
+#   near-field air changes, sky pixels included. Cases without clouds are bit-identical.
+# - No open-sky sun glow on surfaces behind clouds (d374896): the Fog preset's bank over the ground.
+# - The night sky lights the air and the fog (edb057b), the key light lights the host's fog
+#   (e07c512): every night case.
+# - The twilight sky lights the fog (8ab2828): sun 3.5 to 18 degrees under the horizon.
+# - Lamps glow in the cloud layer they shine in (eae5ec1): lamps in the Fog preset's bank.
+# - The moon limb fix (6992e40) and the lamp tap reorder (4e4c16e) should change nothing here.
+
+[changed]
+cases = [
+  "fog-*", "storm-*", "haze-*", "*-night", "night-*", "twilight-*",
+  "cirrus-*", "weather-switch-*", "fly-*", "lamp-*", "lens", "sun-moving-*",
+  "scene-halo-*", "scene-sun-glow-*", "scene-ghost-*", "scene-doorway-*", "scene-sealed-room-fog-day",
+  "overcast-*", "cloudy-*", "altostratus-*", "drizzle-*", "secondary-sky", "scene-branches-*",
+]
+
+[unchanged]
+# A sealed room by day is black on both sides. (At night both hold a faint uniform light, which the
+# night-sky changes move, so the night room counts as a night case above.)
+cases = ["scene-sealed-room"]
