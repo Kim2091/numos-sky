@@ -579,6 +579,8 @@ static const uint kApDebugViewInScatterNoSunOrSky = 8u;
 static const uint kApDebugViewSurfaceClamp = 9u;
 // Share the camera-ray guard moved further in front: the host's depth lay behind the geometry.
 static const uint kApDebugViewSurfaceGuard = 10u;
+// The sun visibility the fog and air past the froxel range take (aerialPerspectiveFarCarryVisibility).
+static const uint kApDebugViewFarCarry = 11u;
 
 static const float kApDebugNearKm = 0.002f;
 // False color: kApDebugDecades powers of ten upward from 10^kApDebugMinLog10 cd/m^2.

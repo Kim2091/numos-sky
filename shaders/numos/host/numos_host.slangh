@@ -124,21 +124,6 @@ vec3 numosFarAirVisibility(vec3 dirYUp, AtmosphereArgs args, vec2 visibility)
 #endif
 }
 
-// The near field's (sun, sky) visibility at its far end along the pixel's ray, for the fog and air
-// beyond it (aerialPerspectiveFarCarryVisibility).
-// Returns vec2(1) when the option is off, and in the debug views that put other data in the sun channel.
-vec2 numosNearFieldEdgeVisibility(AtmosphereArgs args, Texture3D<float4> apFroxelAux, SamplerState apSampler, vec2 screenUV)
-{
-  if (args.apFarCarryVisibility == 0u || args.apDebugView == kApDebugViewSurfaceClamp
-      || args.apDebugView == kApDebugViewSurfaceGuard)
-  {
-    return vec2(1.0f);
-  }
-  const float slices = float(max(args.apFroxelSlices, 1u));
-  const vec4 aux = apFroxelAux.SampleLevel(apSampler, vec3(screenUV, (slices - 0.5f) / slices), 0);
-  return saturate(vec2(aux.a, aux.r));
-}
-
 // Air in-scatter between the camera and the point `distanceWorld` along `dirWorld`, and the RGB
 // transmittance over the same span. Far field and fog only: unshadowed by the scene, no local
 // lights. For reflections and other rays leaving from near the camera, and for clouds.
@@ -214,7 +199,72 @@ struct NumosAirComposite
   float fogT;           // fog transmittance beyond the range (miss, beyond)
   vec3  airS;           // far-field in-scatter from the range to the surface, per unit at the range (beyond)
   vec3  airT;           // far-field transmittance over the same span (beyond)
+  vec3  dirYUp;         // the pixel's ray, atmosphere frame
+  vec2  edgeVisibility; // the near field's (sun, sky) visibility carried past the range; vec2(1) without
 };
+
+// The near field's (sun, sky) visibility where the pixel's ray leaves it, for the fog and air beyond
+// (aerialPerspectiveFarCarryVisibility). The froxels of the grid's last slice are averaged over a tent
+// 2.5 columns wide around the pixel, so the per-froxel noise of the visibility does not show in the far
+// fog. A column whose deepest surface (the tile depth) lies in front of the range holds no air there
+// that any pixel sees (hidden froxels copy the air in front of their surfaces), so it is left out, with
+// the near-field upsample's tolerance (aerialPerspectiveUpsampleDepthTolerance).
+// Returns vec2(1) when no column qualifies.
+static const int kNumosEdgeFilterRadius = 2;
+
+vec2 numosNearFieldEdgeVisibility(AtmosphereArgs args, Texture3D<float4> apFroxelAux, Texture2D<float> apTileDepth,
+                                  vec2 screenUV)
+{
+  const vec2 grid = vec2(max(args.apFroxelSizeX, 1u), max(args.apFroxelSizeY, 1u));
+  const int lastSlice = int(max(args.apFroxelSlices, 1u)) - 1;
+  const vec2 g = screenUV * grid - 0.5f;
+  const vec2 center = round(g);
+  const float tolerance = max(args.apUpsampleDepthTolerance, 1e-3f);
+  vec2 sum = vec2(0.0f);
+  float weightSum = 0.0f;
+  for (int dy = -kNumosEdgeFilterRadius; dy <= kNumosEdgeFilterRadius; ++dy)
+  {
+    for (int dx = -kNumosEdgeFilterRadius; dx <= kNumosEdgeFilterRadius; ++dx)
+    {
+      const vec2 column = center + vec2(float(dx), float(dy));
+      if (any(column < vec2(0.0f)) || any(column >= grid))
+      {
+        continue;
+      }
+      const vec2 d = abs(column - g);
+      const float deepest = apTileDepth.Load(int3(int2(column), 0));
+      const float shortfall = max(args.apFroxelRange - deepest, 0.0f) / max(args.apFroxelRange, 1e-6f);
+      const float w = max(2.5f - d.x, 0.0f) * max(2.5f - d.y, 0.0f) * saturate(1.0f - shortfall / tolerance);
+      if (w > 0.0f)
+      {
+        const vec4 aux = apFroxelAux.Load(int4(int2(column), lastSlice, 0));
+        sum += w * saturate(vec2(aux.a, aux.r));
+        weightSum += w;
+      }
+    }
+  }
+  return weightSum > 1e-6f ? sum / weightSum : vec2(1.0f);
+}
+
+// Lights the fog and air past the range with the near field's visibility at its far end.
+void numosCarryEdgeVisibility(inout NumosAirComposite c, AtmosphereArgs args, vec2 edgeVisibility)
+{
+  c.edgeVisibility = edgeVisibility;
+  if (all(edgeVisibility >= vec2(1.0f)))
+  {
+    return;
+  }
+  c.fogS = numosFarFogRadiance(c.dirYUp, args, edgeVisibility) * (1.0f - c.fogT);
+  c.airS *= numosFarAirVisibility(c.dirYUp, args, edgeVisibility);
+}
+
+// Whether the carry applies to this composite. Not in the debug views that put other data in the
+// froxels' sun channel.
+bool numosCarriesEdgeVisibility(NumosAirComposite c, AtmosphereArgs args)
+{
+  return c.mode != kNumosAirNear && args.apFarCarryVisibility != 0u
+      && args.apDebugView != kApDebugViewSurfaceClamp && args.apDebugView != kApDebugViewSurfaceGuard;
+}
 
 // The screen UV and forward distance the near field is read at.
 vec2 numosAirNearCoord(Camera camera, uint2 pixelCoordinate, bool primaryMiss, float viewDistance, out float forward)
@@ -258,6 +308,8 @@ NumosAirComposite numosEvaluateAirImpl(
   c.fogT = 1.0f;
   c.airS = vec3(0.0f);
   c.airT = vec3(1.0f);
+  c.dirYUp = dirYUp;
+  c.edgeVisibility = vec2(1.0f);
 
   if (!primaryMiss && forward <= args.apFroxelRange)
   {
@@ -273,18 +325,13 @@ NumosAirComposite numosEvaluateAirImpl(
                                          apFarScatter, apFarTransmittance, apSampler, farTRange);
   c.invFarTRange = 1.0f / max(farTRange, vec3(1e-4f));
   c.fogT = exp(-apFogOpticalDepth(dirYUp, rangeDistance, primaryMiss ? 1e30f : viewDistance, args));
-  const vec2 edgeVisibility = numosNearFieldEdgeVisibility(args, apFroxelAux, apSampler, screenUV);
-  c.fogS = numosFarFogRadiance(dirYUp, args, edgeVisibility) * (1.0f - c.fogT);
+  c.fogS = numosFarFogRadiance(dirYUp, args) * (1.0f - c.fogT);
   if (!primaryMiss)
   {
     vec3 farT;
     const vec3 farS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(viewDistance, args), args,
                                                apFarScatter, apFarTransmittance, apSampler, farT);
     c.airS = max(farS - c.farSRange, vec3(0.0f)) * c.invFarTRange;
-    if (any(edgeVisibility < vec2(1.0f)))
-    {
-      c.airS *= numosFarAirVisibility(dirYUp, args, edgeVisibility);
-    }
     c.airT = saturate(farT * c.invFarTRange);
   }
   return c;
@@ -309,12 +356,18 @@ NumosAirComposite numosEvaluateAir(
   float forward;
   const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
   const vec3 nearS = apSampleNear(apNearScatter, apTileDepth, apSampler, screenUV, forward, args).rgb;
-  return numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
-                              apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate, primaryMiss,
-                              viewDistance);
+  NumosAirComposite c = numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
+                                             apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate,
+                                             primaryMiss, viewDistance);
+  if (numosCarriesEdgeVisibility(c, args))
+  {
+    numosCarryEdgeVisibility(c, args, numosNearFieldEdgeVisibility(args, apFroxelAux, apTileDepth, screenUV));
+  }
+  return c;
 }
 
-// Without the tile depth: plain bilinear near field.
+// Without the tile depth: plain bilinear near field. The far fog does not take the near field's shadow
+// (aerialPerspectiveFarCarryVisibility needs the tile depth to leave out hidden froxels).
 NumosAirComposite numosEvaluateAir(
   Camera camera,
   AtmosphereArgs args,
@@ -494,7 +547,15 @@ void numosApplyAerialPerspective(
                                                apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler,
                                                pixelCoordinate, primaryMiss, viewDistance);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
-  if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
+  if (args.apDebugView == kApDebugViewFarCarry)
+  {
+    // The sun visibility the fog past the range takes; pixels whose surface lies inside the range show black.
+    vec3 legend;
+    const bool inLegend = apDebugLegend(args.apDebugView, cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate)), legend);
+    radianceOutput = (inLegend ? legend : (c.mode == kNumosAirNear ? vec3(0.0f) : apDebugVisibilityColor(c.edgeVisibility.x)))
+                   * args.apDebugRadianceScale;
+  }
+  else if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
   {
     radianceOutput = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss,
                                       viewDistance, airInScatter, airTransmittance)

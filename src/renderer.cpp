@@ -1290,7 +1290,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apSkyHistoryWeightMin = 1.0f / float(std::clamp(m_settings.aerialPerspectiveSkyHistoryFrames, 1, 255));
     args.apSkyFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSkyFilterRadius, 0, 2));
     args.apHistoryReset = 0u;  // set per dispatch by dispatchAerialPerspective
-    args.apDebugView = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveDebugView, 0, 10));
+    args.apDebugView = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveDebugView, 0, 11));
 
     // Height fog. Koschmieder: contrast falls to 2% at the visibility distance, sigma = ln(50) / V.
     args.fogExtinctionPerKm = m_settings.fogVisibilityMeters > 0.0f

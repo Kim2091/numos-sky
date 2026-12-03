@@ -392,8 +392,12 @@ RGB everywhere (wavelength-dependent), including between the two fields.
 S_atm are unshadowed, so where the near field ends in shadow (a valley, a fog bank with the sun
 behind terrain) the in-scatter per unit length jumps at R: a hard line across the fog, and a low sun
 hidden by terrain still tints the distant haze. With the option on, the composite reads the near
-field's sun and sky visibility in the grid's last slice along the pixel's ray (Aux.A and Aux.R) and
-lights the fog beyond R with them, the sun term by the sun visibility and the Psi_ms term by the sky
+field's sun and sky visibility in the grid's last slice where the pixel's ray leaves it (Aux.A and
+Aux.R), averaged over a tent 2.5 froxel columns wide. Columns whose deepest surface (the tile depth)
+lies in front of R are left out: their last froxels are hidden air copied from in front of their
+surfaces, and reading them made the far fog patchy in dense fog. Only the depth-aware composite
+(`numosApplyAerialPerspective` with the tile depth) carries the visibility. It lights the fog beyond R
+with them, the sun term by the sun visibility and the Psi_ms term by the sky
 visibility. The far-field air S_atm is scaled per channel by the same two visibilities, weighed by
 the sun's single scattering against the sky's multiple scattering at the camera's altitude
 (`apFarAirVisibility`), because the far LUT keeps the two together. The visibility is held to the
