@@ -1280,9 +1280,9 @@ static void testWeather() {
     CHECK(s.cloudLayer2Enable && s.cloudLayer2DepthMeters == fog.cloudLayer2DepthMeters);
   }
 
-  // Cirrus fades in where its preset puts it, and is off by default and in every other preset.
+  // Cirrus is on by default; weather fades it in where its preset puts it, and out in every other preset.
   {
-    CHECK(!Settings{}.cloudCirrusEnable);
+    CHECK(Settings{}.cloudCirrusEnable);
     const WeatherSnapshot fair = weatherPreset(WeatherPreset::Fair, base);
     const WeatherSnapshot cirrus = weatherPreset(WeatherPreset::Cirrus, base);
     CHECK(fair.cloudCirrusEnable == 0.0f && cirrus.cloudCirrusEnable == 1.0f && cirrus.cloudCirrusCoverageMean > 0.0f);
