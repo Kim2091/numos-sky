@@ -4419,8 +4419,14 @@ void Renderer::Impl::syncDistantLights(const AtmosphereArgs& args) {
     const Vector3 sunDirYUp(args.sunDirection.x, args.sunDirection.y, args.sunDirection.z);
     Vector3 radiance(0.0f, 0.0f, 0.0f);
     if (sunDirYUp.y > 0.0f) {
-      // Direct beam: the illuminance at the top of the atmosphere times the air's transmittance.
-      const Vector3 T = fhAtmTransmittanceYUp(args, sunDirYUp);
+      // Direct beam: the illuminance at the top of the atmosphere times the air's transmittance. With
+      // sunGroundColor set, the game's own ground sunlight relative to a clear sun 60 degrees up replaces
+      // the transmittance at the sun's elevation (the sky keeps the physical one).
+      const Vector3 groundColor = m_settings.sunGroundColor;
+      const bool gameSunlight = groundColor.x > 0.0f || groundColor.y > 0.0f || groundColor.z > 0.0f;
+      const Vector3 T = gameSunlight
+        ? fhMul(fhAtmTransmittanceYUp(args, Vector3(0.0f, 0.8660254f, 0.5f)), groundColor)
+        : fhAtmTransmittanceYUp(args, sunDirYUp);
       const Vector3 sunIll(args.sunIlluminance.x, args.sunIlluminance.y, args.sunIlluminance.z);
       const Vector3 sample = fhMul(sunIll, T);
       radiance = sample * (radScale / kFhPi);

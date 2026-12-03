@@ -211,6 +211,8 @@ NUMOS_SETTING(float, ozoneLayerAltitude, 25.0f, "rtx.atmosphere.ozoneLayerAltitu
   "The height of the ozone layer's densest point, in kilometers.")
 NUMOS_SETTING(float, ozoneLayerWidth, 15.0f, "rtx.atmosphere.ozoneLayerWidth", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The half-thickness of the ozone layer, in kilometers. Together with Ozone Density it sets the total amount of ozone.")
+NUMOS_SETTING(Vector3, sunGroundColor, Vector3(0.0f, 0.0f, 0.0f), "rtx.atmosphere.sunGroundColor", 0.0f, 16.0f, 0,
+  "The sunlight on the ground, relative to the sun 60 degrees up through clear air, per channel. For a game that sets its own sunlight color through the day (an orange evening sun, a dim overcast one): it replaces the air's transmittance for the sun's light on surfaces, so a low sun is as bright and as colored as the game draws it. The sky, the clouds and the haze keep their physical sunlight. 0, 0, 0 (default) leaves the sunlight physical.")
 NUMOS_SETTING(Vector3, sunIlluminance, Vector3(15.0f, 15.0f, 15.0f), "rtx.atmosphere.sunIlluminance", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The sun's base color and brightness. The night sky (moons, stars, airglow) keeps its physical light.")
 NUMOS_SETTING(bool, radianceAutoScale, true, "rtx.atmosphere.radianceAutoScale", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
