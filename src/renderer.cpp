@@ -1299,6 +1299,10 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.fogBaseAltitudeKm = m_settings.fogBaseHeightMeters * 0.001f;
     args.fogAlbedo = std::min(std::max(m_settings.fogAlbedo, 0.0f), 1.0f);
     args.fogAnisotropy = std::min(std::max(m_settings.fogAnisotropy, -0.95f), 0.95f);
+    args.fogTintR = std::min(std::max(m_settings.fogTint.x, 0.0f), 1.0f);
+    args.fogTintG = std::min(std::max(m_settings.fogTint.y, 0.0f), 1.0f);
+    args.fogTintB = std::min(std::max(m_settings.fogTint.z, 0.0f), 1.0f);
+    args.apFarCarryVisibility = m_settings.aerialPerspectiveFarCarryVisibility && m_settings.aerialPerspectiveSceneShadow ? 1u : 0u;
 
     // Local lights. The count is the single gate on the whole path; buildAerialPerspectiveLights
     // owns it and runs before every consumer of these args.

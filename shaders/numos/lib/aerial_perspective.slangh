@@ -190,6 +190,12 @@ float apFroxelSliceCoordBefore(float forwardDistance, float surfaceForward, Atmo
 // Medium
 // ============================================================================
 
+// The height fog's single-scattering albedo per channel: fogAlbedo tinted by fogTint. The fog's
+// extinction is gray, so the tint colors what it scatters without changing how far one sees.
+vec3 apFogAlbedo(AtmosphereArgs args) {
+  return args.fogAlbedo * vec3(args.fogTintR, args.fogTintG, args.fogTintB);
+}
+
 float apFogExtinctionAt(float altitudePhysKm, AtmosphereArgs args) {
   if (!(args.fogExtinctionPerKm > 0.0f)) {
     return 0.0f;
@@ -209,7 +215,7 @@ float apFogNearFade(float distanceKm, AtmosphereArgs args) {
 struct ApMediumSample {
   AtmosphereMedium atmosphere;  // per km
   float fogExtinction;          // per km
-  float fogScattering;
+  vec3  fogScattering;          // per km, per channel (apFogAlbedo)
   float altitudeKm;             // atmosphere altitude
   vec3  hazePosition;           // atmosphere Y-up frame, km, camera at the origin
 };
@@ -224,7 +230,7 @@ ApMediumSample apSampleMedium(vec3 worldPos, AtmosphereArgs args) {
   // Flat-earth fog height: within the froxel range the curvature drop is meters.
   const float fogAltitude = args.apCameraAltitudeKm + rel.y;
   m.fogExtinction = apFogExtinctionAt(fogAltitude, args) * apFogNearFade(length(rel), args);
-  m.fogScattering = m.fogExtinction * args.fogAlbedo;
+  m.fogScattering = m.fogExtinction * apFogAlbedo(args);
   return m;
 }
 
@@ -302,7 +308,7 @@ void apIntegrateSegment(vec3 worldPos, vec3 viewDirYUp, float lengthWorld, bool 
   ApMediumSample m = apSampleMedium(worldPos, args);
   if (!includeNearMedia) {
     m.fogExtinction = 0.0f;
-    m.fogScattering = 0.0f;
+    m.fogScattering = vec3(0.0f);
   }
   const vec3 sunDir = normalize(args.sunDirection);
   const ApPhase phase = apPhase(dot(viewDirYUp, sunDir), args);
@@ -404,10 +410,12 @@ vec3 apNearTransmittance(vec3 viewDirYUp, float distanceWorld, AtmosphereArgs ar
 
 // Radiance of the lit fog per unit of its own opacity: what a fog column of transmittance T adds in
 // front of whatever is behind it is fogRadiance * (1 - T). Lit at the fog base by the sun (through
-// the atmosphere, the mean cloud shadow and the fog's phase) and by Psi_ms; unshadowed by the scene,
-// because this is the fog beyond the froxel range.
+// the atmosphere, the mean cloud shadow and the fog's phase) and by Psi_ms. sunVisibility and
+// skyVisibility are the scene's visibility of the sun and the sky for this fog: 1 for the unshadowed
+// fog beyond the froxel range, or what the near field found at its far end (apFarCarryVisibility).
 vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
-                      Texture2D<float4> multiscatteringLut, SamplerState lutSampler) {
+                      Texture2D<float4> multiscatteringLut, SamplerState lutSampler,
+                      float sunVisibility, float skyVisibility) {
   if (!(args.fogExtinctionPerKm > 0.0f)) {
     return vec3(0.0f);
   }
@@ -415,11 +423,37 @@ vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> tr
   const float altitude = clamp(args.fogBaseAltitudeKm, 0.0f, args.atmosphereThickness);
   const vec3 position = vec3(0.0f, altitude - args.cameraAltitudeKm, 0.0f);
   const vec3 sunLight = evalSunShadowingClampedToSurface(position, sunDir, transmittanceLut, lutSampler, args)
-                      * apCloudShadowMean(args);
+                      * (apCloudShadowMean(args) * sunVisibility);
   const vec3 multiScatter = sampleMultiscatteringLut(multiscatteringLut, lutSampler, altitude, sunDir.y, args)
-                          * cloudDeckSkyKeepAt(altitude, args);
-  return args.fogAlbedo * args.sunIlluminance
+                          * (cloudDeckSkyKeepAt(altitude, args) * skyVisibility);
+  return apFogAlbedo(args) * args.sunIlluminance
        * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + multiScatter);
+}
+
+vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                      Texture2D<float4> multiscatteringLut, SamplerState lutSampler) {
+  return apFarFogRadiance(viewDirYUp, args, transmittanceLut, multiscatteringLut, lutSampler, 1.0f, 1.0f);
+}
+
+// The factor, per channel, that the scene's sun and sky visibility scale the far-field air's
+// in-scatter toward viewDirYUp by. The far field does not keep its sun and sky light apart, so they
+// are weighed as at the camera's altitude: the sun's single scattering through the air's phase
+// against the multiple scattering from the sky (apIntegrateSegment's two source terms).
+vec3 apFarAirVisibility(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                        Texture2D<float4> multiscatteringLut, SamplerState lutSampler,
+                        float sunVisibility, float skyVisibility) {
+  const float altitude = clamp(args.cameraAltitudeKm, 0.0f, args.atmosphereThickness);
+  const AtmosphereMedium medium = sampleAtmosphereMedium(altitude, args);
+  const vec3 sunDir = normalize(args.sunDirection);
+  const ApPhase phase = apPhase(dot(viewDirYUp, sunDir), args);
+  const vec3 sunLight = evalSunShadowingClampedToSurface(vec3(0.0f), sunDir, transmittanceLut, lutSampler, args)
+                      * apCloudShadowMean(args);
+  const vec3 sun = sunLight * (medium.rayleighScattering * phase.rayleigh + medium.mieScattering * phase.mie);
+  const vec3 sky = sampleMultiscatteringLut(multiscatteringLut, lutSampler, altitude, sunDir.y, args)
+                 * (cloudDeckSkyKeepAt(altitude, args) * medium.scattering);
+  const vec3 total = sun + sky;
+  return select(total > vec3(1e-12f), (sun * sunVisibility + sky * skyVisibility) / max(total, vec3(1e-12f)),
+                vec3(skyVisibility));
 }
 
 // ============================================================================

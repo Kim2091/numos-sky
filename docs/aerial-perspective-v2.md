@@ -94,8 +94,8 @@ One participating medium, evaluated identically by both volumes:
   in haze km (`numosWorldToAirKm`; DESIGN.md "Units and scale").
 * **Height fog** (new): exponential, `sigma_t(h) = sigma0 * exp(-(h - h0) / H)` with sigma0 from a
   meteorological visibility (`fogVisibilityMeters`, Koschmieder: sigma0 = 3.912 / V, 0 = off),
-  scale height `fogHeightFalloffMeters`, base `fogBaseHeightMeters`, gray albedo `fogAlbedo`, HG
-  `fogAnisotropy`. Distances in the same haze km. This is what Remix's homogeneous fog presets map
+  scale height `fogHeightFalloffMeters`, base `fogBaseHeightMeters`, albedo `fogAlbedo` times the
+  per-channel `fogTint` (gray extinction, colored scattering), HG `fogAnisotropy`. Distances in the same haze km. This is what Remix's homogeneous fog presets map
   onto (a very large H is homogeneous fog).
 * **Clear zone** (`fogNearFadeMeters`, default 40 m): the fog's density is multiplied by a
   smoothstep from 0 at the camera to 1 at that distance, so the player's surroundings stay
@@ -387,6 +387,17 @@ The miss line is what lets near-field shadows and lamp glow continue across a si
 sky: the sky already holds the unshadowed column, so the near volume replaces its first R of it.
 In clear air with nothing shadowed, S_n(R) = S_f(R) and the sky is unchanged. Transmittance is
 RGB everywhere (wavelength-dependent), including between the two fields.
+
+**Shadow past the near field** (`aerialPerspectiveFarCarryVisibility`, off by default). S_g and
+S_atm are unshadowed, so where the near field ends in shadow (a valley, a fog bank with the sun
+behind terrain) the in-scatter per unit length jumps at R: a hard line across the fog, and a low sun
+hidden by terrain still tints the distant haze. With the option on, the composite reads the near
+field's sun and sky visibility in the grid's last slice along the pixel's ray (Aux.A and Aux.R) and
+lights the fog beyond R with them, the sun term by the sun visibility and the Psi_ms term by the sky
+visibility. The far-field air S_atm is scaled per channel by the same two visibilities, weighed by
+the sun's single scattering against the sky's multiple scattering at the camera's altitude
+(`apFarAirVisibility`), because the far LUT keeps the two together. The visibility is held to the
+surface or the horizon: shadow that ends beyond R is not seen, which errs toward dark haze.
 
 **Camera in another medium.** Every line above assumes the camera ray starts in air. With the
 camera under water the first part of every ray is water: its extinction and in-scatter belong to

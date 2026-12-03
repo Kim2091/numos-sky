@@ -67,11 +67,12 @@ struct ApPhaseMix {
 ApPhaseMix apPhaseMixAt(ApMediumSample m) {
   const float rayleigh = dot(m.atmosphere.rayleighScattering, vec3(1.0f / 3.0f));
   const float mie = dot(m.atmosphere.mieScattering, vec3(1.0f / 3.0f));
-  const float total = max(rayleigh + mie + m.fogScattering, 1e-12f);
+  const float fog = dot(m.fogScattering, vec3(1.0f / 3.0f));
+  const float total = max(rayleigh + mie + fog, 1e-12f);
   ApPhaseMix mix;
   mix.rayleigh = rayleigh / total;
   mix.mie = mie / total;
-  mix.fog = m.fogScattering / total;
+  mix.fog = fog / total;
   return mix;
 }
 

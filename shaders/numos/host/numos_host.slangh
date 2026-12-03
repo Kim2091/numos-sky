@@ -97,14 +97,46 @@
 // The far fog's lighting reads AtmosphereTransmittanceLut / AtmosphereMultiscatteringLut when the
 // host defines ATMOSPHERE_AVAILABLE; without them the far fog only attenuates.
 
-vec3 numosFarFogRadiance(vec3 dirYUp, AtmosphereArgs args)
+// `visibility` is the scene's (sun, sky) visibility for this fog: vec2(1) unshadowed.
+vec3 numosFarFogRadiance(vec3 dirYUp, AtmosphereArgs args, vec2 visibility)
 {
 #ifdef ATMOSPHERE_AVAILABLE
   return apFarFogRadiance(dirYUp, args, AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
-                          AtmosphereSkyViewSampler);
+                          AtmosphereSkyViewSampler, visibility.x, visibility.y);
 #else
   return vec3(0.0f);
 #endif
+}
+
+vec3 numosFarFogRadiance(vec3 dirYUp, AtmosphereArgs args)
+{
+  return numosFarFogRadiance(dirYUp, args, vec2(1.0f));
+}
+
+// The factor the far-field air's in-scatter takes for the scene's (sun, sky) visibility.
+vec3 numosFarAirVisibility(vec3 dirYUp, AtmosphereArgs args, vec2 visibility)
+{
+#ifdef ATMOSPHERE_AVAILABLE
+  return apFarAirVisibility(dirYUp, args, AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
+                            AtmosphereSkyViewSampler, visibility.x, visibility.y);
+#else
+  return vec3(1.0f);
+#endif
+}
+
+// The near field's (sun, sky) visibility at its far end along the pixel's ray, for the fog and air
+// beyond it (aerialPerspectiveFarCarryVisibility).
+// Returns vec2(1) when the option is off, and in the debug views that put other data in the sun channel.
+vec2 numosNearFieldEdgeVisibility(AtmosphereArgs args, Texture3D<float4> apFroxelAux, SamplerState apSampler, vec2 screenUV)
+{
+  if (args.apFarCarryVisibility == 0u || args.apDebugView == kApDebugViewSurfaceClamp
+      || args.apDebugView == kApDebugViewSurfaceGuard)
+  {
+    return vec2(1.0f);
+  }
+  const float slices = float(max(args.apFroxelSlices, 1u));
+  const vec4 aux = apFroxelAux.SampleLevel(apSampler, vec3(screenUV, (slices - 0.5f) / slices), 0);
+  return saturate(vec2(aux.a, aux.r));
 }
 
 // Air in-scatter between the camera and the point `distanceWorld` along `dirWorld`, and the RGB
@@ -241,13 +273,18 @@ NumosAirComposite numosEvaluateAirImpl(
                                          apFarScatter, apFarTransmittance, apSampler, farTRange);
   c.invFarTRange = 1.0f / max(farTRange, vec3(1e-4f));
   c.fogT = exp(-apFogOpticalDepth(dirYUp, rangeDistance, primaryMiss ? 1e30f : viewDistance, args));
-  c.fogS = numosFarFogRadiance(dirYUp, args) * (1.0f - c.fogT);
+  const vec2 edgeVisibility = numosNearFieldEdgeVisibility(args, apFroxelAux, apSampler, screenUV);
+  c.fogS = numosFarFogRadiance(dirYUp, args, edgeVisibility) * (1.0f - c.fogT);
   if (!primaryMiss)
   {
     vec3 farT;
     const vec3 farS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(viewDistance, args), args,
                                                apFarScatter, apFarTransmittance, apSampler, farT);
     c.airS = max(farS - c.farSRange, vec3(0.0f)) * c.invFarTRange;
+    if (any(edgeVisibility < vec2(1.0f)))
+    {
+      c.airS *= numosFarAirVisibility(dirYUp, args, edgeVisibility);
+    }
     c.airT = saturate(farT * c.invFarTRange);
   }
   return c;

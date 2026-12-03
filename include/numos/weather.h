@@ -69,7 +69,10 @@ namespace numos {
   X(airTintB,     airTint,     z, "Air tint B")                                             \
   X(aerosolTintR, aerosolTint, x, "Aerosol tint R")                                         \
   X(aerosolTintG, aerosolTint, y, "Aerosol tint G")                                         \
-  X(aerosolTintB, aerosolTint, z, "Aerosol tint B")
+  X(aerosolTintB, aerosolTint, z, "Aerosol tint B")                                         \
+  X(fogTintR,     fogTint,     x, "Fog tint R")                                             \
+  X(fogTintG,     fogTint,     y, "Fog tint G")                                             \
+  X(fogTintB,     fogTint,     z, "Fog tint B")
 
   struct WeatherSnapshot {
 #define NUMOS_WEATHER_MEMBER_(name, kind, label) float name = float(Settings{}.name);

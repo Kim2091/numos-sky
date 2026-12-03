@@ -430,6 +430,14 @@ struct AtmosphereArgs {
   float padCirrus1;
   float padCirrus2;
 
+  // Height fog colour: the fog's single-scattering albedo per channel is fogAlbedo times this tint.
+  float fogTintR;
+  float fogTintG;
+  float fogTintB;
+  // 1: the far fog and the far-field air past the near field take the near field's sun and sky
+  // visibility at its far end, so the haze stays shadowed where the near field ends.
+  uint  apFarCarryVisibility;
+
 };
 
 NUMOS_SHARED_END

@@ -107,6 +107,8 @@ NUMOS_SETTING(int32_t, aerialPerspectiveLocalLightTileMaxCount, 64, "rtx.atmosph
   "The most lights whose glow any 64x64-pixel screen tile draws (8x8 froxels at the default froxel size). The brightest lights are kept. When more lights than this reach a tile, the dimmer ones are left out there and pop at the tile's border. Each light in a tile costs every pixel of the tile a few taps, so lower it only to save GPU time in scenes packed with lamps.")
 NUMOS_SETTING(float, aerialPerspectiveLocalLightCutoff, 0.002f, "rtx.atmosphere.aerialPerspectiveLocalLightCutoff", 0.0f, NUMOS_NO_MAX, 0,
   "The glow brightness below which a light counts as not reaching a point. Each light's reach is sized from its own power, so a torch stops after a few meters and a floodlight reaches much further. Lower it if bright lights visibly stop lighting the fog at a fixed distance. Raise it to save GPU time.")
+NUMOS_SETTING(bool, aerialPerspectiveFarCarryVisibility, false, "rtx.atmosphere.aerialPerspectiveFarCarryVisibility", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Lets the haze and fog beyond Froxel Range keep the scene shadowing the near field found at its far end, along each pixel's ray. Without it, the far field is lit by the full sun and sky, so in shadowed or foggy views its brightness steps up at Froxel Range, which shows as a hard horizontal line, and a low sun hidden behind terrain still tints the distant haze. With it, the far field continues the near field's sun and sky visibility, so the boundary is continuous and blocked-sun haze stays dark. Needs Scene Shadow.")
 NUMOS_SETTING(bool, aerialPerspectiveSceneShadow, true, "rtx.atmosphere.aerialPerspectiveSceneShadow", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Traces the scene to find how much of the sun and the sky each near-field froxel sees. This gives sun shafts through doorways and foliage, and keeps interiors from filling with sunlit haze. Needs ray-traced scene geometry. Without it the near field is unshadowed.")
 NUMOS_SETTING(int32_t, aerialPerspectiveDebugView, 0, "rtx.atmosphere.aerialPerspectiveDebugView", 0, 10, 0,
@@ -121,6 +123,8 @@ NUMOS_SETTING(float, fogBaseHeightMeters, 0.0f, "rtx.atmosphere.fogBaseHeightMet
   "The height fog's base, in meters above the ground level. The fog has its full visibility here and thins above it.")
 NUMOS_SETTING(float, fogAlbedo, 0.9f, "rtx.atmosphere.fogAlbedo", 0.0f, 1.0f, 0,
   "The share of the height fog's dimming that is scattered light rather than absorbed light. Lower values give a darker, smokier fog.")
+NUMOS_SETTING(Vector3, fogTint, Vector3(1.0f, 1.0f, 1.0f), "rtx.atmosphere.fogTint", 0.0f, 1.0f, 0,
+  "The height fog's color, as a tint on Fog Albedo per channel: the share of each color the fog scatters rather than absorbs. White is neutral fog. A tint toward a color keeps the fog's density and lets it scatter more of that color, for dust, smog or tinted mist. Each channel is from 0 to 1.")
 NUMOS_SETTING(float, fogAnisotropy, 0.3f, "rtx.atmosphere.fogAnisotropy", -0.95f, 0.95f, 0,
   "How strongly the height fog scatters light forward, from -0.95 to 0.95. Positive values brighten the fog toward the sun and around lamps. Water-droplet fog scatters strongly forward, smoke much less.")
 NUMOS_SETTING(float, aerialPerspectiveDepthRangeMeters, 32000.0f, "rtx.atmosphere.aerialPerspectiveDepthRangeMeters", 100.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,
