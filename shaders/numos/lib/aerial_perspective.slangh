@@ -196,6 +196,12 @@ vec3 apFogAlbedo(AtmosphereArgs args) {
   return args.fogAlbedo * vec3(args.fogTintR, args.fogTintG, args.fogTintB);
 }
 
+// The fog's higher scattering orders as a gain on its isotropic sun and sky light (fogMultipleScattering;
+// computed on the CPU, see Renderer::getAtmosphereArgs). 0 without.
+vec3 apFogMultiScatter(AtmosphereArgs args) {
+  return vec3(args.fogMultiScatterR, args.fogMultiScatterG, args.fogMultiScatterB);
+}
+
 float apFogExtinctionAt(float altitudePhysKm, AtmosphereArgs args) {
   if (!(args.fogExtinctionPerKm > 0.0f)) {
     return 0.0f;
@@ -326,7 +332,8 @@ void apIntegrateSegment(vec3 worldPos, vec3 viewDirYUp, float lengthWorld, bool 
   const vec3 atmosphereSource = args.sunIlluminance
     * (sunLight * (m.atmosphere.rayleighScattering * phase.rayleigh + m.atmosphere.mieScattering * phase.mie)
        + multiScatter * m.atmosphere.scattering);
-  const vec3 fogSource = args.sunIlluminance * m.fogScattering * (sunLight * phase.fog + multiScatter);
+  const vec3 fogSource = args.sunIlluminance * m.fogScattering
+                       * (sunLight * phase.fog + multiScatter + apFogMultiScatter(args) * (sunLight * kIsotropicPhase + multiScatter));
   const vec3 localSource = (m.atmosphere.scattering + m.fogScattering) * localRadiance;
 
   const float lengthKm = numosWorldToAirKm(lengthWorld, args);
@@ -427,7 +434,8 @@ vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> tr
   const vec3 multiScatter = sampleMultiscatteringLut(multiscatteringLut, lutSampler, altitude, sunDir.y, args)
                           * (cloudDeckSkyKeepAt(altitude, args) * skyVisibility);
   return apFogAlbedo(args) * args.sunIlluminance
-       * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + multiScatter);
+       * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + multiScatter
+          + apFogMultiScatter(args) * (sunLight * kIsotropicPhase + multiScatter));
 }
 
 vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> transmittanceLut,

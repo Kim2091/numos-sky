@@ -125,6 +125,8 @@ NUMOS_SETTING(float, fogAlbedo, 0.9f, "rtx.atmosphere.fogAlbedo", 0.0f, 1.0f, 0,
   "The share of the height fog's dimming that is scattered light rather than absorbed light. Lower values give a darker, smokier fog.")
 NUMOS_SETTING(Vector3, fogTint, Vector3(1.0f, 1.0f, 1.0f), "rtx.atmosphere.fogTint", 0.0f, 1.0f, 0,
   "The height fog's color, as a tint on Fog Albedo per channel: the share of each color the fog scatters rather than absorbs. White is neutral fog. A tint toward a color keeps the fog's density and lets it scatter more of that color, for dust, smog or tinted mist. Each channel is from 0 to 1.")
+NUMOS_SETTING(bool, fogMultipleScattering, false, "rtx.atmosphere.fogMultipleScattering", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Lets the height fog scatter light more than once. Thick, pale fog is lit mostly by light it has already scattered, which makes it glow about as brightly as a white surface under the same sky. Without it, dense fog looks grey and darker than the ground it hides. The extra light grows with the fog's albedo and with how thick the fog layer is, and stays within what a deep layer of that albedo can reflect.")
 NUMOS_SETTING(float, fogAnisotropy, 0.3f, "rtx.atmosphere.fogAnisotropy", -0.95f, 0.95f, 0,
   "How strongly the height fog scatters light forward, from -0.95 to 0.95. Positive values brighten the fog toward the sun and around lamps. Water-droplet fog scatters strongly forward, smoke much less.")
 NUMOS_SETTING(float, aerialPerspectiveDepthRangeMeters, 32000.0f, "rtx.atmosphere.aerialPerspectiveDepthRangeMeters", 100.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,

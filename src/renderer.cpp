@@ -1304,6 +1304,28 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.fogTintB = std::min(std::max(m_settings.fogTint.z, 0.0f), 1.0f);
     args.apFarCarryVisibility = m_settings.aerialPerspectiveFarCarryVisibility && m_settings.aerialPerspectiveSceneShadow ? 1u : 0u;
 
+    // Fog multiple scattering (docs/aerial-perspective-v2.md, 4.1). Deep in a fog layer of albedo w, light
+    // scattered any number of times leaves like the diffuse reflectance of a semi-infinite isotropic medium,
+    // R = (1 - s) / (1 + s) with s = sqrt(1 - w). The single scattering of the isotropic part gives w / (4 pi)
+    // per unit of light, so the higher orders add g = 4 R / w - 1 times it. A thin layer keeps only the share
+    // 1 - exp(-tau) of its scattered light inside, tau being the layer's vertical optical depth.
+    const float fogTint[3] = { args.fogTintR, args.fogTintG, args.fogTintB };
+    float fogMs[3] = { 0.0f, 0.0f, 0.0f };
+    if (m_settings.fogMultipleScattering && args.fogExtinctionPerKm > 0.0f) {
+      const float layer = 1.0f - std::exp(-args.fogExtinctionPerKm * args.fogScaleHeightKm);
+      for (int c = 0; c < 3; ++c) {
+        const float w = std::min(args.fogAlbedo * fogTint[c], 0.999f);
+        if (w > 1e-4f) {
+          const float s = std::sqrt(1.0f - w);
+          const float reflectance = (1.0f - s) / (1.0f + s);
+          fogMs[c] = std::max(4.0f * reflectance / w - 1.0f, 0.0f) * layer;
+        }
+      }
+    }
+    args.fogMultiScatterR = fogMs[0];
+    args.fogMultiScatterG = fogMs[1];
+    args.fogMultiScatterB = fogMs[2];
+
     // Local lights. The count is the single gate on the whole path; buildAerialPerspectiveLights
     // owns it and runs before every consumer of these args.
     const bool localLightsActive = active && m_settings.aerialPerspectiveLocalLights && m_apLightCount > 0u;

@@ -438,6 +438,13 @@ struct AtmosphereArgs {
   // visibility at its far end, so the haze stays shadowed where the near field ends.
   uint  apFarCarryVisibility;
 
+  // Fog multiple scattering (fogMultipleScattering): the gain, per channel, on the isotropic sun and sky light
+  // that the height fog scatters again before it leaves. 0: single scattering only.
+  float fogMultiScatterR;
+  float fogMultiScatterG;
+  float fogMultiScatterB;
+  float padFogMs;
+
 };
 
 NUMOS_SHARED_END
