@@ -135,11 +135,11 @@ vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, A
     result += hazeSunAt(m, args, transmittanceLutInput, lutSampler, cloudT)
             * hazePhaseScattering(s, viewDirYUp, sunDir, args);
   }
-  if (args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u) {
+  if (args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u && args.hazeRefLights != kHazeLightsSun) {
     const vec3 skyDir = hazeUniformSphere(rng);
     if (hazeRefVisible(worldPos, toWorld(skyDir, args))) {
       const vec3 sky = sampleSkyViewLutForRay(skyDir, skyViewLutInput, lutSampler)
-                     * hazeFogSkyTransmittance(m.fogAltitudeKm, skyDir, args);
+                     * hazeFogSkyTransmittance(m.fogAltitudeKm, skyDir, args) * cloudDeckSkyKeepAt(m.altitudeKm, args);
       result += sky * hazePhaseScattering(s, viewDirYUp, skyDir, args) * (4.0f * kPi);
     }
   }
@@ -191,26 +191,39 @@ vec3 hazeRefWalk(vec3 worldPos, vec3 viewDirYUp, AtmosphereArgs args, inout uint
     const vec3 dirWorld = toWorld(dir, args);
     const HazeMedium start = hazeMedium(position, args);
     const float hitWorld = hazeRefFirstHit(position, dirWorld, kHazeRefMaxFlightKm * worldPerKm);
-    const float flightKm = hitWorld >= 0.0f ? hitWorld / worldPerKm : kHazeRefMaxFlightKm;
-    const float majorant = hazeRefMajorant(start.fogAltitudeKm, dir.y, flightKm, args);
-    if (!(majorant > 0.0f)) {
-      break;
-    }
-    // Delta tracking: a tentative collision is real with probability sigma_fog / majorant.
+    float flightKm = hitWorld >= 0.0f ? hitWorld / worldPerKm : kHazeRefMaxFlightKm;
     float t = 0.0f;
     bool collided = false;
     HazeMedium m;
-    for (uint step = 0u; step < 256u; ++step) {
-      t -= log(max(1.0f - hazeRandom(rng), 1e-7f)) / majorant;
-      if (t >= flightKm) {
+    if (args.hazeTestMedium != kHazeTestOff) {
+      // Delta tracking against the test medium's constant majorant: a tentative collision is real with
+      // probability sigma / majorant.
+      const float majorant = hazeRefMajorant(start.fogAltitudeKm, dir.y, flightKm, args);
+      if (!(majorant > 0.0f)) {
         break;
       }
-      m = hazeMedium(position + dirWorld * (t * worldPerKm), args);
-      const float fogSigma = args.hazeTestMedium != kHazeTestOff ? hazeGrey(m.extinction)
-                                                                 : apFogExtinctionAt(m.fogAltitudeKm, args);
-      if (hazeRandom(rng) * majorant < fogSigma) {
-        collided = true;
-        break;
+      for (uint step = 0u; step < 256u; ++step) {
+        t -= log(max(1.0f - hazeRandom(rng), 1e-7f)) / majorant;
+        if (t >= flightKm) {
+          break;
+        }
+        m = hazeMedium(position + dirWorld * (t * worldPerKm), args);
+        if (hazeRandom(rng) * majorant < hazeGrey(m.extinction)) {
+          collided = true;
+          break;
+        }
+      }
+    } else {
+      // The ground (fog height 0) is black and ends the flight, as v3's layer has it. The exponential
+      // fog's column inverts in closed form, so the free flight is sampled exactly.
+      if (dir.y < 0.0f) {
+        flightKm = min(flightKm, max(start.fogAltitudeKm, 0.0f) / -dir.y);
+      }
+      const float tau = -log(max(1.0f - hazeRandom(rng), 1e-7f));
+      t = hazeFogInvertColumn(tau, start.fogAltitudeKm, dir.y, flightKm, args);
+      collided = t < flightKm * (1.0f - 1e-5f);
+      if (collided) {
+        m = hazeMedium(position + dirWorld * (t * worldPerKm), args);
       }
     }
     if (!collided) {

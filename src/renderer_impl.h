@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <iterator>
 #include <cstdint>
 #include <sstream>
@@ -339,6 +340,7 @@ struct Renderer::Impl {
   bool     m_hazeRefProbePending[kHazeRefProbeSlots] = {};
   uint32_t m_hazeRefFrames = 0u;
   uint32_t m_hazeRefLogFrame = 0u;
+  std::chrono::steady_clock::time_point m_hazeRefLogTime = {};
   // Restarts of the reference since the last [HazeRef] line: by camera cut, and by key change with the
   // first key word that changed.
   uint32_t m_hazeRefCutRestarts = 0u;

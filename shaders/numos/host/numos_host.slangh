@@ -624,7 +624,7 @@ void numosApplyAerialPerspective(
 vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs args, out float fogT)
 {
 #ifdef ATMOSPHERE_AVAILABLE
-  return hazeFarFog(dirYUp, startWorld, endWorld, args, AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut,
+  return hazeFarFog(dirYUp, startWorld, endWorld, args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut,
                     AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, fogT);
 #else
   fogT = exp(-min(hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args), 80.0f));
@@ -651,7 +651,7 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
   const float lengthKm = min(numosWorldToAirKm(min(lengthWorld, 3.0e38f), args), kHazeInfiniteKm);
   return hazeSegment(originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir, args,
-                     AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut, AtmosphereSkyViewSampler,
+                     AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereSkyViewSampler,
                      AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
 #else
   return vec3(0.0f);

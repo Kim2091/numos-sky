@@ -34,6 +34,9 @@ Texture2D<float4> transmittanceLutInput;
 layout(binding = HAZE_LIT_MULTISCATTERING_INPUT)
 Texture2D<float4> multiscatteringLutInput;
 
+layout(binding = HAZE_LIT_SKY_VIEW_INPUT)
+Texture2D<float4> skyViewLutInput;
+
 layout(binding = HAZE_LIT_LUT_SAMPLER)
 SamplerState lutSampler;
 
@@ -89,7 +92,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
                                       excess);
   const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
   const vec3 sun = hazeSunAtmosphere(m, args, transmittanceLutInput, lutSampler, cloudT);
-  const vec3 sky = hazeSkyAt(m, args, multiscatteringLutInput, lutSampler);
+  const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, lutSampler);
   vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
 
   // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.

@@ -125,6 +125,8 @@ NUMOS_SETTING(bool, hazeReferenceShadows, true, "rtx.atmosphere.hazeReferenceSha
   "Reference haze: trace shadow rays against the scene for the sun, the sky and the scattered light. Off grades the unshadowed v3 haze.")
 NUMOS_SETTING(int32_t, hazeReferenceMaxBounces, 16, "rtx.atmosphere.hazeReferenceMaxBounces", 1, 64, 0,
   "Reference haze: the most scattering events along one light path in the fog. 1 is single scattering. Above 4 the path continues with Russian roulette.")
+NUMOS_SETTING(int32_t, hazeReferenceLights, 0, "rtx.atmosphere.hazeReferenceLights", 0, 2, 0,
+  "Reference haze: which lights reach the haze in Reference mode, in the reference and in the v3 haze it is graded against, to grade them one at a time. 0: All, 1: Sun Only, 2: Sky Only. Local lights and ambient light are unaffected.")
 NUMOS_SETTING(int32_t, hazeReferenceSteps, 32, "rtx.atmosphere.hazeReferenceSteps", 4, 256, 0,
   "Reference haze: march steps per pixel per frame along the view ray, jittered every frame.")
 NUMOS_SETTING(int32_t, hazeGlowTileMaxCount, 8, "rtx.atmosphere.hazeGlowTileMaxCount", 0, 64, 0,

@@ -12,6 +12,7 @@
 #include "night_gain.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -1348,6 +1349,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeRefShadows = m_settings.hazeReferenceShadows ? 1u : 0u;
     args.hazeRefMaxBounces = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceMaxBounces, 1, 64));
     args.hazeRefSteps = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceSteps, 4, 256));
+    // Reference Lights grades v3 against the reference one light at a time, so it acts in Reference mode only.
+    args.hazeRefLights = args.apHazeMode == 2u ? static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceLights, 0, 2)) : 0u;
     // Local lights (lib/haze_v3_lights.slangh). The legacy lighting pass keeps 16 lights per cluster.
     const bool hazeV3 = args.apHazeMode != 0u;
     args.apLightClusterCap = hazeV3 ? AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER : 16u;
@@ -2700,6 +2703,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindConstants(HAZE_LIT_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
     rec.bindTexture(HAZE_LIT_TRANSMITTANCE_INPUT, m_transmittanceLut);
     rec.bindTexture(HAZE_LIT_MULTISCATTERING_INPUT, m_multiscatteringLut);
+    rec.bindTexture(HAZE_LIT_SKY_VIEW_INPUT, m_skyViewLut);
     rec.bindSampler(HAZE_LIT_LUT_SAMPLER, lutSampler);
     rec.bindTexture(HAZE_LIT_CLOUD_SHADOW_MAP, m_cloudShadowMap);
     rec.bindSampler(HAZE_LIT_CLOUD_SAMPLER, cloudSampler);
@@ -2744,6 +2748,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   push(&args.apHazeMode, sizeof(uint32_t) * 3u);       // mode, test medium, test emission
   push(&args.hazeRefShadows, sizeof(uint32_t) * 3u);   // shadows, bounces, steps
   push(&args.fogAnisotropy, sizeof(float));
+  push(&args.hazeRefLights, sizeof(uint32_t));
   // The fog content from the droplet phase to the rolling fog's fade, and the volume count. Not the scattering
   // orders: the reference computes every order itself, so they can be fitted against one accumulation.
   // The rolling fog's wind offset moves every frame, so it restarts the accumulation only while rolling fog is on.
@@ -2817,8 +2822,9 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   }
 }
 
-// Logs the reference against v3 and the closed form over the probe grid ([HazeRef] lines), at most
-// every 60 frames. Luminance errors are summed over the probes, so dark probes weigh little.
+// Logs the reference against v3 and the closed form over the probe grid ([HazeRef] lines), every 60 frames
+// or every second, whichever comes first. Luminance errors are summed over the probes, so dark probes weigh little.
+// The line ends with the settings v3 is graded at and the fog's layer, which no restart counter shows.
 void Renderer::Impl::readHazeReferenceProbes(PassRecorder& rec) {
   constexpr size_t kCount = size_t(HAZE_REF_PROBES_X) * HAZE_REF_PROBES_Y;
   std::vector<float> probes(kCount * HAZE_REF_PROBE_FLOATS);
@@ -2830,10 +2836,13 @@ void Renderer::Impl::readHazeReferenceProbes(PassRecorder& rec) {
       fresh = true;
     }
   }
-  if (!fresh || m_inputs.frameIndex - m_hazeRefLogFrame < 60u) {
+  const auto now = std::chrono::steady_clock::now();
+  if (!fresh || (m_inputs.frameIndex - m_hazeRefLogFrame < 60u && now - m_hazeRefLogTime < std::chrono::seconds(1))) {
     return;
   }
   m_hazeRefLogFrame = m_inputs.frameIndex;
+  m_hazeRefLogTime = now;
+  const AtmosphereArgs args = getAtmosphereArgs();
   auto lum = [](const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
   double ref[2] = {}, v3[2] = {}, diff[2] = {}, closed = 0.0, closedDiff = 0.0, worst = 0.0;
   uint32_t n[2] = {}, nonFinite = 0u, frames = 0u;
@@ -2868,7 +2877,11 @@ void Renderer::Impl::readHazeReferenceProbes(PassRecorder& rec) {
                  c[5], ") closed=(", c[6], ",", c[7], ",", c[8], ") orders=", m_settings.hazeFogOctaves, " a=",
                  m_settings.hazeFogOctaveScatter, " b=", m_settings.hazeFogOctaveExtinction, " c=",
                  m_settings.hazeFogOctaveAnisotropy, " restarts: cut=", m_hazeRefCutRestarts, " key=",
-                 m_hazeRefKeyRestarts, " word=", m_hazeRefKeyWord));
+                 m_hazeRefKeyRestarts, " word=", m_hazeRefKeyWord, " diffusion=", args.hazeFogDiffusion, " bounces=",
+                 args.hazeRefMaxBounces, " lights=", args.hazeRefLights, " fog: sigma=", args.fogExtinctionPerKm,
+                 "/km H=", args.fogScaleHeightKm, "km base=", args.fogBaseAltitudeKm, "km albedo=", args.fogAlbedo,
+                 " g=", args.fogAnisotropy, " droplet=", args.hazeDropletWeight, " camAlt=", args.apCameraAltitudeKm,
+                 "km sunY=", args.sunDirection.y));
   m_hazeRefCutRestarts = 0u;
   m_hazeRefKeyRestarts = 0u;
 }

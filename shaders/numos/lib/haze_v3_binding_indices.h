@@ -21,6 +21,7 @@
 #define HAZE_LIT_SHAPING_ATLAS           12
 #define HAZE_LIT_SHAPING_SAMPLER         13
 #define HAZE_LIT_VOLUMES                 14
+#define HAZE_LIT_SKY_VIEW_INPUT          15
 
 // haze_v3_integrate: cumulative in-scatter and optical-depth residual per column.
 #define HAZE_INTEGRATE_ATMOSPHERE_ARGS   0

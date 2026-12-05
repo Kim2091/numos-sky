@@ -483,6 +483,10 @@ struct AtmosphereArgs {
   float hazeRollOffsetZ;
   uint  hazeVolumeCount;             // local fog volumes in the volume buffer (HazeFogVolume)
   float hazeFogDiffusion;            // gain on the fog's diffuse sun and sky light (0: the orders' octaves only)
+  uint  hazeRefLights;               // which lights the haze takes, in v3 and the reference (kHazeLights*)
+  uint  padHaze3;
+  uint  padHaze4;
+  uint  padHaze5;
 
 };
 
