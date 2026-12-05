@@ -494,7 +494,7 @@ NUMOS_SETTING(float, cloudCirrusNoiseSeed, 1.0f, "rtx.atmosphere.cloudCirrusNois
 NUMOS_SETTING(float, cloudCirrusHaloStrength, 1.0f, "rtx.atmosphere.cloudCirrusHaloStrength", 0.0f, NUMOS_NO_MAX, 0,
   "The pale ring ice crystals draw 22 degrees from the sun or moon, red on its inner edge, with darker sky just inside it. It shows only where there is cirrus, so broken streaks give a broken ring. 0 removes it.")
 // Diag branch only (not for release).
-NUMOS_SETTING(bool, diagHazeRayCount, false, "rtx.atmosphere.diagHazeRayCount", NUMOS_NO_MIN, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,
+NUMOS_SETTING(bool, diagHazeRayCount, false, "rtx.atmosphere.diagHazeRayCount", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Diag: counts the near-field haze rays per frame by kind and logs [HazeRays] twice a second. Also logs [GroundDiag].")
 
 NUMOS_MOON_SETTING(bool, enabled, false, "enabled", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
