@@ -3295,6 +3295,7 @@ namespace {
   constexpr float  kGroundHoldMoveMeters = 0.5f;   // the camera counts as moving once this far (true metres) from
                                                    // where the level last followed the field
   constexpr float  kGroundOutputMetersPerSecond = 4.0f; // fastest the level in force moves (true metres)
+  constexpr double kGroundMoveFollowSeconds = 1.0; // after each 0.5 m step the level keeps following this long
   constexpr float  kGroundEyeHeightMeters = 1.7f;  // indoors: the floor is this far below the camera
   constexpr float  kGroundVisibilitySlack = 0.02f; // a probe hit is hidden if a blocker lies in front of its last 2 %
 
@@ -3460,7 +3461,9 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
         const float step = kGroundOutputMetersPerSecond * unitsPerMeter * dt;
         m_groundOutputYUp += std::min(std::max(height - m_groundOutputYUp, -step), step);
         if (moving) {
+          // A walk moves 0.5 m in several frames: keep following for a second after each step.
           m_groundHoldAnchorYUp = anchorYUp;
+          m_groundSettleUntil = std::max(m_groundSettleUntil, now + kGroundMoveFollowSeconds);
         }
       }
       m_groundOutputValid = true;
