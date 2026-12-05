@@ -32,7 +32,7 @@ struct AerialPerspectiveLight {
   // 1 = fade the in-scatter to zero at influenceRadius with (1 - (d/R)^2)^2
   // (rtx.atmosphere.aerialPerspectiveLocalLightWindow); 0 = the plain inverse-square tail.
   float falloffWindow;
-  // The host's shaping (gobo) for this light (haze v3, step 1.4): its layer in the light shaping atlas,
+  // The host's shaping (gobo) for this light (haze v3): its layer in the light shaping atlas,
   // -1 without. The layer maps directions in the cone's frame: x along shapingTangent, y along
   // cross(coneAxis, shapingTangent), both as tan(angle) / tan(cone half-angle), onto [-1, 1].
   float shapingLayer;

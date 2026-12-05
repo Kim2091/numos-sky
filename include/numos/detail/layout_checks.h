@@ -264,7 +264,7 @@ static_assert(offsetof(AtmosphereArgs, hazeRollOffsetX) == 1704, "AtmosphereArgs
 static_assert(offsetof(AtmosphereArgs, hazeRollOffsetY) == 1708, "AtmosphereArgs::hazeRollOffsetY offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeRollOffsetZ) == 1712, "AtmosphereArgs::hazeRollOffsetZ offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeVolumeCount) == 1716, "AtmosphereArgs::hazeVolumeCount offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padHaze2) == 1720, "AtmosphereArgs::padHaze2 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeFogDiffusion) == 1720, "AtmosphereArgs::hazeFogDiffusion offset differs from the shader");
 static_assert(sizeof(AtmosphereArgs) >= 1724, "AtmosphereArgs is smaller than the shader layout");
 
 // MoonParams: 12 members, 96 bytes in the shader layout

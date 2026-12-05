@@ -62,7 +62,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
   }
 
   const vec2 uv = (vec2(threadId) + 0.5f) / vec2(args.apFarSizeX, args.apFarSizeY);
-  const vec3 dirYUp = apFarUvToDirection(uv);
+  const vec3 dirYUp = apFarUvToDirection(uv, args);
   const vec3 dirWorld = normalize(atmosphereYUpToWorld(dirYUp, args.isZUp != 0u, args.flipUpAxis != 0u));
 
   // Past the top of the atmosphere there is nothing left to integrate; below the datum the march
@@ -88,7 +88,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
     if (c < chunk && slice < slices) {
       const float startKm = slice == 0u ? 0.0f : apFarSliceToKm(float(slice) / float(slices), args);
       const float endKm = apFarSliceToKm(float(slice + 1u) / float(slices), args);
-      // Haze v3 reads the column out to infinity against the sky (the identity of amendment A3), so
+      // Haze v3 reads the column out to infinity against the sky (the full-identity check), so
       // its long far slices take more steps.
       const uint steps = args.apHazeMode != 0u ? kStepsPerSliceV3 : kStepsPerSlice;
       const float stepKm = (min(endKm, exitKm) - startKm) / float(steps);

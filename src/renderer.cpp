@@ -1346,7 +1346,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeTestEmissionPerKm = std::max(m_settings.hazeTestEmission, 0.0f);
     args.hazeRefFrame = 0u;  // set per dispatch by dispatchHazeV3
     args.hazeRefShadows = m_settings.hazeReferenceShadows ? 1u : 0u;
-    args.hazeRefMaxBounces = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceMaxBounces, 1, 16));
+    args.hazeRefMaxBounces = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceMaxBounces, 1, 64));
     args.hazeRefSteps = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceSteps, 4, 256));
     // Local lights (lib/haze_v3_lights.slangh). The legacy lighting pass keeps 16 lights per cluster.
     const bool hazeV3 = args.apHazeMode != 0u;
@@ -1363,11 +1363,12 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeGoboCount = shapingAtlas ? m_inputs.lightShapingLayers : 0u;
     args.hazeGoboAtlasSize = shapingAtlas ? std::max(m_inputs.lightShapingSize, 1u) : 1u;
 
-    // Step 1.5: fog content. Scattering orders (A11) for the sun and lamps.
+    // Fog content. The fog's scattering orders for the sun and lamps.
     args.hazeFogOctaves = static_cast<uint32_t>(std::clamp(m_settings.hazeFogOctaves, 1, 4));
     args.hazeOctaveScatter = std::clamp(m_settings.hazeFogOctaveScatter, 0.0f, 1.0f);
     args.hazeOctaveExtinction = std::clamp(m_settings.hazeFogOctaveExtinction, 0.0f, 1.0f);
     args.hazeOctaveAnisotropy = std::clamp(m_settings.hazeFogOctaveAnisotropy, 0.0f, 1.0f);
+    args.hazeFogDiffusion = std::clamp(m_settings.hazeFogDiffusion, 0.0f, 4.0f);
     // Droplet phase: the HG + Draine fit of Jendersie and d'Eon (2023) for droplet diameters of 5-50 um.
     args.hazeDropletWeight = -1.0f;
     args.hazeDropletGHg = 0.0f;
@@ -1383,7 +1384,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // Interior cells (FrameInputs::interior): no sun, sky or atmosphere, and none of the exterior's height
     // fog (the host may hold its last exterior weather indoors). The interior's own fog is even through the
     // room, and its ambient light stands in for the light bounced around it, in the fog's colour. The
-    // ambient's scale is a placeholder until the game's interior fog colour is calibrated (Phase M).
+    // ambient's scale is a placeholder until the game's interior fog colour is calibrated.
     args.hazeInterior = 0u;
     args.hazeAmbientR = args.hazeAmbientG = args.hazeAmbientB = 0.0f;
     if (args.apHazeMode != 0u && m_inputs.interior) {
@@ -2735,7 +2736,6 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     key.resize(at + bytes / sizeof(uint32_t));
     std::memcpy(key.data() + at, data, bytes);
   };
-  push(&m_inputs.camera.worldToView, sizeof(m_inputs.camera.worldToView));
   push(&m_inputs.camera.viewToProjection, sizeof(m_inputs.camera.viewToProjection));
   push(&args.sunDirection, sizeof(args.sunDirection));
   push(&args.sunIlluminance, sizeof(args.sunIlluminance));
@@ -2744,12 +2744,35 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   push(&args.apHazeMode, sizeof(uint32_t) * 3u);       // mode, test medium, test emission
   push(&args.hazeRefShadows, sizeof(uint32_t) * 3u);   // shadows, bounces, steps
   push(&args.fogAnisotropy, sizeof(float));
-  // The 1.5 fields from the droplet phase to the volume count. Not the scattering orders: the reference
-  // computes every order itself, so they can be fitted against one accumulation.
-  push(&args.hazeDropletWeight, sizeof(uint32_t) * 16u);
+  // The fog content from the droplet phase to the rolling fog's fade, and the volume count. Not the scattering
+  // orders: the reference computes every order itself, so they can be fitted against one accumulation.
+  // The rolling fog's wind offset moves every frame, so it restarts the accumulation only while rolling fog is on.
+  push(&args.hazeDropletWeight, sizeof(uint32_t) * 12u);
+  if (args.hazeRollTurbulence > 0.0f || args.hazeRollPatchiness > 0.0f) {
+    push(&args.hazeRollOffsetX, sizeof(float) * 3u);
+  }
+  push(&args.hazeVolumeCount, sizeof(uint32_t));
   const float dims[2] = { float(width), float(height) };
   push(dims, sizeof(dims));
-  if (key != m_hazeRefKey || m_inputs.cameraCut) {
+  // The camera is compared with a tolerance: a game's free camera standing still still moves its view matrix in
+  // the last bits every frame. 1e-4 is about 0.006 degrees on the axes, and the position may move half a world unit.
+  const float* view = reinterpret_cast<const float*>(&m_inputs.camera.viewToWorld);
+  bool cameraMoved = false;
+  for (int i = 0; i < 16; ++i) {
+    const bool translation = (i % 4 == 3) || i >= 12;
+    cameraMoved = cameraMoved || !(std::abs(view[i] - m_hazeRefView[i]) <= (translation ? 0.5f : 1e-4f));
+  }
+  if (cameraMoved || key != m_hazeRefKey || m_inputs.cameraCut) {
+    std::memcpy(m_hazeRefView, view, sizeof(m_hazeRefView));
+    if (m_inputs.cameraCut) {
+      ++m_hazeRefCutRestarts;
+    } else if (cameraMoved) {
+      ++m_hazeRefKeyRestarts;
+      m_hazeRefKeyWord = ~0u;
+    } else if (key.size() == m_hazeRefKey.size()) {
+      ++m_hazeRefKeyRestarts;
+      m_hazeRefKeyWord = uint32_t(std::mismatch(key.begin(), key.end(), m_hazeRefKey.begin()).first - key.begin());
+    }
     m_hazeRefKey = key;
     m_hazeRefFrames = 0u;
   }
@@ -2844,7 +2867,10 @@ void Renderer::Impl::readHazeReferenceProbes(PassRecorder& rec) {
                  " nonFinite=", nonFinite, " centre ref=(", c[0], ",", c[1], ",", c[2], ") v3=(", c[3], ",", c[4], ",",
                  c[5], ") closed=(", c[6], ",", c[7], ",", c[8], ") orders=", m_settings.hazeFogOctaves, " a=",
                  m_settings.hazeFogOctaveScatter, " b=", m_settings.hazeFogOctaveExtinction, " c=",
-                 m_settings.hazeFogOctaveAnisotropy));
+                 m_settings.hazeFogOctaveAnisotropy, " restarts: cut=", m_hazeRefCutRestarts, " key=",
+                 m_hazeRefKeyRestarts, " word=", m_hazeRefKeyWord));
+  m_hazeRefCutRestarts = 0u;
+  m_hazeRefKeyRestarts = 0u;
 }
 
 void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {

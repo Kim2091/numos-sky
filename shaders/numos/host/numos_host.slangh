@@ -62,6 +62,9 @@
 //       Air in-scatter and RGB transmittance from the camera along any direction (far field + fog).
 //   numosAirSegment(...), numosAirMedium(...)
 //       The air as a participating medium for secondary rays: a lit segment, or sigma_s / sigma_t.
+//   numosHazeSegment(...)
+//       The v3 haze along a segment that starts anywhere (a mirror's reflected ray, an indirect ray):
+//       in-scatter and RGB transmittance over the mean medium. Used while rtx.atmosphere.hazeMode is v3.
 //   numosFroxelCenterWorld(...), numosFroxelViewDirection(...)
 //       Froxel grid geometry, for hosts that write FrameOutputs::apLightInjection.
 //   numosWorldToKm / numosKmToWorld / numosWorldToKmYUp / numosKmYUpToWorld / numosWorldToCloudKm
@@ -609,13 +612,14 @@ void numosApplyAerialPerspective(
 // the opacity-fraction lookup, and its transmittance is exact per pixel (hazeNearLookup). Sky and
 // surface pixels go through the same evaluation and numosApplyAir's laying-over; past the range, the
 // fog is closed form and the far field is the far LUT, as for legacy, but without the clear zone and
-// the near field's carried visibility. No local lights yet: v3 has no glow.
+// the near field's carried visibility. Local lights add their per-pixel glow.
 //
 // `hazeReference` is the reference mode's accumulation (FrameOutputs::hazeReference: in-scatter sum,
 // sample count). When `useReference` is set and the reference holds samples at the pixel, its
 // in-scatter replaces the near field's; the transmittance stays the exact one, which is what the
-// reference's medium has in Phase 1.
-// The fog past the froxel range (2.8, step 1.3): lit as the froxels light it, from the point's own
+// reference's medium has while the fog is unshadowed.
+
+// The fog past the froxel range: lit as the froxels light it, from the point's own
 // sun, sky and cloud shadow (hazeFarFog). Returns the in-scatter; fogT its transmittance.
 vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs args, out float fogT)
 {
@@ -624,6 +628,32 @@ vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereAr
                     AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, fogT);
 #else
   fogT = exp(-min(hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args), 80.0f));
+  return vec3(0.0f);
+#endif
+}
+
+// The v3 haze along a segment of a secondary ray (hazeSegment): from originWorld along dirWorld (unit
+// length) for lengthWorld world units, which may be infinite for a ray that reached the sky.
+// `nodes` (1 or 2) sets how many points light the fog. `includeAir` adds the air's own in-scatter and
+// extinction, which the sky radiance of a ray that missed already holds.
+// Returns the in-scatter toward the origin in NUMOS radiance (pre-exposed, as FrameOutputs::radianceScale).
+// Returns 0 with transmittance 1 when v3 haze is off.
+vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, float lengthWorld, uint nodes,
+                      bool includeAir, out vec3 transmittance)
+{
+  transmittance = vec3(1.0f);
+  if (!hazeV3Active(args) || !(lengthWorld > 0.0f))
+  {
+    return vec3(0.0f);
+  }
+#ifdef ATMOSPHERE_AVAILABLE
+  const vec3 originRel = numosWorldToAirKmYUp(originWorld - args.cameraPosition, args);
+  const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
+  const float lengthKm = min(numosWorldToAirKm(min(lengthWorld, 3.0e38f), args), kHazeInfiniteKm);
+  return hazeSegment(originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir, args,
+                     AtmosphereTransmittanceLut, AtmosphereMultiscatteringLut, AtmosphereSkyViewSampler,
+                     AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
+#else
   return vec3(0.0f);
 #endif
 }
@@ -820,7 +850,7 @@ float numosHazeGateError(
   return worst;
 }
 
-// Step 1.3 checks (debug views 935-937). Each returns a signed relative luminance difference.
+// Far-field checks (debug views 935-937). Each returns a signed relative luminance difference.
 
 // The analytic envelope from the camera against the froxel result at the pixel's depth inside the
 // range (or at the range for the sky): the far LUT's air from 0 to t behind the far fog from 0 to t,
@@ -903,7 +933,7 @@ float numosHazeProfileStep(
   return worstSigned / max(luminance[3], 1e-6f);
 }
 
-// The full identity (amendment A3, step 1.3): a black surface at infinite distance against the sky
+// The full identity: a black surface at infinite distance against the sky
 // composite along the same ray. The sky input stands for the sky behind the cloud; the cloud over the
 // pixel is laid over both, so an overcast sky exercises the cloud's share.
 float numosHazeFullIdentityError(

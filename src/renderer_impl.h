@@ -339,7 +339,13 @@ struct Renderer::Impl {
   bool     m_hazeRefProbePending[kHazeRefProbeSlots] = {};
   uint32_t m_hazeRefFrames = 0u;
   uint32_t m_hazeRefLogFrame = 0u;
-  // Step 1.5: local fog volumes (buildHazeVolumes) and the rolling fog's wind displacement (haze km, Y-up).
+  // Restarts of the reference since the last [HazeRef] line: by camera cut, and by key change with the
+  // first key word that changed.
+  uint32_t m_hazeRefCutRestarts = 0u;
+  uint32_t m_hazeRefKeyRestarts = 0u;
+  uint32_t m_hazeRefKeyWord = 0u;
+  float    m_hazeRefView[16] = {};  // the camera the reference accumulates for (viewToWorld)
+  // Local fog volumes (buildHazeVolumes) and the rolling fog's wind displacement (haze km, Y-up).
   Buffer   m_hazeVolumeBuffer;
   uint32_t m_hazeVolumeCount = 0u;
   double   m_hazeRollOffsetKm[3] = { 0.0, 0.0, 0.0 };

@@ -3,7 +3,7 @@
 
 #pragma once
 
-// Haze v3, local lights (plan 2.5, step 1.4): closed-form light over a view segment, the spot cone
+// Haze v3, local lights: closed-form light over a view segment, the spot cone
 // clip, the host's light shaping (gobo) atlas, and the per-pixel glow window.
 //
 // A light's in-scatter along a ray segment is integrated in equiangular space (Kulla and Fajardo

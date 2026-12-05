@@ -7,7 +7,7 @@
 
 NUMOS_SHARED_BEGIN
 
-// Haze v3 local fog volume (2.2, step 1.5): a box, sphere or ellipsoid with soft edges and its own
+// Haze v3 local fog volume: a box, sphere or ellipsoid with soft edges and its own
 // medium, built on the CPU from the host's FogVolume list (Renderer::Impl::buildHazeVolumes). Shared
 // with C++, 16-byte aligned.
 struct HazeFogVolume {

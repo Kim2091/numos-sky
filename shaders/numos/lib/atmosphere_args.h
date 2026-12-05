@@ -453,7 +453,7 @@ struct AtmosphereArgs {
   uint  hazeRefShadows;           // reference: 1 traces shadow rays against the host TLAS
   uint  hazeRefMaxBounces;        // reference: scattering events per path, 1 = single scattering
   uint  hazeRefSteps;             // reference: view-ray march steps per pixel and frame
-  // Step 1.4: local lights in the haze (lib/haze_v3_lights.slangh).
+  // Local lights in the v3 haze (lib/haze_v3_lights.slangh).
   uint  apLightClusterCap;           // lights one cull cluster keeps: 16 legacy, 32 v3 (<= MAX_LIGHTS_PER_CLUSTER)
   uint  hazeGlowTileCap;             // lights one screen tile's per-pixel glow list keeps under v3; 0 = no glow
   uint  hazeLightTaps;               // quadrature taps per light and froxel segment: 3 at High, 2 below
@@ -461,8 +461,8 @@ struct AtmosphereArgs {
   float hazeFroxelWidthPerDistance;  // a froxel's width over its distance from the camera
   uint  hazeGoboCount;               // layers of the host's light shaping atlas in use (0: no gobo)
   uint  hazeGoboAtlasSize;           // the atlas's layer size in texels (top mip)
-  // Step 1.5: fog content (lib/haze_v3.slangh).
-  uint  hazeFogOctaves;              // fog scattering orders for the sun and lamps (A11); 1 = single scattering
+  // The v3 haze's fog content (lib/haze_v3.slangh).
+  uint  hazeFogOctaves;              // fog scattering orders for the sun and lamps; 1 = single scattering
   float hazeOctaveScatter;           // each order's scattering relative to the order before
   float hazeOctaveExtinction;        // each order's optical depth toward the light relative to the order before
   float hazeOctaveAnisotropy;        // each order's anisotropy relative to the order before
@@ -482,7 +482,7 @@ struct AtmosphereArgs {
   float hazeRollOffsetY;
   float hazeRollOffsetZ;
   uint  hazeVolumeCount;             // local fog volumes in the volume buffer (HazeFogVolume)
-  uint  padHaze2;
+  float hazeFogDiffusion;            // gain on the fog's diffuse sun and sky light (0: the orders' octaves only)
 
 };
 

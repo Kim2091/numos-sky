@@ -16,8 +16,8 @@
 //   * the light scattered more than once in the fog: a random walk (delta tracking against the fog's
 //     majorant) with the same two estimates at every scattering event, up to hazeReferenceMaxBounces
 //     events, with Russian roulette from the fifth.
-// The camera's transmittance to each step is the mean profile's closed form, exact for the Phase 1
-// medium. Light the walk carries back from a surface is not counted (the bounce term comes later).
+// The camera's transmittance to each step is the mean profile's closed form times the excess optical
+// depth (volumes, rolling fog) of the steps before it. Light the walk carries back from a surface is not counted.
 // Without HAZE_TRACE_SCENE (no host TLAS) nothing is occluded.
 //
 // The probe grid (HAZE_REF_PROBES_*) records, per probe pixel, the reference, the v3 froxel lookup
@@ -139,7 +139,7 @@ vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, A
     const vec3 skyDir = hazeUniformSphere(rng);
     if (hazeRefVisible(worldPos, toWorld(skyDir, args))) {
       const vec3 sky = sampleSkyViewLutForRay(skyDir, skyViewLutInput, lutSampler)
-                     * hazeFogTransmittanceOut(m.fogAltitudeKm, skyDir, args);
+                     * hazeFogSkyTransmittance(m.fogAltitudeKm, skyDir, args);
       result += sky * hazePhaseScattering(s, viewDirYUp, skyDir, args) * (4.0f * kPi);
     }
   }

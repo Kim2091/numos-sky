@@ -468,21 +468,38 @@ vec3 apFarAirVisibility(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> 
 // Far-field LUT
 // ============================================================================
 
-// Same parameterization as the sky-view LUT (sampleSkyViewLutForRay): absolute azimuth, and a
-// square-root latitude that concentrates texels at the horizon.
-vec2 apFarDirectionToUv(vec3 dirYUp) {
+// A square-root latitude that concentrates texels at the horizon, as the sky-view LUT's
+// (sampleSkyViewLutForRay). The legacy haze takes the absolute azimuth.
+// The v3 haze (apHazeMode != 0) takes the azimuth from the sun's, square-root packed toward it, so the
+// Mie lobe around a low sun spans many texels (about 0.04 degrees at the sun, 5.6 opposite it).
+// The sun's azimuth then sits at u = 0.5 and the seam at u = 0 / 1 lies opposite the sun.
+float apFarSunAzimuth(AtmosphereArgs args) {
+  return atan2(args.sunDirection.z, args.sunDirection.x);
+}
+
+vec2 apFarDirectionToUv(vec3 dirYUp, AtmosphereArgs args) {
   const float elevation = asin(clamp(dirYUp.y, -1.0f, 1.0f));
+  const float v = sign(elevation) * sqrt(abs(elevation) / (kPi * 0.5f)) * 0.5f + 0.5f;
   float azimuth = atan2(dirYUp.z, dirYUp.x);
+  if (args.apHazeMode != 0u) {
+    float delta = azimuth - apFarSunAzimuth(args);
+    delta -= 2.0f * kPi * floor((delta + kPi) / (2.0f * kPi));
+    return vec2(0.5f + 0.5f * sign(delta) * sqrt(min(abs(delta) / kPi, 1.0f)), v);
+  }
   if (azimuth < 0.0f) {
     azimuth += 2.0f * kPi;
   }
-  return vec2(azimuth / (2.0f * kPi), sign(elevation) * sqrt(abs(elevation) / (kPi * 0.5f)) * 0.5f + 0.5f);
+  return vec2(azimuth / (2.0f * kPi), v);
 }
 
-vec3 apFarUvToDirection(vec2 uv) {
+vec3 apFarUvToDirection(vec2 uv, AtmosphereArgs args) {
   const float x = uv.y * 2.0f - 1.0f;
   const float elevation = sign(x) * x * x * (kPi * 0.5f);
-  const float azimuth = uv.x * 2.0f * kPi;
+  float azimuth = uv.x * 2.0f * kPi;
+  if (args.apHazeMode != 0u) {
+    const float s = uv.x * 2.0f - 1.0f;
+    azimuth = apFarSunAzimuth(args) + sign(s) * s * s * kPi;
+  }
   return vec3(cos(elevation) * cos(azimuth), sin(elevation), cos(elevation) * sin(azimuth));
 }
 
@@ -512,7 +529,7 @@ vec3 evalAerialPerspectiveFar(vec3 dirYUp, float distanceKm, AtmosphereArgs args
     return vec3(0.0f);
   }
   const vec2 slice = apCumulativeSliceCoord(apFarKmToSlice(distanceKm, args), args.apFarSlices);
-  const vec3 uvw = vec3(apFarDirectionToUv(dirYUp), slice.x);
+  const vec3 uvw = vec3(apFarDirectionToUv(dirYUp, args), slice.x);
   transmittance = lerp(vec3(1.0f), saturate(apSampleFarWrapped(farTransmittance, lutSampler, uvw).rgb), slice.y);
   return max(apSampleFarWrapped(farScatter, lutSampler, uvw).rgb, vec3(0.0f)) * slice.y;
 }
