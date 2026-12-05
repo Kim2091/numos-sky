@@ -143,6 +143,11 @@ number for a whole map.
   km above the camera to 4 km below it, from points of an R2 sequence spread over a disc of 3 sigma
   around the camera with a density falling as 1 / r. Hosts that know their terrain can add
   `FrameInputs::groundPoints` (or use them alone, without a TLAS).
+- *Only what the camera sees*: a probe hit counts only inside the cone around the camera's forward that
+  holds the frustum, with nothing in the TLAS between the camera and the hit (a second ray). A host's TLAS
+  holds what its frame drew: outside the frustum, or behind other geometry, the street or roof above may be
+  culled, and the probe falls to the terrain or river bed below, which the low quantile took for the ground
+  and which changed with every turn of the camera (haze redesign PT-22).
 - *Readback*: the hits come back through a three-slot readback ring (`IGpu::readBuffer`, which never
   blocks) a few frames later. Each slot keeps the render-to-world offset of the frame that cast it,
   so the hits land in world coordinates even under a moving world origin or the camera-world
@@ -164,6 +169,13 @@ number for a whole map.
   rises. The only time dependence is a place's measurement improving: a new cell's weight fades in
   over 4 s and a refined estimate moves at most 20 NUMOS m/s. Within 2 s of a camera cut (load,
   teleport) both apply at once.
+- *The level in force* follows the field only while the camera moves (half a true metre from where it last
+  followed) or within 10 s of a cut, at most 4 true metres per second; standing still it is held, and a
+  re-measurement (a new `groundSmoothingMeters`, which discards the field) glides instead of jumping. The level
+  used is never above the camera's feet (1.7 true metres below the camera).
+- *Interiors* (`FrameInputs::interior`): nothing is measured. The level is the floor the camera entered at
+  (1.7 true metres below it), lowered as the camera goes down, so it is never above the camera. The field
+  is discarded on leaving.
 - *A different world*: when the cloud anchor jumps (`cloudAnchorCutKm`: a teleport, a load, an interior
   or another worldspace) or the host sets `FrameInputs::worldChanged`, the field is discarded (cells and
   session mean) and probes still in flight are dropped: places at the same coordinates can be unrelated

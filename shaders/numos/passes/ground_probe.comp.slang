@@ -10,6 +10,13 @@
 // hit, whatever it is: roofs and canopies are rejected later by the CPU's low per-cell statistic.
 // A miss (nothing loaded there, or the start point is inside a mountain) writes w = 0.
 //
+// With `validate`, a hit counts only where the camera sees it, inside the cone around its forward that
+// holds the frustum and with nothing in the TLAS between the camera and the hit. The host's TLAS holds
+// what the frame drew: geometry outside the frustum or hidden behind other geometry may be missing
+// (frustum and occlusion culling), and a probe there falls through to whatever lies below (terrain
+// under a street, a river bed), which the low quantile then takes for the ground and which changed
+// with every turn of the camera. Rejected hits write w = 0.25 (counted as misses).
+//
 // Dispatched only with a host TLAS (FrameInputs::opaqueTlas).
 
 #include "numos/lib/atmosphere_common.slangh"
@@ -54,5 +61,33 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   query.TraceRayInline(sceneTlas, kRayFlags, OBJECT_MASK_OPAQUE, ray);
   query.Proceed();
   const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-  probeHits[i] = hit ? float4(origin + down * query.CommittedRayT(), 1.0f) : float4(origin, 0.0f);
+  if (!hit) {
+    probeHits[i] = float4(origin, 0.0f);
+    return;
+  }
+  const vec3 point = origin + down * query.CommittedRayT();
+  if (probeArgs.validate != 0u) {
+    const vec3 toPoint = point - probeArgs.originWorld;
+    const float distance = length(toPoint);
+    const vec3 direction = toPoint / max(distance, 1e-6f);
+    bool seen = dot(direction, probeArgs.forwardWorld) >= probeArgs.cosViewCone;
+    if (seen) {
+      RayDesc view;
+      view.Origin = probeArgs.originWorld;
+      view.Direction = direction;
+      view.TMin = 0.0f;
+      view.TMax = distance * (1.0f - probeArgs.visibilitySlack);
+      static const uint kViewFlags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE
+                                   | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+      RayQuery<kViewFlags> viewQuery;
+      viewQuery.TraceRayInline(sceneTlas, kViewFlags, OBJECT_MASK_OPAQUE, view);
+      viewQuery.Proceed();
+      seen = viewQuery.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+    }
+    if (!seen) {
+      probeHits[i] = float4(point, 0.25f);
+      return;
+    }
+  }
+  probeHits[i] = float4(point, 1.0f);
 }
