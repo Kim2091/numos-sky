@@ -508,6 +508,14 @@ struct Renderer::Impl {
   double          m_groundFastUntil = -1.0;
   float           m_groundLevelWorldUnits = 0.0f;  // engine units along its up axis
   bool            m_groundLevelMeasured = false;
+  // The level in force (Y-up world units) and how it follows the field (updateGroundLevel): held while
+  // the camera stands still, rate-limited while it moves, frozen indoors.
+  float           m_groundOutputYUp = 0.0f;
+  bool            m_groundOutputValid = false;
+  Vector3         m_groundHoldAnchorYUp { 0.0f, 0.0f, 0.0f };  // where the output last followed the field
+  double          m_groundSettleUntil = -1.0;  // after a cut or world change the output follows freely until then
+  bool            m_groundInterior = false;    // last frame was inside an interior cell
+  float           m_groundInteriorYUp = 0.0f;  // the floor the camera entered the interior at
 
   CloudAnchor m_cloudAnchor;
   Vector3 m_cloudHostWorldOrigin { 0.0f, 0.0f, 0.0f };

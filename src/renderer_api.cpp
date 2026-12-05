@@ -57,6 +57,10 @@ void Renderer::Impl::beginFrame(IGpu& gpu, const FrameInputs& inputs) {
   if (inputs.weather) {
     applyWeather(*inputs.weather, m_settings);
   }
+  // Indoors (FrameInputs::interior) layer 2, a deck that follows the ground or the camera, would fill the room.
+  if (inputs.interior) {
+    m_settings.cloudLayer2Enable = false;
+  }
   applyQualityLevel();
   PassRecorder rec(gpu);
   updateFrame(rec, inputs.deltaSeconds);

@@ -122,6 +122,11 @@ struct FrameInputs {
   // does not imply it.
   bool     worldChanged = false;
 
+  // The camera is inside an interior cell (a room with no sky of its own). The host may keep its last exterior
+  // weather indoors so leaving does not flash; with this set NUMOS still drops what has no place indoors:
+  // cloud layer 2, a ground-hugging deck that would sit inside the room.
+  bool     interior = false;
+
   // Camera. `camera` is the shader constant block NUMOS binds; makeCamera() builds one from plain
   // matrices for hosts that have no such struct. Positions are in render space (world units).
   // Matrices are column-major (element (row r, column c) at m[c * 4 + r]) and act on column vectors.
