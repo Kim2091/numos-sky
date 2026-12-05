@@ -145,8 +145,8 @@ NUMOS_SETTING(float, hazeFogOctaveExtinction, 0.5f, "rtx.atmosphere.hazeFogOctav
   "v3 haze: how much of the fog between a point and the light each scattering order sees, relative to the order before. Lower values let the higher orders reach deeper into thick fog.")
 NUMOS_SETTING(float, hazeFogOctaveAnisotropy, 0.5f, "rtx.atmosphere.hazeFogOctaveAnisotropy", 0.0f, 1.0f, 0,
   "v3 haze: each scattering order's forward scattering relative to the order before. Light scattered many times loses its direction.")
-NUMOS_SETTING(float, hazeFogDiffusion, 0.0f, "rtx.atmosphere.hazeFogDiffusion", 0.0f, 4.0f, 0,
-  "v3 haze: light diffusing through thick fog. Sun and sky light the fog scatters many times is not lost but spreads down through the layer, so deep fog stays bright under a bright sky. 1 is the two-stream estimate; 0 leaves the sun to the scattering orders and loses the scattered sky light. Needs more than one Fog Scattering Order. Local lights keep the orders.")
+NUMOS_SETTING(float, hazeFogDiffusion, 0.95f, "rtx.atmosphere.hazeFogDiffusion", 0.0f, 4.0f, 0,
+  "v3 haze: light diffusing through thick fog. Sun and sky light the fog scatters many times is not lost but spreads down through the layer, so deep fog stays bright under a bright sky. 1 is the two-stream estimate, and the default 0.95 matches the reference best in deep fog seen from the ground; 0 leaves the sun to the scattering orders and loses the scattered sky light. Needs more than one Fog Scattering Order. Local lights keep the orders.")
 NUMOS_SETTING(float, fogDropletSizeMicrons, 0.0f, "rtx.atmosphere.fogDropletSizeMicrons", 0.0f, 50.0f, 0,
   "v3 haze: the fog's droplet diameter in micrometers, from 5 to 50, which sets how it scatters light: small droplets give a soft glow, large ones a strong forward glow and a halo around the sun and lamps. 0 uses Fog Anisotropy instead.")
 NUMOS_SETTING(float, hazeInteriorFogVisibilityMeters, 0.0f, "rtx.atmosphere.hazeInteriorFogVisibilityMeters", 0.0f, NUMOS_NO_MAX, 0,
