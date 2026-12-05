@@ -22,6 +22,7 @@
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
+#include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/multiscattering_lut_binding_indices.h"
 #include "numos/lib/sky_view_lut_binding_indices.h"
 #include "numos/lib/transmittance_lut_binding_indices.h"
@@ -187,6 +188,10 @@ struct Renderer::Impl {
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
+  // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
+  void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
+  void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4]);
+  void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
   void cacheCloudPlacementBakeInputs();
@@ -314,6 +319,23 @@ struct Renderer::Impl {
   Texture  m_apHiddenDepth;         // the tile depth's maximum over the columns a froxel's readers reach
   Texture  m_apTileDepth[2];       // per froxel column: the deepest surface of its screen tile (paired with the history)
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
+  // Haze v3 volumes (the plan's section 2.3). Lit medium and integrated are live. The rest are
+  // allocated with their final shapes and hold their "off" values until their phase writes them.
+  Texture  m_hazeLitMedium;
+  Texture  m_hazeIntegrated;
+  Texture  m_hazeSunShadow[2];     // R16F, cleared to 1 (unshadowed)
+  Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
+  Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0
+  Texture  m_hazeParticles;        // binding slot only: 1x1x1, cleared to 0
+  // Reference mode: accumulation (rgb sum, a frames) at render resolution, and the probe readback.
+  Texture  m_hazeRefAccumulation;
+  Buffer   m_hazeRefProbes;
+  static constexpr uint32_t kHazeRefProbeSlots = 3u;
+  Buffer   m_hazeRefProbeReadback[kHazeRefProbeSlots];
+  bool     m_hazeRefProbePending[kHazeRefProbeSlots] = {};
+  uint32_t m_hazeRefFrames = 0u;
+  uint32_t m_hazeRefLogFrame = 0u;
+  std::vector<uint32_t> m_hazeRefKey;  // what the accumulation depends on; any change restarts it
   uint32_t m_apHistoryIndex = 0u;  // the pair holding the latest result
   // The aux volume the outputs name: the latest result, or the spare one holding its filtered copy.
   uint32_t m_apAuxOutputIndex = 0u;

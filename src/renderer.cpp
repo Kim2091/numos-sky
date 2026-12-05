@@ -1337,6 +1337,23 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       static_cast<int>(AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)));
     args.apUpsampleDepthTolerance = std::clamp(m_settings.aerialPerspectiveUpsampleDepthTolerance, 0.0f, 1.0f);
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
+
+    // Haze v3 (lib/haze_v3.slangh). One phase function near and far, so the far LUT's Mie lobe is not
+    // clamped either. Until the measured ground is repaired, the fog stands on the ground under the
+    // player's feet: the camera's height less the eye height.
+    args.apHazeMode = active ? static_cast<uint32_t>(std::clamp(m_settings.hazeMode, 0, 2)) : 0u;
+    args.hazeTestMedium = static_cast<uint32_t>(std::clamp(m_settings.hazeTestMedium, 0, 3));
+    args.hazeTestEmissionPerKm = std::max(m_settings.hazeTestEmission, 0.0f);
+    args.hazeRefFrame = 0u;  // set per dispatch by dispatchHazeV3
+    args.hazeRefShadows = m_settings.hazeReferenceShadows ? 1u : 0u;
+    args.hazeRefMaxBounces = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceMaxBounces, 1, 16));
+    args.hazeRefSteps = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceSteps, 4, 256));
+    if (args.apHazeMode != 0u) {
+      args.aerialPerspectiveMieAnisotropyMax = 1.0f;
+      if (m_settings.hazeGroundFromCamera) {
+        args.apCameraAltitudeKm = std::max(m_settings.hazeEyeHeightWorldUnits, 0.0f) / std::max(args.apWorldUnitsPerKm, 1e-6f);
+      }
+    }
   }
 
   // Cloud layer 2: a stratiform layer marched and lit like layer 1. Off by
@@ -2254,7 +2271,7 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
       BufferUsage::Structured, sizeof(AerialPerspectiveLight) * 64u));
     m_apLightCapacity = 64u;
   }
-  if (args.apLocalLightCount != 0u) {
+  if (args.apLocalLightCount != 0u && args.apHazeMode == 0u) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Light Cull");
     rec.bindConstants(AP_CULL_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
     rec.bindConstants(AP_CULL_CAMERA, &m_inputs.camera, sizeof(Camera));
@@ -2298,6 +2315,14 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
 
   // Covers the cull pass's clusters and the host's linear view Z write.
   rec.barrier();
+
+  if (args.apHazeMode != 0u) {
+    // The host's linear view Z is at the render resolution. Without it the 1x1 stand-in is read.
+    const uint32_t width = linearViewZ != 0 ? std::max(m_inputs.renderWidth, 1u) : 1u;
+    const uint32_t height = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
+    dispatchHazeV3(rec, depth, width, height, surfaceArgs);
+    return;
+  }
 
   // ---- tile depth: the deepest surface of every column's screen tile ----
   // Paired with the lighting history: the spare one keeps the previous frame's.
@@ -2418,6 +2443,207 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   m_apHistoryIndex = current;
   m_apHistoryValid = true;
   m_apLastFrame = m_apNearFrame;
+}
+
+void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height,
+                                           bool reference) {
+  const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+  const float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+  const Texture& lit = m_hazeLitMedium;
+  if (!(lit.isValid() && lit.desc.width == grid.x && lit.desc.height == grid.y && lit.desc.depth == grid.z)) {
+    const uint32_t halfX = (grid.x + 1u) / 2u;
+    const uint32_t halfY = (grid.y + 1u) / 2u;
+    replaceTexture(rec, m_hazeLitMedium, createTexture(rec, "Haze v3 Lit Medium", TextureType::Tex3D,
+      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+    replaceTexture(rec, m_hazeIntegrated, createTexture(rec, "Haze v3 Integrated", TextureType::Tex3D,
+      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeSunShadow[i], createTexture(rec, "Haze v3 Sun Shadow", TextureType::Tex3D,
+        Format::R16Float, grid.x, grid.y, grid.z, 1));
+      rec.gpu().clearTexture(m_hazeSunShadow[i].handle, one);
+    }
+    for (uint32_t i = 0; i < 3; ++i) {
+      replaceTexture(rec, m_hazeShare[i], createTexture(rec, "Haze v3 Remainder Share", TextureType::Tex3D,
+        Format::RGBA16Float, halfX, halfY, grid.z, 1));
+      rec.gpu().clearTexture(m_hazeShare[i].handle, one);
+    }
+    replaceTexture(rec, m_hazeAirLight, createTexture(rec, "Haze v3 Air Light", TextureType::Tex3D,
+      Format::RGBA16Float, halfX, halfY, grid.z, 1));
+    rec.gpu().clearTexture(m_hazeAirLight.handle, zero);
+    if (!m_hazeParticles.isValid()) {
+      replaceTexture(rec, m_hazeParticles, createTexture(rec, "Haze v3 Particles", TextureType::Tex3D,
+        Format::RGBA16Float, 1, 1, 1, 1));
+      rec.gpu().clearTexture(m_hazeParticles.handle, zero);
+    }
+  }
+  if (!reference) {
+    return;
+  }
+  const Texture& acc = m_hazeRefAccumulation;
+  if (!(acc.isValid() && acc.desc.width == width && acc.desc.height == height)) {
+    replaceTexture(rec, m_hazeRefAccumulation, createTexture(rec, "Haze v3 Reference Accumulation", TextureType::Tex2D,
+      Format::RGBA32Float, width, height, 1, 1));
+    m_hazeRefFrames = 0u;
+  }
+  if (!m_hazeRefProbes.isValid()) {
+    const size_t bytes = sizeof(float) * HAZE_REF_PROBES_X * HAZE_REF_PROBES_Y * HAZE_REF_PROBE_FLOATS;
+    replaceBuffer(rec, m_hazeRefProbes, createBuffer(rec, "Haze v3 Reference Probes", BufferUsage::Structured, bytes));
+    for (Buffer& readback : m_hazeRefProbeReadback) {
+      replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Reference Probe Readback", BufferUsage::Readback, bytes));
+    }
+  }
+}
+
+// Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
+// in dispatchPostDepth, as the sampling rule and the reference read this frame's linear view Z.
+void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height,
+                                    const float surfaceArgs[4]) {
+  AtmosphereArgs args = m_apNearArgs;
+  const ApGrid grid = m_apNearGrid;
+  const bool reference = args.apHazeMode == 2u;
+  ensureHazeV3Resources(rec, grid, width, height, reference);
+  const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+  const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
+
+  {
+    GpuZone inner(rec.gpu(), "Haze v3 Lit Medium");
+    rec.bindConstants(HAZE_LIT_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(HAZE_LIT_CAMERA, &m_inputs.camera, sizeof(Camera));
+    rec.bindTexture(HAZE_LIT_LINEAR_VIEW_Z, depth);
+    rec.bindConstants(HAZE_LIT_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
+    rec.bindTexture(HAZE_LIT_TRANSMITTANCE_INPUT, m_transmittanceLut);
+    rec.bindTexture(HAZE_LIT_MULTISCATTERING_INPUT, m_multiscatteringLut);
+    rec.bindSampler(HAZE_LIT_LUT_SAMPLER, lutSampler);
+    rec.bindTexture(HAZE_LIT_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+    rec.bindSampler(HAZE_LIT_CLOUD_SAMPLER, cloudSampler);
+    rec.bindTexture(HAZE_LIT_OUTPUT, m_hazeLitMedium);
+    rec.setPass(PassId::haze_v3_lit_medium);
+    rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
+  }
+  rec.barrier();
+  {
+    GpuZone inner(rec.gpu(), "Haze v3 Integrate");
+    rec.bindConstants(HAZE_INTEGRATE_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(HAZE_INTEGRATE_CAMERA, &m_inputs.camera, sizeof(Camera));
+    rec.bindTexture(HAZE_INTEGRATE_LIT_MEDIUM, m_hazeLitMedium);
+    rec.bindTexture(HAZE_INTEGRATE_OUTPUT, m_hazeIntegrated);
+    rec.setPass(PassId::haze_v3_integrate);
+    rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
+  }
+  rec.barrier();
+  if (!reference) {
+    return;
+  }
+
+  // The accumulation restarts whenever anything it depends on changes: the camera, the light, the
+  // medium and the reference's own settings.
+  // Compared as bits: a float comparison would take -0 for 0 and never match a NaN.
+  std::vector<uint32_t> key;
+  auto push = [&](const void* data, size_t bytes) {
+    const size_t at = key.size();
+    key.resize(at + bytes / sizeof(uint32_t));
+    std::memcpy(key.data() + at, data, bytes);
+  };
+  push(&m_inputs.camera.worldToView, sizeof(m_inputs.camera.worldToView));
+  push(&m_inputs.camera.viewToProjection, sizeof(m_inputs.camera.viewToProjection));
+  push(&args.sunDirection, sizeof(args.sunDirection));
+  push(&args.sunIlluminance, sizeof(args.sunIlluminance));
+  push(&args.apCameraAltitudeKm, sizeof(float));
+  push(&args.fogExtinctionPerKm, sizeof(float) * 6u);  // the height fog's six fields
+  push(&args.apHazeMode, sizeof(uint32_t) * 3u);       // mode, test medium, test emission
+  push(&args.hazeRefShadows, sizeof(uint32_t) * 3u);   // shadows, bounces, steps
+  const float dims[2] = { float(width), float(height) };
+  push(dims, sizeof(dims));
+  if (key != m_hazeRefKey || m_inputs.cameraCut) {
+    m_hazeRefKey = key;
+    m_hazeRefFrames = 0u;
+  }
+  args.hazeRefFrame = m_hazeRefFrames;
+  m_hazeRefFrames = std::min(m_hazeRefFrames + 1u, 1u << 20);
+
+  readHazeReferenceProbes(rec);
+  {
+    GpuZone inner(rec.gpu(), "Haze v3 Reference");
+    const bool traced = m_inputs.opaqueTlas != 0;
+    rec.bindConstants(HAZE_REF_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(HAZE_REF_CAMERA, &m_inputs.camera, sizeof(Camera));
+    rec.bindTexture(HAZE_REF_LINEAR_VIEW_Z, depth);
+    rec.bindConstants(HAZE_REF_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
+    rec.bindTexture(HAZE_REF_TRANSMITTANCE_INPUT, m_transmittanceLut);
+    rec.bindTexture(HAZE_REF_MULTISCATTERING_INPUT, m_multiscatteringLut);
+    rec.bindTexture(HAZE_REF_SKY_VIEW_INPUT, m_skyViewLut);
+    rec.bindSampler(HAZE_REF_LUT_SAMPLER, lutSampler);
+    rec.bindTexture(HAZE_REF_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+    rec.bindSampler(HAZE_REF_CLOUD_SAMPLER, cloudSampler);
+    rec.bindTexture(HAZE_REF_INTEGRATED, m_hazeIntegrated);
+    rec.bindTexture(HAZE_REF_ACCUMULATION, m_hazeRefAccumulation);
+    rec.bindBuffer(HAZE_REF_PROBES, m_hazeRefProbes);
+    if (traced) {
+      rec.bindAccelerationStructure(HAZE_REF_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
+    }
+    rec.setPass(traced ? PassId::haze_v3_reference_traced : PassId::haze_v3_reference);
+    rec.dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+  }
+  rec.barrier();
+  for (uint32_t i = 0; i < kHazeRefProbeSlots; ++i) {
+    if (!m_hazeRefProbePending[i]) {
+      rec.gpu().copyBuffer(m_hazeRefProbeReadback[i].handle, 0, m_hazeRefProbes.handle, 0,
+                           sizeof(float) * HAZE_REF_PROBES_X * HAZE_REF_PROBES_Y * HAZE_REF_PROBE_FLOATS);
+      m_hazeRefProbePending[i] = true;
+      break;
+    }
+  }
+}
+
+// Logs the reference against v3 and the closed form over the probe grid ([HazeRef] lines), at most
+// every 60 frames. Luminance errors are summed over the probes, so dark probes weigh little.
+void Renderer::Impl::readHazeReferenceProbes(PassRecorder& rec) {
+  constexpr size_t kCount = size_t(HAZE_REF_PROBES_X) * HAZE_REF_PROBES_Y;
+  std::vector<float> probes(kCount * HAZE_REF_PROBE_FLOATS);
+  bool fresh = false;
+  for (uint32_t i = 0; i < kHazeRefProbeSlots; ++i) {
+    if (m_hazeRefProbePending[i] && rec.gpu().readBuffer(m_hazeRefProbeReadback[i].handle, probes.data(),
+                                                         probes.size() * sizeof(float))) {
+      m_hazeRefProbePending[i] = false;
+      fresh = true;
+    }
+  }
+  if (!fresh || m_inputs.frameIndex - m_hazeRefLogFrame < 60u) {
+    return;
+  }
+  m_hazeRefLogFrame = m_inputs.frameIndex;
+  auto lum = [](const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+  double ref[2] = {}, v3[2] = {}, diff[2] = {}, closed = 0.0, closedDiff = 0.0, worst = 0.0;
+  uint32_t n[2] = {}, nonFinite = 0u, frames = 0u;
+  for (size_t p = 0; p < kCount; ++p) {
+    const float* e = &probes[p * HAZE_REF_PROBE_FLOATS];
+    frames = std::max(frames, uint32_t(e[9]));
+    if (e[10] != 0.0f) {
+      ++nonFinite;
+      continue;
+    }
+    const int sky = e[11] != 0.0f ? 1 : 0;
+    const double r = lum(e);
+    const double v = lum(e + 3);
+    ref[sky] += r;
+    v3[sky] += v;
+    diff[sky] += std::abs(v - r);
+    ++n[sky];
+    closed += lum(e + 6);
+    closedDiff += std::abs(r - lum(e + 6));
+    if (r > 1e-6) {
+      worst = std::max(worst, std::abs(v - r) / r);
+    }
+  }
+  auto pct = [](double a, double b) { return b > 0.0 ? 100.0 * a / b : 0.0; };
+  const float* c = &probes[(kCount / 2 + HAZE_REF_PROBES_X / 2) * HAZE_REF_PROBE_FLOATS];
+  logInfo(format("[HazeRef] frames=", frames, " surface: n=", n[0], " ref=", float(n[0] ? ref[0] / n[0] : 0.0),
+                 " v3=", float(n[0] ? v3[0] / n[0] : 0.0), " err=", float(pct(diff[0], ref[0])),
+                 "% sky: n=", n[1], " ref=", float(n[1] ? ref[1] / n[1] : 0.0), " v3=", float(n[1] ? v3[1] / n[1] : 0.0),
+                 " err=", float(pct(diff[1], ref[1])), "% worstProbe=", float(100.0 * worst),
+                 "% closedErr=", float(pct(closedDiff, closed)), "% closed=", float(closed / double(kCount)),
+                 " nonFinite=", nonFinite, " centre ref=(", c[0], ",", c[1], ",", c[2], ") v3=(", c[3], ",", c[4], ",",
+                 c[5], ") closed=(", c[6], ",", c[7], ",", c[8], ")"));
 }
 
 void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
@@ -4224,7 +4450,9 @@ void Renderer::Impl::publishOutputs() {
   o.cloudRender = m_cloudCirrusThisFrame ? m_cloudCirrusRT.handle
                 : m_cloudDenoisedThisFrame ? m_cloudDenoisedRT.handle : m_cloudRenderRT.handle;
   o.cloudDepth = m_cloudDepthRT.handle;
-  o.apNearScatter = m_apNearScatter.handle;
+  const bool hazeV3 = o.args.apHazeMode != 0u && m_hazeIntegrated.isValid();
+  o.apNearScatter = hazeV3 ? m_hazeIntegrated.handle : m_apNearScatter.handle;
+  o.hazeReference = o.args.apHazeMode == 2u && m_hazeRefAccumulation.isValid() ? m_hazeRefAccumulation.handle : 0;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;

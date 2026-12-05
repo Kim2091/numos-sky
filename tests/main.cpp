@@ -302,7 +302,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 41);
+  CHECK(passCount() == 45);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -321,6 +321,7 @@ public:
   std::unordered_set<GpuHandle> live;
   size_t created = 0;
   size_t dispatches = 0;
+  std::vector<uint32_t> passes;  // every dispatch's pass, in order
   static constexpr GpuHandle kRing = 1;  // the host's constant ring, not NUMOS's to destroy
 
   bool known(GpuHandle h) const { return h == 0 || h == kRing || live.count(h) != 0; }
@@ -338,6 +339,7 @@ public:
   void uploadTexture(GpuHandle t, uint32_t, const void*, size_t) override { CHECK(t != 0 && known(t)); }
   void dispatch(const DispatchDesc& d) override {
     ++dispatches;
+    passes.push_back(d.pass);
     CHECK(d.pass < passCount() && d.bindingCount == passInfo(d.pass).bindingCount);
     for (uint32_t i = 0; i < d.bindingCount; ++i) {
       CHECK(d.bindings[i].slot == passInfo(d.pass).bindings[i].slot);
@@ -436,6 +438,53 @@ static void testGpuLifetime() {
   }
   renderer.releaseGpuResources(gpu);
   CHECK(gpu.live.size() == 1);
+}
+
+// The v3 haze and its reference with no scene TLAS (a host without ray tracing): v3 traces no rays at all,
+// and the reference falls back to its untraced variant. Every binding is live (LifetimeGpu), the composite's
+// near-field input is the integrated haze volume, and everything is released.
+static void testHazeNoTlas() {
+  for (int mode = 1; mode <= 2; ++mode) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();  // host-owned linear view Z
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = mode;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 1.0f / 60.0f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.hostUnitsPerMeter = 1.0f;
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      in.opaqueTlas = 0;
+      renderer.beginFrame(gpu, in);
+      renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    }
+    auto count = [&](PassId p) { return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p)); };
+    CHECK(count(PassId::haze_v3_lit_medium) == 4 && count(PassId::haze_v3_integrate) == 4);
+    CHECK(count(PassId::haze_v3_reference_traced) == 0);
+    CHECK(count(PassId::haze_v3_reference) == (mode == 2 ? 4 : 0));
+    // No v2 near-field pass runs under v3.
+    CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
+    const FrameOutputs& o = renderer.outputs();
+    CHECK(o.apNearScatter != 0 && gpu.live.count(o.apNearScatter) == 1);
+    CHECK((o.hazeReference != 0) == (mode == 2));
+    CHECK(o.args.apHazeMode == uint32_t(mode));
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
 }
 
 // World Scale is one similarity transform at the host boundary: a scene shrunk by k in game units,
@@ -1388,6 +1437,7 @@ int main(int argc, char** argv) {
   testWeather();
   testSeed();
   testGpuLifetime();
+  testHazeNoTlas();
   testWorldScaleInvariance();
   testGroundField();
   testGroundLevel();

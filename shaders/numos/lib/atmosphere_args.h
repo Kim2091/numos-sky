@@ -445,6 +445,16 @@ struct AtmosphereArgs {
   float fogMultiScatterB;
   float padFogMs;
 
+  // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh). 0 legacy, 1 v3, 2 reference.
+  uint  apHazeMode;
+  uint  hazeTestMedium;           // kHazeTest*: a test medium replaces the atmosphere and the fog
+  float hazeTestEmissionPerKm;    // test medium 3: emitted radiance per km
+  uint  hazeRefFrame;             // reference: frames accumulated before this one (0 = restart)
+  uint  hazeRefShadows;           // reference: 1 traces shadow rays against the host TLAS
+  uint  hazeRefMaxBounces;        // reference: scattering events per path, 1 = single scattering
+  uint  hazeRefSteps;             // reference: view-ray march steps per pixel and frame
+  uint  padHaze0;
+
 };
 
 NUMOS_SHARED_END

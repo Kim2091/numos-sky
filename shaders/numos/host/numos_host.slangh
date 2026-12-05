@@ -83,6 +83,7 @@
 #include "numos/lib/atmosphere_common.slangh"
 #include "numos/lib/atmosphere_sky.slangh"
 #include "numos/lib/aerial_perspective_lights.slangh"
+#include "numos/lib/haze_v3.slangh"
 
 // ============================================================================
 // Aerial perspective (docs/aerial-perspective-v2.md)
@@ -598,6 +599,178 @@ void numosApplyAerialPerspective(
                                       viewDistance, airInScatter, airTransmittance)
                    * args.apDebugRadianceScale;
   }
+}
+
+// ============================================================================
+// Haze v3 composite (rtx.atmosphere.hazeMode 1 and 2)
+// ============================================================================
+// The near field is read from the integrated haze volume (FrameOutputs::apNearScatter under v3) with
+// the opacity-fraction lookup, and its transmittance is exact per pixel (hazeNearLookup). Sky and
+// surface pixels go through the same evaluation and numosApplyAir's laying-over; past the range, the
+// fog is closed form and the far field is the far LUT, as for legacy, but without the clear zone and
+// the near field's carried visibility. No local lights yet: v3 has no glow.
+//
+// `hazeReference` is the reference mode's accumulation (FrameOutputs::hazeReference: in-scatter sum,
+// sample count). When `useReference` is set and the reference holds samples at the pixel, its
+// in-scatter replaces the near field's; the transmittance stays the exact one, which is what the
+// reference's medium has in Phase 1.
+NumosAirComposite numosEvaluateHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  out vec3 v3NearInScatter)
+{
+  const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
+  const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
+  const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
+  const vec3 dirYUp = normalize(worldToAtmosphereYUp(ray.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0u));
+  const float rangeDistance = args.apFroxelRange / forwardPerDistance;
+  const bool inside = !primaryMiss && viewDistance * forwardPerDistance <= args.apFroxelRange;
+  const float nearDistance = inside ? viewDistance : rangeDistance;
+
+  const HazeNear near = hazeNearLookup(hazeIntegrated, apSampler, args, screenUV, dirYUp, forwardPerDistance,
+                                       nearDistance);
+  v3NearInScatter = near.inScatter;
+
+  NumosAirComposite c;
+  c.nearS = near.inScatter;
+  c.nearT = near.transmittance;
+  if (useReference && args.apHazeMode == kHazeModeReference)
+  {
+    const vec4 reference = hazeReference.Load(int3(pixelCoordinate, 0));
+    if (reference.a > 0.0f)
+    {
+      c.nearS = reference.rgb / reference.a;
+    }
+  }
+  c.farSRange = vec3(0.0f);
+  c.invFarTRange = vec3(1.0f);
+  c.fogS = vec3(0.0f);
+  c.fogT = 1.0f;
+  c.airS = vec3(0.0f);
+  c.airT = vec3(1.0f);
+  c.dirYUp = dirYUp;
+  c.edgeVisibility = vec2(1.0f);
+  if (inside)
+  {
+    c.mode = kNumosAirNear;
+    return c;
+  }
+
+  c.mode = primaryMiss ? kNumosAirMiss : kNumosAirBeyond;
+  vec3 farTRange;
+  c.farSRange = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(rangeDistance, args), args,
+                                         apFarScatter, apFarTransmittance, apSampler, farTRange);
+  c.invFarTRange = 1.0f / max(farTRange, vec3(1e-4f));
+  c.fogT = exp(-hazeFogOpticalDepth(dirYUp, rangeDistance, primaryMiss ? 1e30f : viewDistance, args));
+  c.fogS = numosFarFogRadiance(dirYUp, args) * (1.0f - c.fogT);
+  if (!primaryMiss)
+  {
+    vec3 farT;
+    const vec3 farS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(viewDistance, args), args,
+                                               apFarScatter, apFarTransmittance, apSampler, farT);
+    c.airS = max(farS - c.farSRange, vec3(0.0f)) * c.invFarTRange;
+    c.airT = saturate(farT * c.invFarTRange);
+  }
+  return c;
+}
+
+// The haze v3 composite over `radianceOutput` (see numosApplyAerialPerspective for the arguments).
+// airInScatter and airTransmittance report what it laid over the pixel; v3NearInScatter is the real-time
+// near field's in-scatter at the pixel even when the reference replaced it, for the error view.
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  airInScatter = vec3(0.0f);
+  airTransmittance = vec3(1.0f);
+  v3NearInScatter = vec3(0.0f);
+  if (args.apFroxelSizeX == 0u || hostSkyOverride)
+  {
+    return;
+  }
+  const NumosAirComposite c = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, useReference,
+                                                apFarScatter, apFarTransmittance, apSampler, pixelCoordinate,
+                                                primaryMiss, viewDistance, v3NearInScatter);
+  numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter,
+                airTransmittance);
+}
+
+// The near-field truncation identity (the haze gate): the sky composite along the pixel's ray equals the
+// composite of a surface standing at the near range whose radiance is what the sky composite lets in from
+// beyond the range. Checked twice, with `skyRadiance` behind the cloud and with a black sky (the cloud
+// alone), so an overcast sky exercises the cloud's share. Returns the larger relative difference.
+float numosHazeGateError(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  vec3 skyRadiance)
+{
+  const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
+  const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
+  const float rangeDistance = args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
+  vec3 unused;
+  const NumosAirComposite sky = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, false, apFarScatter,
+                                                  apFarTransmittance, apSampler, pixelCoordinate, true, 0.0f, unused);
+  // Just inside the range, so the surface takes the near-field branch.
+  const NumosAirComposite surface = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, false,
+                                                      apFarScatter, apFarTransmittance, apSampler, pixelCoordinate,
+                                                      false, rangeDistance * (1.0f - 1e-5f), unused);
+  const vec3 weight = volumeAttenuation * radianceThroughput;
+  const float cloudOpacity = saturate(cloudOverPixel.a);
+  const vec3 cloudBeyond = max(cloudOverPixel.rgb - cloudOpacity * sky.farSRange * radianceThroughput, vec3(0.0f))
+                         * sky.invFarTRange;
+  float worst = 0.0f;
+  for (uint i = 0u; i < 2u; ++i)
+  {
+    const vec3 input = i == 0u ? skyRadiance : cloudOverPixel.rgb;
+    vec3 skyOut = input;
+    vec3 inScatter;
+    vec3 transmittance;
+    numosApplyAir(sky, volumeAttenuation, radianceThroughput, cloudOverPixel, skyOut, inScatter, transmittance);
+    // What the miss branch lets in from beyond the range: the fog past it, the sky behind it, the cloud.
+    const vec3 skyBeyond = max(input - cloudOverPixel.rgb - (1.0f - cloudOpacity) * sky.farSRange * radianceThroughput,
+                               vec3(0.0f)) * sky.invFarTRange;
+    vec3 surfaceOut = sky.fogS * (1.0f - cloudOpacity) * weight + sky.fogT * skyBeyond + cloudBeyond;
+    numosApplyAir(surface, volumeAttenuation, radianceThroughput, vec4(0.0f), surfaceOut, inScatter, transmittance);
+    const float reference = max(max(skyOut.r, max(skyOut.g, skyOut.b)), 1e-6f);
+    const vec3 d = abs(surfaceOut - skyOut);
+    worst = max(worst, max(d.r, max(d.g, d.b)) / reference);
+  }
+  return worst;
 }
 
 // Medium coefficients at a world position, per world unit: for hosts with their own integrator.

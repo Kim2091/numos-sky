@@ -209,6 +209,10 @@ struct FrameOutputs {
   // distance in world units, 1e30 where the tile sees the sky. The near-field composite's
   // depth-aware upsample reads it (the numosApplyAerialPerspective overload that takes apTileDepth).
   GpuHandle apTileDepth = 0;
+  // Haze v3 reference mode (Texture2D, RGBA32F, render resolution): per pixel, the reference's summed
+  // in-scatter over the near field in rgb and the frames summed in a. 0 outside the reference mode.
+  // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh).
+  GpuHandle hazeReference = 0;
   GpuHandle cloudNvdfSdf = 0, cloudDetailNoise3D = 0; // for debug views
   // Samplers.
   GpuHandle skyViewSampler = 0;     // linear, clamp

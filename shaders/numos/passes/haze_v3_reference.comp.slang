@@ -1,0 +1,295 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+//!variant haze_v3_reference.comp
+//!variant haze_v3_reference_traced.comp
+//!>       HAZE_TRACE_SCENE
+//!end-variants
+
+// Haze v3, reference mode (rtx.atmosphere.hazeMode 2): per pixel, a jittered march along the view
+// ray to the visible surface or the froxel range, accumulated over frames while the camera stands
+// still. At every step:
+//   * the sun, through a shadow ray (hazeReferenceShadows) and the medium's closed-form column;
+//   * the sky, through one uniformly sampled direction with its own shadow ray and fog column;
+//   * the light scattered more than once in the fog: a random walk (delta tracking against the fog's
+//     majorant) with the same two estimates at every scattering event, up to hazeReferenceMaxBounces
+//     events, with Russian roulette from the fifth.
+// The camera's transmittance to each step is the mean profile's closed form, exact for the Phase 1
+// medium. Light the walk carries back from a surface is not counted (the bounce term comes later).
+// Without HAZE_TRACE_SCENE (no host TLAS) nothing is occluded.
+//
+// The probe grid (HAZE_REF_PROBES_*) records, per probe pixel, the reference, the v3 froxel lookup
+// for the same span and, for the test slab, the closed-form single scattering, for the renderer to
+// read back and log.
+
+#include "numos/lib/haze_v3.slangh"
+#include "numos/lib/haze_v3_binding_indices.h"
+#include "numos/util/instance_definitions.h"   // OBJECT_MASK_OPAQUE
+
+layout(binding = HAZE_REF_ATMOSPHERE_ARGS)
+ConstantBuffer<AtmosphereArgs> atmosphereArgs;
+
+layout(binding = HAZE_REF_CAMERA)
+ConstantBuffer<Camera> atmosphereCamera;
+
+layout(binding = HAZE_REF_LINEAR_VIEW_Z)
+Texture2D<float> sceneLinearViewZ;
+
+layout(binding = HAZE_REF_SURFACE_ARGS)
+ConstantBuffer<ApSurfaceArgs> surfaceArgs;
+
+layout(binding = HAZE_REF_TRANSMITTANCE_INPUT)
+Texture2D<float4> transmittanceLutInput;
+
+layout(binding = HAZE_REF_MULTISCATTERING_INPUT)
+Texture2D<float4> multiscatteringLutInput;
+
+layout(binding = HAZE_REF_SKY_VIEW_INPUT)
+Texture2D<float4> skyViewLutInput;
+
+layout(binding = HAZE_REF_LUT_SAMPLER)
+SamplerState lutSampler;
+
+layout(binding = HAZE_REF_CLOUD_SHADOW_MAP)
+Texture3D<float2> cloudShadowMap;
+
+layout(binding = HAZE_REF_CLOUD_SAMPLER)
+SamplerState cloudSampler;
+
+layout(binding = HAZE_REF_INTEGRATED)
+Texture3D<float4> integrated;
+
+layout(binding = HAZE_REF_ACCUMULATION, rgba32f)
+RWTexture2D<float4> accumulation;
+
+layout(binding = HAZE_REF_PROBES)
+RWStructuredBuffer<float> probes;
+
+#if defined(HAZE_TRACE_SCENE)
+layout(binding = HAZE_REF_ACCELERATION_STRUCTURE)
+RaytracingAccelerationStructure sceneTlas;
+#endif
+
+// The walk's longest free flight, in haze km. Fog beyond it contributes nothing measurable.
+static const float kHazeRefMaxFlightKm = 4.0f;
+static const uint kHazeRefRouletteFrom = 4u;
+
+// Distance to the first opaque hit within tMax (world units), or -1. No face culling: a one-sided
+// shell blocks from both sides.
+float hazeRefFirstHit(vec3 origin, vec3 direction, float tMax) {
+#if defined(HAZE_TRACE_SCENE)
+  if (atmosphereArgs.hazeRefShadows == 0u) {
+    return -1.0f;
+  }
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.0f;
+  ray.TMax = tMax;
+  static const uint kRayFlags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH
+    | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+  RayQuery<kRayFlags> query;
+  query.TraceRayInline(sceneTlas, kRayFlags, OBJECT_MASK_OPAQUE, ray);
+  query.Proceed();
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : -1.0f;
+#else
+  return -1.0f;
+#endif
+}
+
+bool hazeRefVisible(vec3 origin, vec3 direction) {
+  return hazeRefFirstHit(origin, direction, 1e30f) < 0.0f;
+}
+
+vec3 toWorld(vec3 dirYUp, AtmosphereArgs args) {
+  return normalize(atmosphereYUpToWorld(dirYUp, args.isZUp != 0u, args.flipUpAxis != 0u));
+}
+
+// Light toward `viewDirYUp` (the direction the light leaves in, reversed) at a medium point, per unit
+// of the components' scattering: sun and one sky sample, each shadowed. `fogOnly` restricts the
+// scattering to the fog (scattering events of the walk).
+vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, AtmosphereArgs args, inout uint rng) {
+  HazeMedium s = m;
+  if (fogOnly) {
+    s.rayleighScattering = vec3(0.0f);
+    s.mieScattering = vec3(0.0f);
+  }
+  const vec3 sunDir = normalize(args.sunDirection);
+  const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
+  vec3 result = vec3(0.0f);
+  if (sunDir.y > -0.2f && hazeRefVisible(worldPos, toWorld(sunDir, args))) {
+    result += hazeSunAt(m, args, transmittanceLutInput, lutSampler, cloudT)
+            * hazePhaseScattering(s, viewDirYUp, sunDir, args);
+  }
+  if (args.hazeTestMedium == kHazeTestOff) {
+    const vec3 skyDir = hazeUniformSphere(rng);
+    if (hazeRefVisible(worldPos, toWorld(skyDir, args))) {
+      const vec3 sky = sampleSkyViewLutForRay(skyDir, skyViewLutInput, lutSampler)
+                     * hazeFogTransmittanceOut(m.fogAltitudeKm, skyDir, args);
+      result += sky * hazePhaseScattering(s, viewDirYUp, skyDir, args) * (4.0f * kPi);
+    }
+  }
+  return result;
+}
+
+// Fog extinction bound over a flight of lengthKm from fog height y0 climbing mu per km.
+float hazeRefMajorant(float y0, float mu, float lengthKm, AtmosphereArgs args) {
+  if (args.hazeTestMedium != kHazeTestOff) {
+    return args.hazeTestMedium == kHazeTestEmission ? 0.0f : hazeTestSlabExtinction(args);
+  }
+  return apFogExtinctionAt(min(y0, y0 + mu * lengthKm), args);
+}
+
+// Radiance the fog scatters into `dirYUp` at worldPos from light scattered two or more times, per
+// unit of fog scattering at worldPos: a random walk through the fog along sampled directions.
+vec3 hazeRefWalk(vec3 worldPos, vec3 viewDirYUp, AtmosphereArgs args, inout uint rng) {
+  vec3 result = vec3(0.0f);
+  vec3 throughput = vec3(1.0f);
+  vec3 position = worldPos;
+  vec3 axis = viewDirYUp;
+  const float worldPerKm = numosAirKmToWorld(1.0f, args);
+  for (uint bounce = 1u; bounce < args.hazeRefMaxBounces; ++bounce) {
+    const vec3 dir = hazeSampleHg(axis, args.fogAnisotropy, rng);
+    const vec3 dirWorld = toWorld(dir, args);
+    const HazeMedium start = hazeMedium(position, args);
+    const float hitWorld = hazeRefFirstHit(position, dirWorld, kHazeRefMaxFlightKm * worldPerKm);
+    const float flightKm = hitWorld >= 0.0f ? hitWorld / worldPerKm : kHazeRefMaxFlightKm;
+    const float majorant = hazeRefMajorant(start.fogAltitudeKm, dir.y, flightKm, args);
+    if (!(majorant > 0.0f)) {
+      break;
+    }
+    // Delta tracking: a tentative collision is real with probability sigma_fog / majorant.
+    float t = 0.0f;
+    bool collided = false;
+    HazeMedium m;
+    for (uint step = 0u; step < 256u; ++step) {
+      t -= log(max(1.0f - hazeRandom(rng), 1e-7f)) / majorant;
+      if (t >= flightKm) {
+        break;
+      }
+      m = hazeMedium(position + dirWorld * (t * worldPerKm), args);
+      const float fogSigma = args.hazeTestMedium != kHazeTestOff ? hazeGrey(m.extinction)
+                                                                 : apFogExtinctionAt(m.fogAltitudeKm, args);
+      if (hazeRandom(rng) * majorant < fogSigma) {
+        collided = true;
+        break;
+      }
+    }
+    if (!collided) {
+      break;
+    }
+    position += dirWorld * (t * worldPerKm);
+    // The real collision scatters with the fog's albedo. The direct estimate carries the fog's
+    // scattering coefficient, which the collision's probability already accounts for.
+    throughput *= apFogAlbedo(args);
+    result += throughput * hazeRefDirect(m, position, dir, true, args, rng) / max(m.fogScattering, vec3(1e-9f));
+    if (bounce >= kHazeRefRouletteFrom) {
+      const float survive = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05f, 1.0f);
+      if (hazeRandom(rng) >= survive) {
+        break;
+      }
+      throughput /= survive;
+    }
+    axis = dir;
+  }
+  return result;
+}
+
+// Closed-form single scattering of the test slab along the camera ray to lengthKm (2.10's check):
+// both the camera and the sun see the slab through straight chords, so the integrand is one
+// exponential in the distance s.
+vec3 hazeRefSlabClosedForm(vec3 dirYUp, float lengthKm, AtmosphereArgs args) {
+  const vec3 sunDir = normalize(args.sunDirection);
+  const float h = args.apCameraAltitudeKm;
+  const float top = hazeTestSlabTopKm(args);
+  if (args.hazeTestMedium == kHazeTestEmission || !(sunDir.y > 1e-3f) || h < args.fogBaseAltitudeKm || h > top) {
+    return vec3(0.0f);
+  }
+  const float sigma = hazeTestSlabExtinction(args);
+  const float inside = min(lengthKm, hazeSlabChord(h, dirYUp.y, lengthKm, args.fogBaseAltitudeKm, top));
+  const float k = sigma * (1.0f - dirYUp.y / sunDir.y);
+  const float integral = abs(k * inside) < 1e-4f ? inside : (1.0f - exp(-k * inside)) / k;
+  HazeMedium m = hazeMediumAtRel(vec3(0.0f), args);
+  const vec3 sun = hazeSunAt(m, args, transmittanceLutInput, lutSampler, 1.0f)
+                 / max(hazeFogTransmittanceOut(h, sunDir, args), 1e-30f);
+  return sigma * apFogAlbedo(args) * hgPhase(dot(dirYUp, sunDir), args.fogAnisotropy) * sun
+       * exp(-sigma * (top - h) / sunDir.y) * integral;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint2 pixel : SV_DispatchThreadID) {
+  const AtmosphereArgs args = atmosphereArgs;
+  uint width, height;
+  sceneLinearViewZ.GetDimensions(width, height);
+  if (any(pixel >= uint2(width, height))) {
+    return;
+  }
+  const Camera camera = atmosphereCamera;
+  const vec2 screenUv = (vec2(pixel) + 0.5f) / vec2(width, height);
+  const CameraDirections ray = cameraScreenUVToDirection(camera, screenUv, false);
+  const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
+  const vec3 dirWorld = normalize(ray.worldDirection);
+  const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
+
+  const float surface = apSurfaceForward(sceneLinearViewZ, surfaceArgs, screenUv);
+  const bool sky = surface >= kApNoSurface;
+  const float endForward = min(surface, args.apFroxelRange);
+  const float endWorld = endForward / forwardPerDistance;
+  const float kmPerWorld = numosWorldToAirKm(1.0f, args);
+  const float endKm = endWorld * kmPerWorld;
+
+  uint rng = (pixel.x * 1973u + pixel.y * 9277u + args.hazeRefFrame * 26699u) | 1u;
+  hazePcg(rng);
+
+  // The froxel warp (linear, then exponential) over [0, endForward], one jittered sample per stratum.
+  const uint steps = clamp(args.hazeRefSteps, 1u, 256u);
+  const float wEnd = apFroxelDepthToSlice(endForward, args);
+  vec3 inScatter = vec3(0.0f);
+  for (uint i = 0u; i < steps; ++i) {
+    const float w = wEnd * (float(i) + hazeRandom(rng)) / float(steps);
+    const float z = apFroxelSliceToDepth(w, args);
+    const float dzdw = (z + args.apFroxelLinearDepth) * args.apFroxelLogScale;
+    const float stepKm = dzdw * (wEnd / float(steps)) / forwardPerDistance * kmPerWorld;
+    const float distanceWorld = z / forwardPerDistance;
+    const vec3 position = args.cameraPosition + dirWorld * distanceWorld;
+    const HazeMedium m = hazeMedium(position, args);
+    const vec3 viewT = exp(-hazeTauMean(dirYUp, distanceWorld * kmPerWorld, args));
+    vec3 source = hazeRefDirect(m, position, dirYUp, false, args, rng) + m.emission;
+    if (args.hazeRefMaxBounces > 1u && any(m.fogScattering > vec3(0.0f))) {
+      source += m.fogScattering * hazeRefWalk(position, dirYUp, args, rng);
+    }
+    const vec3 add = viewT * source * stepKm;
+    if (all(isfinite(add))) {
+      inScatter += add;
+    }
+  }
+
+  vec4 accumulated = args.hazeRefFrame == 0u ? vec4(0.0f) : accumulation[pixel];
+  accumulated += vec4(inScatter, 1.0f);
+  accumulation[pixel] = accumulated;
+
+  // Probe pixels: the centre of each cell of the probe grid.
+  const uint2 cell = uint2(HAZE_REF_PROBES_X, HAZE_REF_PROBES_Y);
+  const uint2 probe = pixel * cell / uint2(width, height);
+  const uint2 centre = probe * uint2(width, height) / cell + uint2(width, height) / (2u * cell);
+  if (all(pixel == centre)) {
+    const uint base = (probe.y * HAZE_REF_PROBES_X + probe.x) * HAZE_REF_PROBE_FLOATS;
+    const vec3 reference = accumulated.rgb / max(accumulated.a, 1.0f);
+    const HazeNear near = hazeNearLookup(integrated, lutSampler, args, screenUv, dirYUp, forwardPerDistance, endWorld);
+    const vec3 closed = args.hazeTestMedium == kHazeTestSlab || args.hazeTestMedium == kHazeTestDense
+      ? hazeRefSlabClosedForm(dirYUp, endKm, args) : vec3(0.0f);
+    probes[base + 0u] = reference.r;
+    probes[base + 1u] = reference.g;
+    probes[base + 2u] = reference.b;
+    probes[base + 3u] = near.inScatter.r;
+    probes[base + 4u] = near.inScatter.g;
+    probes[base + 5u] = near.inScatter.b;
+    probes[base + 6u] = closed.r;
+    probes[base + 7u] = closed.g;
+    probes[base + 8u] = closed.b;
+    probes[base + 9u] = accumulated.a;
+    probes[base + 10u] = all(isfinite(reference)) && all(isfinite(near.inScatter)) ? 0.0f : 1.0f;
+    probes[base + 11u] = sky ? 1.0f : 0.0f;
+  }
+}

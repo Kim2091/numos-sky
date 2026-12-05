@@ -1,0 +1,46 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Binding slots of the haze v3 passes (lib/haze_v3.slangh).
+
+// haze_v3_lit_medium: medium and unshadowed light per froxel.
+#define HAZE_LIT_ATMOSPHERE_ARGS         0
+#define HAZE_LIT_CAMERA                  1
+#define HAZE_LIT_LINEAR_VIEW_Z           2
+#define HAZE_LIT_SURFACE_ARGS            3
+#define HAZE_LIT_TRANSMITTANCE_INPUT     4
+#define HAZE_LIT_MULTISCATTERING_INPUT   5
+#define HAZE_LIT_LUT_SAMPLER             6
+#define HAZE_LIT_CLOUD_SHADOW_MAP        7
+#define HAZE_LIT_CLOUD_SAMPLER           8
+#define HAZE_LIT_OUTPUT                  9
+
+// haze_v3_integrate: cumulative in-scatter and optical-depth residual per column.
+#define HAZE_INTEGRATE_ATMOSPHERE_ARGS   0
+#define HAZE_INTEGRATE_CAMERA            1
+#define HAZE_INTEGRATE_LIT_MEDIUM        2
+#define HAZE_INTEGRATE_OUTPUT            3
+
+// haze_v3_reference: the per-pixel reference march.
+#define HAZE_REF_ATMOSPHERE_ARGS         0
+#define HAZE_REF_CAMERA                  1
+#define HAZE_REF_LINEAR_VIEW_Z           2
+#define HAZE_REF_SURFACE_ARGS            3
+#define HAZE_REF_TRANSMITTANCE_INPUT     4
+#define HAZE_REF_MULTISCATTERING_INPUT   5
+#define HAZE_REF_SKY_VIEW_INPUT          6
+#define HAZE_REF_LUT_SAMPLER             7
+#define HAZE_REF_CLOUD_SHADOW_MAP        8
+#define HAZE_REF_CLOUD_SAMPLER           9
+#define HAZE_REF_INTEGRATED              10
+#define HAZE_REF_ACCUMULATION            11
+#define HAZE_REF_PROBES                  12
+#define HAZE_REF_ACCELERATION_STRUCTURE  13
+
+// The reference's probe grid: one probe per cell of this grid over the screen, 12 floats each
+// (reference rgb, v3 rgb, closed form rgb, frames, non-finite flag, sky flag).
+#define HAZE_REF_PROBES_X                32
+#define HAZE_REF_PROBES_Y                18
+#define HAZE_REF_PROBE_FLOATS            12
