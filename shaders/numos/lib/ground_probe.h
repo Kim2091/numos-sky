@@ -30,8 +30,10 @@ struct GroundProbeArgs {
   uint  sequenceBase;     // index of this dispatch's first point in the R2 sequence
   uint  isZUp;            // the engine's up axis is Z
   uint  flipUpAxis;       // the engine's up axis points along -Y (-Z)
-  float pad0;
-  float pad1;
+  uint  validate;         // keep only hits the camera sees inside its view cone (below)
+  float visibilitySlack;  // fraction of the camera-to-hit distance a blocker must lie in front of the hit
+  vec3  forwardWorld;     // the camera's forward (render space, normalized)
+  float cosViewCone;      // cosine of the half-angle of the cone around forward that holds the frustum
 };
 
 NUMOS_SHARED_END
