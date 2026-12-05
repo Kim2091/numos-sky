@@ -64,6 +64,7 @@ void Renderer::Impl::beginFrame(IGpu& gpu, const FrameInputs& inputs) {
   m_outputs.skyViewSampler = sampler(gpu, Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   m_outputs.cloudNoiseSampler = sampler(gpu, Filter::Linear, Filter::Linear, AddressMode::Repeat, SamplerDesc::kLodClampNone);
   m_outputs.linearClampSampler = m_outputs.skyViewSampler;
+  m_outputs.hazeShapingSampler = sampler(gpu, Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
 }
 
 void Renderer::Impl::releaseGpuResources(IGpu& gpu) {

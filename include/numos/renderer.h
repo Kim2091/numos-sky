@@ -70,6 +70,12 @@ struct LocalLight {
   float   cosConeAngle = 0.0f;
   float   coneSoftness = 0.0f;
   float   focusExponent = 0.0f;
+  // Optional shaping (a gobo) for the haze: the light's layer in FrameInputs::lightShapingAtlas, -1 for
+  // none. The layer maps directions in the cone's frame, x along shapingTangent (perpendicular to
+  // shapingDirection), y along cross(shapingDirection, shapingTangent), each as tan(angle) over
+  // tan(cone half-angle), onto [-1, 1] (uv = 0.5 + 0.5 x). Only for shaped lights.
+  int32_t shapingLayer = -1;
+  Vector3 shapingTangent;
 };
 
 // Where a magnifier lens sits in one frame (Lens). Render space, world units.
@@ -147,6 +153,11 @@ struct FrameInputs {
   GpuHandle opaqueTlas = 0;         // scene TLAS for the aerial perspective's sun, sky and light visibility and the
                                     // ground probes (groundLevelAuto); 0 = unshadowed, no probes
   GpuHandle blueNoise = 0;          // Texture2DArray R8, 128x128x64 blue noise (Remix's asset); 0 = NUMOS's own copy
+  // The haze's light shaping atlas (Texture2DArray RGBA, square layers with mips; LocalLight::shapingLayer),
+  // filled by the host each frame. 0 = no light has shaping.
+  GpuHandle lightShapingAtlas = 0;
+  uint32_t  lightShapingLayers = 0;  // layers in use
+  uint32_t  lightShapingSize = 0;    // a layer's top mip size in texels
   const LocalLight* localLights = nullptr;
   uint32_t localLightCount = 0;
   // Optional points on the ground (render space), for rtx.atmosphere.groundLevelAuto: a host that
@@ -213,6 +224,10 @@ struct FrameOutputs {
   // in-scatter over the near field in rgb and the frames summed in a. 0 outside the reference mode.
   // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh).
   GpuHandle hazeReference = 0;
+  // The light shaping atlas the haze reads (FrameInputs::lightShapingAtlas, or a 1x1 white stand-in), for
+  // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
+  GpuHandle hazeShapingAtlas = 0;
+  GpuHandle hazeShapingSampler = 0;
   GpuHandle cloudNvdfSdf = 0, cloudDetailNoise3D = 0; // for debug views
   // Samplers.
   GpuHandle skyViewSampler = 0;     // linear, clamp

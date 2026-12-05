@@ -11,6 +11,8 @@
 // still. At every step:
 //   * the sun, through a shadow ray (hazeReferenceShadows) and the medium's closed-form column;
 //   * the sky, through one uniformly sampled direction with its own shadow ray and fog column;
+//   * every local light whose reach covers the point, each through its own shadow ray, with the host's
+//     shaping at the finest mip;
 //   * the light scattered more than once in the fog: a random walk (delta tracking against the fog's
 //     majorant) with the same two estimates at every scattering event, up to hazeReferenceMaxBounces
 //     events, with Russian roulette from the fifth.
@@ -22,7 +24,7 @@
 // for the same span and, for the test slab, the closed-form single scattering, for the renderer to
 // read back and log.
 
-#include "numos/lib/haze_v3.slangh"
+#include "numos/lib/haze_v3_lights.slangh"
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/util/instance_definitions.h"   // OBJECT_MASK_OPAQUE
 
@@ -64,6 +66,15 @@ RWTexture2D<float4> accumulation;
 
 layout(binding = HAZE_REF_PROBES)
 RWStructuredBuffer<float> probes;
+
+layout(binding = HAZE_REF_LIGHTS)
+StructuredBuffer<AerialPerspectiveLight> lights;
+
+layout(binding = HAZE_REF_SHAPING_ATLAS)
+Texture2DArray<float4> shapingAtlas;
+
+layout(binding = HAZE_REF_SHAPING_SAMPLER)
+SamplerState shapingSampler;
 
 #if defined(HAZE_TRACE_SCENE)
 layout(binding = HAZE_REF_ACCELERATION_STRUCTURE)
@@ -128,6 +139,20 @@ vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, A
                      * hazeFogTransmittanceOut(m.fogAltitudeKm, skyDir, args);
       result += sky * hazePhaseScattering(s, viewDirYUp, skyDir, args) * (4.0f * kPi);
     }
+  }
+  const vec3 viewDirWorld = toWorld(viewDirYUp, args);
+  for (uint i = 0u; i < args.apLocalLightCount; ++i) {
+    const AerialPerspectiveLight light = lights[i];
+    vec3 toLightDir;
+    const vec3 incident = hazeLightIncident(light, worldPos, 0.0f, shapingAtlas, shapingSampler, args, toLightDir);
+    if (all(incident == vec3(0.0f))) {
+      continue;
+    }
+    const float distance = length(light.position - worldPos);
+    if (hazeRefFirstHit(worldPos, toLightDir, max(distance - light.equivalentRadius, 0.0f)) >= 0.0f) {
+      continue;
+    }
+    result += incident * hazePhaseScatteringCos(s, dot(viewDirWorld, toLightDir), args) * args.apLocalLightIntensity;
   }
   return result;
 }

@@ -1348,6 +1348,20 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeRefShadows = m_settings.hazeReferenceShadows ? 1u : 0u;
     args.hazeRefMaxBounces = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceMaxBounces, 1, 16));
     args.hazeRefSteps = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceSteps, 4, 256));
+    // Local lights (lib/haze_v3_lights.slangh). The legacy lighting pass keeps 16 lights per cluster.
+    const bool hazeV3 = args.apHazeMode != 0u;
+    args.apLightClusterCap = hazeV3 ? AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER : 16u;
+    args.hazeGlowTileCap = hazeV3 ? static_cast<uint32_t>(std::clamp(m_settings.hazeGlowTileMaxCount, 0, 64)) : 0u;
+    args.hazeLightTaps = m_settings.qualityLevel <= 0 ? 3u : 2u;
+    args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f);
+    {
+      // A froxel column spans 2 / (P00 x columns) of forward distance per unit forward distance.
+      const float p00 = std::abs(m_inputs.camera.viewToProjection.m[0].x);
+      args.hazeFroxelWidthPerDistance = p00 > 1e-6f ? 2.0f / (p00 * float(std::max(grid.x, 1u))) : 0.01f;
+    }
+    const bool shapingAtlas = m_inputs.lightShapingAtlas != 0 && m_inputs.lightShapingLayers != 0u;
+    args.hazeGoboCount = shapingAtlas ? m_inputs.lightShapingLayers : 0u;
+    args.hazeGoboAtlasSize = shapingAtlas ? std::max(m_inputs.lightShapingSize, 1u) : 1u;
     if (args.apHazeMode != 0u) {
       args.aerialPerspectiveMieAnisotropyMax = 1.0f;
       if (m_settings.hazeGroundFromCamera) {
@@ -2070,9 +2084,15 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
       entry.cosConeAngle = shaping->cosConeAngle;
       entry.coneSoftness = shaping->coneSoftness;
       entry.focusExponent = shaping->focusExponent;
+      const bool hasLayer = shaping->shapingLayer >= 0 && m_inputs.lightShapingAtlas != 0
+        && static_cast<uint32_t>(shaping->shapingLayer) < m_inputs.lightShapingLayers;
+      entry.shapingLayer = hasLayer ? static_cast<float>(shaping->shapingLayer) : -1.0f;
+      const Vector3 tangent = shaping->shapingTangent;
+      entry.shapingTangent = { tangent.x, tangent.y, tangent.z };
     } else {
       // A zero axis is the shader's unshaped marker; see aerialPerspectiveLightShaping.
       entry.coneAxis = { 0.0f, 0.0f, 0.0f };
+      entry.shapingLayer = -1.0f;
     }
 
     // Rank by the radiance the light delivers at the nearest point of its reach to the camera, a
@@ -2099,6 +2119,7 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
     entry.radiance = { radiance.x, radiance.y, radiance.z };
     entry.equivalentRadius = kLightningRadiusKm * worldUnitsPerKm();
     entry.coneAxis = { 0.0f, 0.0f, 0.0f };
+    entry.shapingLayer = -1.0f;
     ranked.push_back({ entry, std::numeric_limits<float>::max() });
   }
 
@@ -2271,7 +2292,7 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
       BufferUsage::Structured, sizeof(AerialPerspectiveLight) * 64u));
     m_apLightCapacity = 64u;
   }
-  if (args.apLocalLightCount != 0u && args.apHazeMode == 0u) {
+  if (args.apLocalLightCount != 0u) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Light Cull");
     rec.bindConstants(AP_CULL_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
     rec.bindConstants(AP_CULL_CAMERA, &m_inputs.camera, sizeof(Camera));
@@ -2470,6 +2491,11 @@ void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid
     replaceTexture(rec, m_hazeAirLight, createTexture(rec, "Haze v3 Air Light", TextureType::Tex3D,
       Format::RGBA16Float, halfX, halfY, grid.z, 1));
     rec.gpu().clearTexture(m_hazeAirLight.handle, zero);
+    if (!m_hazeShapingWhite.isValid()) {
+      replaceTexture(rec, m_hazeShapingWhite, createTexture(rec, "Haze v3 Shaping Stand-in", TextureType::Tex2DArray,
+        Format::RGBA16Float, 1, 1, 1, 1));
+      rec.gpu().clearTexture(m_hazeShapingWhite.handle, one);
+    }
     if (!m_hazeParticles.isValid()) {
       replaceTexture(rec, m_hazeParticles, createTexture(rec, "Haze v3 Particles", TextureType::Tex3D,
         Format::RGBA16Float, 1, 1, 1, 1));
@@ -2503,6 +2529,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   const bool reference = args.apHazeMode == 2u;
   ensureHazeV3Resources(rec, grid, width, height, reference);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+  const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
 
   {
@@ -2517,6 +2544,10 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_LIT_CLOUD_SHADOW_MAP, m_cloudShadowMap);
     rec.bindSampler(HAZE_LIT_CLOUD_SAMPLER, cloudSampler);
     rec.bindTexture(HAZE_LIT_OUTPUT, m_hazeLitMedium);
+    rec.bindBuffer(HAZE_LIT_LIGHTS, m_apLightBuffer);
+    rec.bindBuffer(HAZE_LIT_LIGHT_CLUSTERS, m_apLightClusterBuffer);
+    rec.bindTexture(HAZE_LIT_SHAPING_ATLAS, hazeShapingAtlas());
+    rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
     rec.setPass(PassId::haze_v3_lit_medium);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
@@ -2578,6 +2609,9 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_REF_INTEGRATED, m_hazeIntegrated);
     rec.bindTexture(HAZE_REF_ACCUMULATION, m_hazeRefAccumulation);
     rec.bindBuffer(HAZE_REF_PROBES, m_hazeRefProbes);
+    rec.bindBuffer(HAZE_REF_LIGHTS, m_apLightBuffer);
+    rec.bindTexture(HAZE_REF_SHAPING_ATLAS, hazeShapingAtlas());
+    rec.bindSampler(HAZE_REF_SHAPING_SAMPLER, shapingSampler);
     if (traced) {
       rec.bindAccelerationStructure(HAZE_REF_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
     }
@@ -4453,6 +4487,7 @@ void Renderer::Impl::publishOutputs() {
   const bool hazeV3 = o.args.apHazeMode != 0u && m_hazeIntegrated.isValid();
   o.apNearScatter = hazeV3 ? m_hazeIntegrated.handle : m_apNearScatter.handle;
   o.hazeReference = o.args.apHazeMode == 2u && m_hazeRefAccumulation.isValid() ? m_hazeRefAccumulation.handle : 0;
+  o.hazeShapingAtlas = hazeShapingAtlas();
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;
