@@ -272,6 +272,83 @@ float hazeFogOpticalDepth(vec3 dirYUp, float startWorld, float endWorld, Atmosph
 }
 
 // ============================================================================
+// Far field (2.8, step 1.3): the analytic envelope past the froxel range
+// ============================================================================
+// Past the range the medium is the mean profile, lit as the froxels light it: the atmosphere's share
+// comes from the far LUT (the same medium and sources, integrated from the camera), and the fog's
+// from the fog source of hazeSource, integrated along the segment in its own opacity
+// v = 1 - exp(-tau_fog) by two Gauss-Legendre nodes. For a source that does not change along the
+// segment that is exact, J (1 - T_fog); where the ray climbs out of the fog or into a cloud shadow
+// the nodes follow the source. The source at a node is the froxels' source at the same point: the
+// sun through the atmosphere, the cloud-shadow hook and the fog column toward the sun, Psi_ms, and
+// the fog's multiple-scattering gain.
+
+// Fog source per unit fog extinction at a point (hazeSource's fog terms over sigma_fog).
+vec3 hazeFogSourcePerExtinction(HazeMedium m, vec3 viewDirYUp, vec3 sunLight, vec3 skyLight, AtmosphereArgs args) {
+  const vec3 sunDir = normalize(args.sunDirection);
+  return apFogAlbedo(args)
+       * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + skyLight
+          + apFogMultiScatter(args) * (sunLight * kIsotropicPhase + skyLight));
+}
+
+// The distance (km from the segment start) at which the fog optical depth along the segment reaches
+// `tau`. y0 is the fog height at the start, mu the climb per km.
+float hazeFogInvertColumn(float tau, float y0, float mu, float lengthKm, AtmosphereArgs args) {
+  if (args.hazeTestMedium != kHazeTestOff) {
+    const float sigma = hazeTestSlabExtinction(args);
+    const float bottom = args.fogBaseAltitudeKm;
+    const float top = hazeTestSlabTopKm(args);
+    float enter = 0.0f;
+    if (abs(mu) >= 1e-6f) {
+      enter = max(min((bottom - y0) / mu, (top - y0) / mu), 0.0f);
+    }
+    return clamp(enter + tau / max(sigma, 1e-12f), 0.0f, lengthKm);
+  }
+  const float H = max(args.fogScaleHeightKm, 1e-4f);
+  const float density0 = args.fogExtinctionPerKm * exp(-max(y0 - args.fogBaseAltitudeKm, -30.0f * H) / H);
+  const float x = tau / max(density0, 1e-12f);  // the length at the start's density
+  const float a = mu / H;
+  if (abs(a * x) < 1e-3f) {
+    return clamp(x * (1.0f + 0.5f * a * x), 0.0f, lengthKm);
+  }
+  // tau = density0 (1 - e^{-a s}) / a  ->  s = -ln(1 - a tau / density0) / a
+  const float inner = 1.0f - a * x;
+  return inner > 1e-6f ? clamp(-log(inner) / a, 0.0f, lengthKm) : lengthKm;
+}
+
+// Fog in-scatter over [startWorld, endWorld] along a Y-up ray (the fog seen alone, unshadowed by the
+// scene), and its transmittance.
+vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs args,
+                Texture2D<float4> transmittanceLut, Texture2D<float4> multiscatteringLut, SamplerState lutSampler,
+                Texture3D<float2> cloudShadowMap, SamplerState cloudSampler, out float fogT) {
+  const float tau = hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args);
+  fogT = exp(-min(tau, 80.0f));
+  const float opacity = 1.0f - fogT;
+  if (!(opacity > 1e-7f)) {
+    return vec3(0.0f);
+  }
+  const float startKm = numosWorldToAirKm(startWorld, args);
+  const float lengthKm = max(min(numosWorldToAirKm(endWorld, args), kHazeInfiniteKm) - startKm, 0.0f);
+  const float y0 = args.apCameraAltitudeKm + dirYUp.y * startKm;
+  const vec3 dirWorld = normalize(atmosphereYUpToWorld(dirYUp, args.isZUp != 0u, args.flipUpAxis != 0u));
+  static const float kNode = 0.2886751346f;  // 0.5 / sqrt(3)
+  vec3 sum = vec3(0.0f);
+  [unroll]
+  for (uint i = 0u; i < 2u; ++i) {
+    const float v = opacity * (i == 0u ? 0.5f - kNode : 0.5f + kNode);
+    const float s = hazeFogInvertColumn(-log(max(1.0f - v, 1e-30f)), y0, dirYUp.y, lengthKm, args);
+    const float km = startKm + s;
+    const HazeMedium m = hazeMediumAtRel(dirYUp * km, args);
+    const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(km, args);
+    const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
+    const vec3 sun = hazeSunAt(m, args, transmittanceLut, lutSampler, cloudT);
+    const vec3 sky = hazeSkyAt(m, args, multiscatteringLut, lutSampler);
+    sum += hazeFogSourcePerExtinction(m, dirYUp, sun, sky, args);
+  }
+  return sum * (0.5f * opacity);
+}
+
+// ============================================================================
 // Random numbers (reference)
 // ============================================================================
 
