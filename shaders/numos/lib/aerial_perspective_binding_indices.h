@@ -39,6 +39,8 @@
 #define AP_LIGHTING_TILE_DEPTH           14
 #define AP_LIGHTING_HISTORY_TILE_DEPTH   15
 #define AP_LIGHTING_HIDDEN_DEPTH         16
+// Diag branch only: ray counters (Renderer::Impl diagHazeRayCount).
+#define AP_LIGHTING_DIAG_COUNTERS        17
 
 // aerial_perspective_froxel_integrate: front-to-back integration of every froxel column.
 #define AP_INTEGRATE_ATMOSPHERE_ARGS     0

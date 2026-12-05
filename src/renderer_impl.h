@@ -343,6 +343,19 @@ struct Renderer::Impl {
   uint32_t m_apFarUpdateFrame = 0u;     // frame index of the last far-field update
   bool     m_apFarValid = false;        // the far field holds a complete update
   bool     m_apFarUsageCounted = false; // the last integration counted into m_apFarUsage
+  // Diag branch: haze ray counters (diagHazeRayCount), a readback ring, and sums over the log period.
+  static constexpr uint32_t kDiagCounters = 9u;
+  static constexpr uint32_t kDiagSlots = 3u;
+  Buffer   m_diagCounters;
+  Buffer   m_diagReadback[kDiagSlots];
+  bool     m_diagPending[kDiagSlots] = {};
+  uint64_t m_diagSum[kDiagCounters] = {};
+  uint32_t m_diagFrames = 0u;
+  bool     m_diagCounted = false;
+  // Diag branch: ground probe statistics since the last [GroundDiag] line.
+  std::vector<float> m_diagGroundHits[3];   // heights above the camera (world units) by ring
+  uint32_t m_diagGroundMisses = 0u, m_diagGroundBehind = 0u, m_diagGroundBehindHits = 0u;
+  uint32_t m_diagGroundCount[3][2][2] = {};  // [ring][behind][hit]
 
   Texture m_cloudSkyTransmittanceLut;
   // Cloud sun-space shadow map and the state it was baked for (updateCloudShadowMap).
@@ -469,6 +482,8 @@ struct Renderer::Impl {
   struct GroundProbeSlot {
     Buffer  readback;
     Vector3 renderToWorld { 0.0f, 0.0f, 0.0f };
+    Vector3 origin { 0.0f, 0.0f, 0.0f };   // diag: the render-space camera it was cast from
+    Vector3 forward { 0.0f, 0.0f, 1.0f };  // diag: the camera's forward then
     bool    pending = false;
     bool    stale = false;  // cast before a world change: its hits are dropped when they come back
   };

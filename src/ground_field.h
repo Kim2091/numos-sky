@@ -24,6 +24,7 @@
 // world positions (render + world origin), so cells stay put when the render origin moves.
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <unordered_map>
 
@@ -52,6 +53,17 @@ public:
   bool evaluate(float x, float z, double nowSeconds, float& height) const;
 
   size_t cellCount() const { return m_cells.size(); }
+  // Diag branch: the statistic, published value and sample count of the cell holding (x, z).
+  void diagCell(float x, float z, float& statistic, float& published, uint32_t& count) const {
+    statistic = published = 0.0f;
+    count = 0u;
+    if (!(m_cellSize > 0.0f)) return;
+    const auto it = m_cells.find(key(int32_t(std::floor(x / m_cellSize)), int32_t(std::floor(z / m_cellSize))));
+    if (it == m_cells.end()) return;
+    statistic = it->second.statistic;
+    published = it->second.published;
+    count = it->second.count;
+  }
   float cellSize() const { return m_cellSize; }
   float sigma() const { return m_sigma; }
 

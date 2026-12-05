@@ -37,7 +37,23 @@ ConstantBuffer<Camera> atmosphereCamera;
 #if defined(AP_TRACE_SCENE)
 layout(binding = AP_LIGHTING_ACCELERATION_STRUCTURE)
 RaytracingAccelerationStructure sceneTlas;
+
+// Diag branch only: ray counters, one uint each (kDiag*), written while lightingArgs.diagCount is set.
+layout(binding = AP_LIGHTING_DIAG_COUNTERS)
+RWStructuredBuffer<uint> diagCounters;
 #endif
+
+static const uint kDiagFroxels = 0u;      // froxels that ran the full path (not skipped as hidden)
+static const uint kDiagSkipped = 1u;      // froxels skipped as hidden (no rays)
+static const uint kDiagGuardRays = 2u;    // camera guard rays
+static const uint kDiagSunRays = 3u;      // sun visibility rays (first ray only)
+static const uint kDiagSkyRays = 4u;      // sky visibility rays (fresh froxels count 4)
+static const uint kDiagConfirmRays = 5u;  // disagreement confirmation rays (sun and sky)
+static const uint kDiagLocalRays = 6u;    // local-light shadow rays
+static const uint kDiagGuardMoved = 7u;   // guard rays that moved the sample at all
+static const uint kDiagGuardMovedSig = 8u;// ... by more than the surface offset
+static const uint kDiagCount = 9u;
+static uint gDiag[kDiagCount] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
 
 layout(binding = AP_LIGHTING_LIGHTS)
 StructuredBuffer<AerialPerspectiveLight> aerialPerspectiveLights;
@@ -106,7 +122,8 @@ struct ApLightingArgs {
   // 1: a froxel's sun or sky turn follows a per-froxel hashed phase; 0: the (x + y + z + frame)
   // checkerboard.
   uint hashedTurnPhase;
-  uint pad9;
+  // Diag branch: 1 counts rays into diagCounters.
+  uint diagCount;
   uint pad10;
   uint pad11;
 };
@@ -204,6 +221,7 @@ struct ApSample {
   float sampleForward;   // the sample's forward distance after the clamp and the guard
   bool  depthClamped;    // the depth clamp moved it
   bool  guardMoved;      // the camera-ray guard moved it further forward
+  bool  guardMovedSignificant; // ... by more than the surface offset (diag)
 };
 
 ApSample apTakeSample(vec3 cell, AtmosphereArgs args) {
@@ -220,6 +238,7 @@ ApSample apTakeSample(vec3 cell, AtmosphereArgs args) {
   s.depthClamped = jitteredForward > surfaceLimit;
   s.sampleForward = min(jitteredForward, surfaceLimit);
   s.guardMoved = false;
+  s.guardMovedSignificant = false;
 #if defined(AP_TRACE_SCENE)
   // The host's depth can lie behind the geometry the rays see: a displaced surface writes its relief
   // point (Remix: rtx.displacement.enableDepthOffset, up to the full displacement depth behind the
@@ -228,11 +247,15 @@ ApSample apTakeSample(vec3 cell, AtmosphereArgs args) {
   // traces its own camera ray, against the same opaque geometry as its visibility rays.
   if (s.sampleForward >= (1.0f - kApSurfaceGuardFraction) * s.surfaceForward) {
     const float forwardPerDistance = 1.0f / length(s.rayVector);
+    gDiag[kDiagGuardRays] += 1u;
     const float hit = apFirstHitDistance(args.cameraPosition, s.rayVector * forwardPerDistance,
                                          s.sampleForward / forwardPerDistance);
     if (hit >= 0.0f) {
       const float hitLimit = apSurfaceSampleLimit(hit * forwardPerDistance, args);
       s.guardMoved = hitLimit < s.sampleForward;
+      s.guardMovedSignificant = hitLimit < s.sampleForward - kApSurfaceOffsetFraction * s.surfaceForward;
+      gDiag[kDiagGuardMoved] += s.guardMoved ? 1u : 0u;
+      gDiag[kDiagGuardMovedSig] += s.guardMovedSignificant ? 1u : 0u;
       s.sampleForward = min(s.sampleForward, hitLimit);
     }
   }
@@ -260,6 +283,22 @@ float apSkyRay(vec3 origin, vec2 u, uint stratum, uint strata, AtmosphereArgs ar
                     numosAirKmToWorld(1.0f, args)) ? 0.0f : 1.0f;
 }
 #endif
+
+// One atomic per counter per wave (diag branch).
+void diagFlush() {
+#if defined(AP_TRACE_SCENE)
+  if (lightingArgs.diagCount == 0u) {
+    return;
+  }
+  [unroll]
+  for (uint i = 0u; i < kDiagCount; ++i) {
+    const uint total = WaveActiveSum(gDiag[i]);
+    if (WaveIsFirstLane() && total != 0u) {
+      InterlockedAdd(diagCounters[i], total);
+    }
+  }
+#endif
+}
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -294,10 +333,13 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       aux.g = min(floor(aux.g * 255.0f + 0.5f) + 1.0f, cap) / 255.0f;
       lightingOutput[froxel] = lighting;
       auxOutput[froxel] = aux;
+      gDiag[kDiagSkipped] += 1u;
+      diagFlush();
       return;
     }
   }
 
+  gDiag[kDiagFroxels] += 1u;
   const ApSample froxelSample = apTakeSample(cell, args);
   const vec3 rayVector = froxelSample.rayVector;
   const vec3 viewDirWorld = normalize(rayVector);
@@ -411,6 +453,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       if (sunTraced) {
         const vec3 sunDirWorld = normalize(atmosphereYUpToWorld(sunDirYUp, isZUp, flip));
         visible = apOccluded(samplePos, sunDirWorld, 1e9f) ? 0.0f : 1.0f;
+        gDiag[kDiagSunRays] += 1u;
         // A saturated history the ray contradicts, and kApConfirmRays more samples at other points of
         // the froxel agree with the ray: the shadow moved, so the history gives way fast.
         if (!fresh && boost > w && apContradicts(sunVisibility, visible)) {
@@ -420,6 +463,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
               (vec3(froxel) + apFroxelJitter(froxel, args.apFrameIndex + k * 1365u)) / gridSize, args);
             const vec3 extraPos = args.cameraPosition + extra.rayVector * extra.sampleForward;
             confirmed = (apOccluded(extraPos, sunDirWorld, 1e9f) ? 0.0f : 1.0f) == visible;
+            gDiag[kDiagConfirmRays] += 1u;
           }
           if (confirmed) {
             w = boost;
@@ -446,6 +490,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       float visibleSum = 0.0f;
       for (uint i = 0u; i < rays; ++i) {
         visibleSum += apSkyRay(samplePos, apR2(skyTurnIndex * rays + i, skySeed), i, rays, args);
+        gDiag[kDiagSkyRays] += 1u;
       }
       float w = skyWeight;
       // As for the sun: the confirming rays take the same point of other rotations of the sequence.
@@ -454,6 +499,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
         for (uint k = 1u; k <= kApConfirmRays && confirmed; ++k) {
           const uint2 confirmSeed = uint2(apHash(skySeed.x + k), apHash(skySeed.y ^ (k * 0x9e3779b9u)));
           confirmed = apSkyRay(samplePos, apR2(skyTurnIndex, confirmSeed), 0u, 1u, args) == visibleSum;
+          gDiag[kDiagConfirmRays] += 1u;
         }
         if (confirmed) {
           w = boost;
@@ -523,6 +569,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
           const float distance = length(toLight);
           // Stop at the emitter's surface: a light usually sits inside the mesh that represents it.
           const float tMax = max(distance - max(light.equivalentRadius, 0.0f), 0.0f) * 0.999f;
+          gDiag[kDiagLocalRays] += tMax > 0.0f ? 1u : 0u;
           if (tMax > 0.0f && apOccluded(samplePos, toLight / max(distance, 1e-6f), tMax)) {
             visible = 0.0f;
           }
@@ -543,10 +590,13 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // A carries the sun visibility for debug views 1 and 6; views 9 and 10 put the share of samples the
   // surface clamp moved there instead (only the debug view reads A).
   float auxA = saturate(sunVisibility);
-  if (args.apDebugView == kApDebugViewSurfaceClamp || args.apDebugView == kApDebugViewSurfaceGuard) {
-    const float moved = (args.apDebugView == kApDebugViewSurfaceClamp ? depthClamped : guardMoved) ? 1.0f : 0.0f;
+  if (args.apDebugView == kApDebugViewSurfaceClamp || args.apDebugView == kApDebugViewSurfaceGuard
+      || args.apDebugView == kApDebugViewSurfaceGuardSignificant) {
+    const float moved = (args.apDebugView == kApDebugViewSurfaceClamp ? depthClamped
+      : args.apDebugView == kApDebugViewSurfaceGuard ? guardMoved : froxelSample.guardMovedSignificant) ? 1.0f : 0.0f;
     auxA = age < 1.0f ? moved : lerp(saturate(previousAux.a), moved, weight);
   }
   auxOutput[froxel] = vec4(saturate(skyVisibility), (visibilityHeld ? age : newAge) / 255.0f, saturate(localSampled || age >= 1.0f ? localVisibility : 1.0f),
                            auxA);
+  diagFlush();
 }

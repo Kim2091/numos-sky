@@ -1290,7 +1290,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apSkyHistoryWeightMin = 1.0f / float(std::clamp(m_settings.aerialPerspectiveSkyHistoryFrames, 1, 255));
     args.apSkyFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSkyFilterRadius, 0, 2));
     args.apHistoryReset = 0u;  // set per dispatch by dispatchAerialPerspective
-    args.apDebugView = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveDebugView, 0, 11));
+    args.apDebugView = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveDebugView, 0, 12));
 
     // Height fog. Koschmieder: contrast falls to 2% at the visibility distance, sigma = ln(50) / V.
     args.fogExtinctionPerKm = m_settings.fogVisibilityMeters > 0.0f
@@ -2360,7 +2360,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       float disagreementWeight, edgeMargin;
       float revealAge;
       uint32_t revealUncovered, holdMovedSamples, skipHidden;
-      uint32_t hashedTurnPhase, pad9, pad10, pad11;
+      uint32_t hashedTurnPhase, diagCount, pad10, pad11;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2371,6 +2371,57 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.holdMovedSamples = m_settings.aerialPerspectiveSilhouetteFix ? 1u : 0u;
     lightingArgs.skipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
     lightingArgs.hashedTurnPhase = m_settings.aerialPerspectiveHashedTurnPhase ? 1u : 0u;
+    // Diag branch: ray counters. Read back from earlier frames, logged twice a second, then cleared.
+    if (traced) {
+      if (!m_diagCounters.isValid()) {
+        replaceBuffer(rec, m_diagCounters, createBuffer(rec, "Diag Haze Ray Counters", BufferUsage::Structured, 64u));
+        for (Buffer& readback : m_diagReadback) {
+          replaceBuffer(rec, readback, createBuffer(rec, "Diag Haze Ray Counters Readback", BufferUsage::Readback, 64u));
+        }
+      }
+      for (uint32_t i = 0; i < kDiagSlots; ++i) {
+        uint32_t c[16];
+        if (m_diagPending[i] && rec.gpu().readBuffer(m_diagReadback[i].handle, c, sizeof(c))) {
+          m_diagPending[i] = false;
+          for (uint32_t k = 0; k < kDiagCounters; ++k) {
+            m_diagSum[k] += c[k];
+          }
+          ++m_diagFrames;
+        }
+      }
+      if (m_diagFrames >= 30u) {
+        const double n = double(m_diagFrames);
+        const double froxels = double(grid.x) * double(grid.y) * double(grid.z);
+        const double rays = double(m_diagSum[2] + m_diagSum[3] + m_diagSum[4] + m_diagSum[5] + m_diagSum[6]);
+        logInfo(format("[HazeRays] frames=", m_diagFrames, " grid=", grid.x, "x", grid.y, "x", grid.z,
+          " penumbraEveryFrame=", m_settings.aerialPerspectivePenumbraEveryFrame ? 1 : 0,
+          " perFrame: froxelsTraced=", m_diagSum[0] / n, " skippedHidden=", m_diagSum[1] / n,
+          " guard=", m_diagSum[2] / n, " sun=", m_diagSum[3] / n, " sky=", m_diagSum[4] / n,
+          " confirm=", m_diagSum[5] / n, " local=", m_diagSum[6] / n, " total=", rays / n,
+          " raysPerFroxel=", rays / n / froxels, " raysPerTracedFroxel=", rays / std::max(double(m_diagSum[0]), 1.0),
+          " guardMoved=", m_diagSum[7] / n, " guardMovedSignificant=", m_diagSum[8] / n));
+        for (uint64_t& v : m_diagSum) {
+          v = 0u;
+        }
+        m_diagFrames = 0u;
+      }
+      if (m_diagCounted) {
+        m_diagCounted = false;
+        for (uint32_t i = 0; i < kDiagSlots; ++i) {
+          if (!m_diagPending[i]) {
+            rec.gpu().copyBuffer(m_diagReadback[i].handle, 0, m_diagCounters.handle, 0, 64u);
+            m_diagPending[i] = true;
+            break;
+          }
+        }
+      }
+      const uint32_t zero[16] = {};
+      rec.gpu().updateBuffer(m_diagCounters.handle, 0, sizeof(zero), zero);
+      rec.barrier();
+      rec.bindBuffer(AP_LIGHTING_DIAG_COUNTERS, m_diagCounters);
+      lightingArgs.diagCount = m_settings.diagHazeRayCount ? 1u : 0u;
+      m_diagCounted = m_settings.diagHazeRayCount;
+    }
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
@@ -3309,6 +3360,27 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
           addWorldPoint(Vector3(hits[i * 4 + 0], hits[i * 4 + 1], hits[i * 4 + 2]) + slot.renderToWorld);
         }
       }
+      if (m_settings.diagHazeRayCount) {
+        // Diag: each probe's hit height relative to the camera, by horizontal distance ring, and
+        // whether the probe point lay behind the camera.
+        const float ringA = 4096.0f, ringB = 20000.0f;
+        for (uint32_t i = 0; i < GROUND_PROBE_COUNT; ++i) {
+          const Vector3 h(hits[i * 4 + 0], hits[i * 4 + 1], hits[i * 4 + 2]);
+          const Vector3 d = engineToYUp(h - slot.origin, zUp, flip);
+          const Vector3 f = engineToYUp(slot.forward, zUp, flip);
+          const float r = std::sqrt(d.x * d.x + d.z * d.z);
+          const bool behind = d.x * f.x + d.z * f.z < 0.0f;
+          m_diagGroundBehind += behind ? 1u : 0u;
+          const int ring = r < ringA ? 0 : r < ringB ? 1 : 2;
+          ++m_diagGroundCount[ring][behind ? 1 : 0][hits[i * 4 + 3] > 0.5f ? 1 : 0];
+          if (hits[i * 4 + 3] > 0.5f) {
+            m_diagGroundHits[r < ringA ? 0 : r < ringB ? 1 : 2].push_back(d.y);
+            m_diagGroundBehindHits += behind ? 1u : 0u;
+          } else {
+            ++m_diagGroundMisses;
+          }
+        }
+      }
     }
     // Host ground points, this frame's.
     for (uint32_t i = 0; m_inputs.groundPoints != nullptr && i < m_inputs.groundPointCount; ++i) {
@@ -3326,6 +3398,31 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
     }
   }
 
+  if (m_settings.diagHazeRayCount && m_inputs.frameIndex % 30u == 0u) {
+    // Diag: probe hit heights relative to the camera (p10 / p25 / p50, world units) per ring
+    // (< 4096, < 20000, beyond), misses, behind-the-camera share, and the cell under the camera.
+    std::string rings;
+    for (int k = 0; k < 3; ++k) {
+      std::vector<float>& v = m_diagGroundHits[k];
+      std::sort(v.begin(), v.end());
+      auto q = [&](float f) { return v.empty() ? 0.0f : v[size_t(f * float(v.size() - 1))]; };
+      const uint32_t (&n)[2][2] = m_diagGroundCount[k];
+      rings += format(" ring", k, "[n=", v.size(), " p10=", q(0.1f), " p25=", q(0.25f), " p50=", q(0.5f),
+                      " front hit/miss=", n[0][1], "/", n[0][0], " behind hit/miss=", n[1][1], "/", n[1][0], "]");
+      v.clear();
+    }
+    const Vector3 c = engineToYUp(m_cloudAnchor.resolvedRawWorldUnits, zUp, flip);
+    const Vector3 cam = engineToYUp(m_inputs.cameraPosition + renderToWorld, zUp, flip);
+    float camCellStat = 0.0f, camCellPub = 0.0f;
+    uint32_t camCellCount = 0u;
+    m_groundField.diagCell(c.x, c.z, camCellStat, camCellPub, camCellCount);
+    logInfo(format("[GroundDiag] frame=", m_inputs.frameIndex, " groundYUp=", groundYUp, " camYUp=", cam.y,
+      " anchorYUp=", c.y, " sigma=", m_groundField.sigma(), " cells=", m_groundField.cellCount(),
+      " camCell[stat=", camCellStat, " pub=", camCellPub, " n=", camCellCount, "]", rings,
+      " misses=", m_diagGroundMisses, " behind=", m_diagGroundBehind, " behindHits=", m_diagGroundBehindHits));
+    m_diagGroundMisses = m_diagGroundBehind = m_diagGroundBehindHits = 0u;
+    std::memset(m_diagGroundCount, 0, sizeof(m_diagGroundCount));
+  }
   m_groundLevelYUpKm = groundYUp / unitsPerKm;
   m_groundLevelMeasured = measured;
   m_groundLevelWorldUnits = flip ? -groundYUp : groundYUp;
@@ -3373,6 +3470,8 @@ void Renderer::Impl::dispatchGroundProbes(PassRecorder& rec, const Vector3& rend
   rec.barrier();
   rec.gpu().copyBuffer(slot->readback.handle, 0, m_groundProbeHits.handle, 0, size);
   slot->renderToWorld = renderToWorld;
+  slot->origin = m_inputs.cameraPosition;
+  slot->forward = m_inputs.cameraForward;
   slot->pending = true;
 }
 

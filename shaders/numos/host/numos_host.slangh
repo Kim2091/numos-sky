@@ -184,6 +184,10 @@ vec3 numosAerialPerspectiveAlongRay(
 // lays it over a radiance. A host that composites several layers of one pixel (the same ray and
 // distance, different radiance, throughput or cloud) evaluates once and applies per layer.
 // apCompositeAir does both.
+// Diag branch: weight on the far-field column a sky miss subtracts (rtx.diagHazeComposite bit 2 sets the host's
+// volumetric transmittance, which the sky input already carries).
+static vec3 gNumosDiagMissSubtractWeight = vec3(1.0f);
+
 static const uint kNumosAirNear = 0u;     // the surface lies inside the near range
 static const uint kNumosAirMiss = 1u;     // the ray sees the sky
 static const uint kNumosAirBeyond = 2u;   // the surface lies past the near range
@@ -263,7 +267,8 @@ void numosCarryEdgeVisibility(inout NumosAirComposite c, AtmosphereArgs args, ve
 bool numosCarriesEdgeVisibility(NumosAirComposite c, AtmosphereArgs args)
 {
   return c.mode != kNumosAirNear && args.apFarCarryVisibility != 0u
-      && args.apDebugView != kApDebugViewSurfaceClamp && args.apDebugView != kApDebugViewSurfaceGuard;
+      && args.apDebugView != kApDebugViewSurfaceClamp && args.apDebugView != kApDebugViewSurfaceGuard
+      && args.apDebugView != kApDebugViewSurfaceGuardSignificant;
 }
 
 // The screen UV and forward distance the near field is read at.
@@ -419,7 +424,7 @@ void numosApplyAir(
     // composite); only the sky's share, 1 - opacity, sees the fog beyond the near field.
     const float missCloudOpacity = saturate(cloudOverPixel.a);
     const vec3 sky = radianceOutput - cloudOverPixel.rgb;
-    const vec3 skyBeyond = max(sky - (1.0f - missCloudOpacity) * c.farSRange * radianceThroughput, vec3(0.0f))
+    const vec3 skyBeyond = max(sky - (1.0f - missCloudOpacity) * c.farSRange * radianceThroughput * gNumosDiagMissSubtractWeight, vec3(0.0f))
                          * c.invFarTRange;
     const vec3 cloudBeyondMiss = max(cloudOverPixel.rgb - missCloudOpacity * c.farSRange * radianceThroughput, vec3(0.0f))
                                * c.invFarTRange;
@@ -511,7 +516,8 @@ vec3 apDebugViewColor(
     vec3(screenUV, apFroxelSliceCoordBefore(min(forward, args.apFroxelRange), surfaceForward, args)), 0);
   // Views 9 and 10: the lighting pass writes the clamp's share into the same channel as the sun copy.
   const bool sun = view == kApDebugViewSunVisibility || view == kApDebugViewSunVisibilityNear
-                || view == kApDebugViewSurfaceClamp || view == kApDebugViewSurfaceGuard;
+                || view == kApDebugViewSurfaceClamp || view == kApDebugViewSurfaceGuard
+                || view == kApDebugViewSurfaceGuardSignificant;
   return apDebugVisibilityColor(saturate(sun ? aux.a : aux.r));
 }
 
