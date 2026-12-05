@@ -15,6 +15,7 @@
 // holds, since the list spans the whole range).
 
 #include "numos/lib/aerial_perspective_lights.slangh"
+#include "numos/lib/haze_v3_lights.slangh"
 #include "numos/lib/aerial_perspective_binding_indices.h"
 
 layout(binding = AP_CULL_ATMOSPHERE_ARGS)
@@ -71,15 +72,21 @@ void main(uint3 threadId : SV_DispatchThreadID) {
       planes[k] = dot(n, centerRay) < 0.0f ? -n : n;
     }
     // The CPU sorts the list by importance, so stopping at the cap keeps the brightest lights.
-    const uint tileCap = clamp(args.apLocalLightTileMaxCount, 1u, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);
+    // Haze v3: the per-pixel glow list. Only lights whose closest approach to some ray of the tile lies
+    // inside the glow window (hazeGlowReach) are listed, so the list is short and the froxel pass can
+    // tell from the list alone which lights the glow takes over (hazeGlowListed).
+    const bool v3 = args.apHazeMode != 0u;
+    const uint tileCap = v3 ? min(args.hazeGlowTileCap, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)
+                            : clamp(args.apLocalLightTileMaxCount, 1u, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);
     uint count = 0u;
     for (uint lightIndex = 0u; lightIndex < lightCount && count < tileCap; ++lightIndex) {
       const AerialPerspectiveLight light = aerialPerspectiveLights[lightIndex];
       const vec3 rel = light.position - args.cameraPosition;
+      const float reach = v3 ? min(hazeGlowReach(light, length(rel), args), light.influenceRadius) : light.influenceRadius;
       bool outside = false;
       [unroll]
       for (uint k = 0u; k < 4u; ++k) {
-        outside = outside || dot(rel, planes[k]) < -light.influenceRadius;
+        outside = outside || dot(rel, planes[k]) < -reach;
       }
       if (!outside) {
         aerialPerspectiveLightClusters[clusterOffset + 1u + count] = lightIndex;
@@ -131,7 +138,7 @@ void main(uint3 threadId : SV_DispatchThreadID) {
 
     // The CPU sorts the list by importance, so stopping at the cap keeps the brightest lights.
     ++written;
-    if (written >= AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER) {
+    if (written >= min(max(args.apLightClusterCap, 1u), AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER)) {
       break;
     }
   }

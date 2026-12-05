@@ -1,0 +1,330 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Haze v3, local lights (plan 2.5, step 1.4): closed-form light over a view segment, the spot cone
+// clip, the host's light shaping (gobo) atlas, and the per-pixel glow window.
+//
+// A light's in-scatter along a ray segment is integrated in equiangular space (Kulla and Fajardo
+// 2012): with t = t0 + h tan(theta) around the ray's closest approach t0 at distance h, the 1/d^2
+// falloff cancels the Jacobian and what is left (shaping, phase, the emitter's solid angle near the
+// lamp) is smooth in theta. Gauss-Legendre taps in theta: hazeLightTaps (3 at High, 2 below), or one
+// tap where the segment is short against its distance to the light, where the falloff is then exact
+// and only shaping and phase are taken at one point. A spot's segment is first clipped to its outer
+// cone, so a narrow cone crossing the middle of a long slice is neither missed nor smeared.
+//
+// The per-pixel glow (composite) takes a light near a pixel's ray with weight w, which is 1 within one
+// froxel width of the emitter and falls to 0 at hazeGlowWindowFroxels widths; the froxel pass weights
+// the same light 1 - w, read at the froxel's centre ray, so nothing is counted twice.
+
+#include "numos/lib/haze_v3.slangh"
+#include "numos/lib/aerial_perspective_lights.slangh"
+
+// ============================================================================
+// Glow window
+// ============================================================================
+
+// A froxel's width at `distanceWorld` from the camera, in world units.
+float hazeFroxelWidthAt(float distanceWorld, AtmosphereArgs args) {
+  return max(args.hazeFroxelWidthPerDistance * distanceWorld, 1e-4f);
+}
+
+// The closest approach of a ray to the light beyond which the glow weight is 0.
+float hazeGlowReach(AerialPerspectiveLight light, float distanceToLight, AtmosphereArgs args) {
+  return args.hazeGlowWindowFroxels * hazeFroxelWidthAt(distanceToLight, args) + light.equivalentRadius;
+}
+
+// Glow weight of a light whose closest approach to a ray is `h`, at `distanceToLight` from the camera.
+float hazeGlowWeight(AerialPerspectiveLight light, float h, float distanceToLight, AtmosphereArgs args) {
+  if (args.hazeGlowTileCap == 0u || !(args.hazeGlowWindowFroxels > 1.0f)) {
+    return 0.0f;
+  }
+  const float x = max(h - light.equivalentRadius, 0.0f) / hazeFroxelWidthAt(distanceToLight, args);
+  return 1.0f - smoothstep(1.0f, args.hazeGlowWindowFroxels, x);
+}
+
+// Whether the glow list of the tile at `tileOffset` holds this light. The cull pass lists, in light
+// order, every light within the glow window of the tile's rays until the cap: a light the window
+// reaches is listed unless the list was full before its index.
+bool hazeGlowListed(StructuredBuffer<uint> clusters, uint tileOffset, uint lightIndex, AtmosphereArgs args) {
+  const uint count = clusters[tileOffset];
+  if (count == 0u) {
+    return false;
+  }
+  const uint cap = min(args.hazeGlowTileCap, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);
+  return count < cap || lightIndex <= clusters[tileOffset + count];
+}
+
+// Closest approach of the ray (origin, unit dir) to the light: along-ray distance and distance.
+void hazeClosestApproach(AerialPerspectiveLight light, vec3 origin, vec3 dir, out float t0, out float h) {
+  const vec3 toLight = light.position - origin;
+  t0 = dot(toLight, dir);
+  h = length(toLight - dir * t0);
+}
+
+// ============================================================================
+// Segment clipping
+// ============================================================================
+
+// Clips [a, b] (distances along the unit direction d from the point whose offset from the light is o)
+// to the light's influence sphere. False when nothing is left.
+bool hazeSphereClip(vec3 o, vec3 d, float radius, inout float a, inout float b) {
+  const float t0 = -dot(o, d);
+  const float hSq = max(dot(o, o) - t0 * t0, 0.0f);
+  if (hSq >= radius * radius) {
+    return false;
+  }
+  const float half = sqrt(radius * radius - hSq);
+  a = max(a, t0 - half);
+  b = min(b, t0 + half);
+  return b > a;
+}
+
+// Clips [a, b] to the cone {q : dot(q, axis) >= cosAngle |q|} with its apex at the light (o as above).
+// A cone wider than a hemisphere is not clipped. False when nothing is left.
+bool hazeConeClip(vec3 o, vec3 d, vec3 axis, float cosAngle, inout float a, inout float b) {
+  if (!(cosAngle > 1e-3f)) {
+    return b > a;
+  }
+  const float c2 = cosAngle * cosAngle;
+  const float da = dot(d, axis);
+  const float oa = dot(o, axis);
+  const float qa = da * da - c2;
+  const float qb = 2.0f * (oa * da - c2 * dot(o, d));
+  const float qc = oa * oa - c2 * dot(o, o);
+  // The pieces where the quadric is non-negative, then the one on the cone's own nappe.
+  float lo[2];
+  float hi[2];
+  uint pieces = 0u;
+  if (abs(qa) < 1e-6f) {
+    if (abs(qb) < 1e-12f) {
+      if (qc >= 0.0f) { lo[0] = a; hi[0] = b; pieces = 1u; }
+    } else {
+      const float r = -qc / qb;
+      if (qb > 0.0f) { lo[0] = max(a, r); hi[0] = b; } else { lo[0] = a; hi[0] = min(b, r); }
+      pieces = 1u;
+    }
+  } else {
+    const float disc = qb * qb - 4.0f * qa * qc;
+    if (disc < 0.0f) {
+      if (qa > 0.0f) { lo[0] = a; hi[0] = b; pieces = 1u; }
+    } else {
+      const float s = sqrt(disc);
+      const float q = -0.5f * (qb + (qb >= 0.0f ? s : -s));
+      float r0 = q / qa;
+      float r1 = abs(q) > 1e-20f ? qc / q : r0;
+      if (r0 > r1) { const float tmp = r0; r0 = r1; r1 = tmp; }
+      if (qa < 0.0f) {
+        lo[0] = max(a, r0); hi[0] = min(b, r1); pieces = 1u;
+      } else {
+        lo[0] = a; hi[0] = min(b, r0);
+        lo[1] = max(a, r1); hi[1] = b;
+        pieces = 2u;
+      }
+    }
+  }
+  for (uint i = 0u; i < pieces; ++i) {
+    if (hi[i] > lo[i]) {
+      const vec3 mid = o + d * (0.5f * (lo[i] + hi[i]));
+      if (dot(mid, axis) >= 0.0f) {
+        a = lo[i];
+        b = hi[i];
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// ============================================================================
+// Light shaping (gobo) through the host's atlas
+// ============================================================================
+
+// The host's shaping of the light toward `lightToPoint` (unit), RGB: the gobo colour the host baked
+// for that direction, read at the mip of an angular footprint (radians seen from the light). 1 for a
+// light without a layer.
+vec3 hazeLightShaping(AerialPerspectiveLight light, vec3 lightToPoint, float footprintAngle,
+                      Texture2DArray<float4> atlas, SamplerState atlasSampler, AtmosphereArgs args) {
+  if (light.shapingLayer < 0.0f || args.hazeGoboCount == 0u || all(light.coneAxis == vec3(0.0f))) {
+    return vec3(1.0f);
+  }
+  const float along = dot(lightToPoint, light.coneAxis);
+  if (!(along > 1e-4f)) {
+    return vec3(0.0f);
+  }
+  const float c = clamp(light.cosConeAngle, 1e-3f, 0.9999f);
+  const float tanCone = sqrt(1.0f - c * c) / c;
+  const vec3 bitangent = cross(light.coneAxis, light.shapingTangent);
+  const vec2 p = vec2(dot(lightToPoint, light.shapingTangent), dot(lightToPoint, bitangent)) / (along * tanCone);
+  const vec2 uv = p * 0.5f + 0.5f;
+  // A texel at the centre spans 2 tanCone / size of tangent-plane distance, about that in angle.
+  const float texelAngle = 2.0f * tanCone / max(float(args.hazeGoboAtlasSize), 1.0f);
+  const float mip = max(log2(max(footprintAngle, 1e-9f) / texelAngle), 0.0f);
+  return max(atlas.SampleLevel(atlasSampler, vec3(uv, light.shapingLayer), mip).rgb, vec3(0.0f));
+}
+
+// ============================================================================
+// Closed-form light over a segment
+// ============================================================================
+
+// Scattering toward the eye per unit solid angle for light arriving at cos(angle) c between the view
+// direction and the direction to the light: every component with its own phase (hazePhaseScattering).
+vec3 hazePhaseScatteringCos(HazeMedium m, float c, AtmosphereArgs args) {
+  return m.rayleighScattering * rayleighPhase(c)
+       + m.mieScattering * hgPhase(c, args.mieAnisotropy)
+       + m.fogScattering * hgPhase(c, args.fogAnisotropy);
+}
+
+// Incident radiance from the light at p along the (unit) direction from p to the light, times its
+// solid angle, shaping (cone, window) and the host's shaping: what multiplies the phase-weighted
+// scattering. `footprintAngle` sets the gobo's mip.
+vec3 hazeLightIncident(AerialPerspectiveLight light, vec3 p, float footprintWorld,
+                       Texture2DArray<float4> atlas, SamplerState atlasSampler, AtmosphereArgs args,
+                       out vec3 toLightDir) {
+  const vec3 toLight = light.position - p;
+  const float distanceSq = max(dot(toLight, toLight), 1e-12f);
+  const float distance = sqrt(distanceSq);
+  toLightDir = toLight / distance;
+  if (distanceSq > light.influenceRadius * light.influenceRadius) {
+    return vec3(0.0f);
+  }
+  float window = 1.0f;
+  if (light.falloffWindow > 0.0f) {
+    const float x = saturate(distanceSq / max(light.influenceRadius * light.influenceRadius, 1e-8f));
+    window = (1.0f - x) * (1.0f - x);
+  }
+  const float shaping = aerialPerspectiveLightShaping(light, -toLightDir);
+  if (!(shaping > 0.0f)) {
+    return vec3(0.0f);
+  }
+  const float radius = max(light.equivalentRadius, 1e-4f);
+  const float sinThetaSq = saturate(radius * radius / max(distanceSq, radius * radius));
+  const float solidAngle = 2.0f * kPi * (1.0f - sqrt(max(0.0f, 1.0f - sinThetaSq)));
+  const vec3 gobo = hazeLightShaping(light, -toLightDir, footprintWorld / distance, atlas, atlasSampler, args);
+  return light.radiance * gobo * (solidAngle * shaping * window);
+}
+
+// Gauss-Legendre nodes and weights on [-1, 1].
+void hazeGaussNode(uint taps, uint i, out float x, out float w) {
+  if (taps <= 1u) {
+    x = 0.0f; w = 2.0f;
+  } else if (taps == 2u) {
+    x = i == 0u ? -0.5773502692f : 0.5773502692f; w = 1.0f;
+  } else {
+    x = i == 0u ? -0.7745966692f : (i == 1u ? 0.0f : 0.7745966692f);
+    w = i == 1u ? 0.8888888889f : 0.5555555556f;
+  }
+}
+
+// In-scatter (radiance toward the camera, not attenuated between the segment and the camera) from one
+// light over [a, b] (world units along the unit ray from origin), in the medium m held constant over
+// the segment. `footprintWorld` is the lateral size the result stands for (a froxel's width; 0 for one
+// pixel's ray), for the gobo's mip. maxTaps caps the quadrature (hazeLightTaps for froxels).
+vec3 hazeLightSegment(AerialPerspectiveLight light, vec3 origin, vec3 dir, float a, float b, HazeMedium m,
+                      uint maxTaps, float footprintWorld, Texture2DArray<float4> atlas, SamplerState atlasSampler,
+                      AtmosphereArgs args) {
+  const vec3 o = origin - light.position;
+  if (!hazeSphereClip(o, dir, light.influenceRadius, a, b)) {
+    return vec3(0.0f);
+  }
+  const bool shaped = any(light.coneAxis != vec3(0.0f));
+  if (shaped && !hazeConeClip(o, dir, light.coneAxis, light.cosConeAngle, a, b)) {
+    return vec3(0.0f);
+  }
+  const float t0 = -dot(o, dir);
+  const float h = max(length(o + dir * t0), max(light.equivalentRadius, 1e-4f));
+  const float thetaA = atan((a - t0) / h);
+  const float thetaB = atan((b - t0) / h);
+  const float halfSpan = 0.5f * (thetaB - thetaA);
+  const float thetaMid = thetaA + halfSpan;
+  // Thin against its distance to the light: one tap, the falloff exact. A gobo light always takes the
+  // full count on its clipped segment, since its pattern crosses the cone.
+  const float midDistance = length(o + dir * (0.5f * (a + b)));
+  const bool gobo = light.shapingLayer >= 0.0f && args.hazeGoboCount != 0u;
+  const uint taps = (!gobo && (b - a) < 0.25f * midDistance) ? 1u : clamp(maxTaps, 1u, 3u);
+  vec3 sum = vec3(0.0f);
+  for (uint i = 0u; i < taps; ++i) {
+    float x, w;
+    hazeGaussNode(taps, i, x, w);
+    const float theta = thetaMid + halfSpan * x;
+    const float cosTheta = cos(theta);
+    const float t = t0 + h * tan(theta);
+    const vec3 p = origin + dir * t;
+    const float spacing = (b - a) / float(taps);
+    vec3 toLightDir;
+    const vec3 incident = hazeLightIncident(light, p, max(footprintWorld, spacing), atlas, atlasSampler, args, toLightDir);
+    if (all(incident == vec3(0.0f))) {
+      continue;
+    }
+    const float dsKm = numosWorldToAirKm(h / (cosTheta * cosTheta) * halfSpan * w, args);
+    sum += incident * hazePhaseScatteringCos(m, dot(dir, toLightDir), args) * dsKm;
+  }
+  return all(isfinite(sum)) ? sum * args.apLocalLightIntensity : vec3(0.0f);
+}
+
+// ============================================================================
+// Per-pixel glow
+// ============================================================================
+
+static const uint kHazeGlowTaps = 8u;
+
+// The glow of the tile's listed lights along one pixel's ray from the camera to endWorld, each weighted
+// by its glow weight w for this ray: radiance toward the camera, attenuated by the mean medium. Midpoint
+// taps in equiangular space; the medium is taken at every tap.
+vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
+              Texture2DArray<float4> atlas, SamplerState atlasSampler, AtmosphereArgs args,
+              vec2 screenUv, vec3 dirWorld, vec3 dirYUp, float endWorld) {
+  vec3 total = vec3(0.0f);
+  if (args.apLocalLightCount == 0u || args.hazeGlowTileCap == 0u || !(endWorld > 0.0f)) {
+    return total;
+  }
+  const uint2 tile = min(uint2(screenUv * vec2(args.apFroxelSizeX, args.apFroxelSizeY)) / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE,
+                         uint2(args.apLocalLightTilesX, args.apLocalLightTilesY) - 1u);
+  const uint offset = apLightTileOffset(tile, args);
+  const uint count = min(clusters[offset], min(args.hazeGlowTileCap, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE));
+  const vec3 origin = args.cameraPosition;
+  for (uint slot = 0u; slot < count; ++slot) {
+    const AerialPerspectiveLight light = lights[clusters[offset + 1u + slot]];
+    float t0, h;
+    hazeClosestApproach(light, origin, dirWorld, t0, h);
+    const float w = hazeGlowWeight(light, h, length(light.position - origin), args);
+    if (!(w > 0.0f)) {
+      continue;
+    }
+    const vec3 o = origin - light.position;
+    float a = 0.0f;
+    float b = endWorld;
+    if (!hazeSphereClip(o, dirWorld, light.influenceRadius, a, b)) {
+      continue;
+    }
+    if (any(light.coneAxis != vec3(0.0f)) && !hazeConeClip(o, dirWorld, light.coneAxis, light.cosConeAngle, a, b)) {
+      continue;
+    }
+    const float hh = max(h, max(light.equivalentRadius, 1e-4f));
+    const float thetaA = atan((a - t0) / hh);
+    const float thetaB = atan((b - t0) / hh);
+    const float dTheta = (thetaB - thetaA) / float(kHazeGlowTaps);
+    vec3 sum = vec3(0.0f);
+    for (uint i = 0u; i < kHazeGlowTaps; ++i) {
+      const float theta = thetaA + (float(i) + 0.5f) * dTheta;
+      const float cosTheta = cos(theta);
+      const float t = t0 + hh * tan(theta);
+      const vec3 p = origin + dirWorld * t;
+      vec3 toLightDir;
+      const vec3 incident = hazeLightIncident(light, p, 0.0f, atlas, atlasSampler, args, toLightDir);
+      if (all(incident == vec3(0.0f))) {
+        continue;
+      }
+      const HazeMedium m = hazeMedium(p, args);
+      const float tKm = numosWorldToAirKm(t, args);
+      const float dsKm = numosWorldToAirKm(hh / (cosTheta * cosTheta) * dTheta, args);
+      sum += incident * hazePhaseScatteringCos(m, dot(dirWorld, toLightDir), args)
+           * exp(-hazeTauMean(dirYUp, tKm, args)) * dsKm;
+    }
+    if (all(isfinite(sum))) {
+      total += w * sum;
+    }
+  }
+  return total * args.apLocalLightIntensity;
+}

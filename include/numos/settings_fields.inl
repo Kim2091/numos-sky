@@ -127,6 +127,10 @@ NUMOS_SETTING(int32_t, hazeReferenceMaxBounces, 16, "rtx.atmosphere.hazeReferenc
   "Reference haze: the most scattering events along one light path in the fog. 1 is single scattering. Above 4 the path continues with Russian roulette.")
 NUMOS_SETTING(int32_t, hazeReferenceSteps, 32, "rtx.atmosphere.hazeReferenceSteps", 4, 256, 0,
   "Reference haze: march steps per pixel per frame along the view ray, jittered every frame.")
+NUMOS_SETTING(int32_t, hazeGlowTileMaxCount, 8, "rtx.atmosphere.hazeGlowTileMaxCount", 0, 64, 0,
+  "v3 haze: the most local lights one screen tile (8 x 8 froxels) renders per pixel near the lamps, where the froxels are too coarse for the bright core around an emitter. Lights past the count stay in the froxels. 0 turns the per-pixel glow off.")
+NUMOS_SETTING(float, hazeGlowWindowFroxels, 3.0f, "rtx.atmosphere.hazeGlowWindowFroxels", 1.5f, 8.0f, 0,
+  "v3 haze: how far from a lamp, in froxel widths at the lamp's distance, its per-pixel glow reaches. Within one width the pixel glow carries all of the lamp's haze; it hands over to the froxels smoothly out to this distance.")
 NUMOS_SETTING(int32_t, hazeTestMedium, 0, "rtx.atmosphere.hazeTestMedium", 0, 3, NUMOS_SETTING_NO_SEED,
   "Test medium for the v3 and reference haze, replacing the atmosphere and the fog: 0: Off. 1: a homogeneous fog slab from Fog Base Height up Fog Height Falloff, lit by the sun alone (closed-form single scattering). 2: the same slab a thousand times denser. 3: emission only, no extinction.")
 NUMOS_SETTING(float, hazeTestEmission, 0.01f, "rtx.atmosphere.hazeTestEmission", 0.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,

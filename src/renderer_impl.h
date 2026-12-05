@@ -327,6 +327,7 @@ struct Renderer::Impl {
   Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
   Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0
   Texture  m_hazeParticles;        // binding slot only: 1x1x1, cleared to 0
+  Texture  m_hazeShapingWhite;     // the shaping atlas without a host one: 1x1x1 array, white
   // Reference mode: accumulation (rgb sum, a frames) at render resolution, and the probe readback.
   Texture  m_hazeRefAccumulation;
   Buffer   m_hazeRefProbes;
@@ -481,6 +482,10 @@ struct Renderer::Impl {
   Texture m_cloudPlacementMap;
   Texture m_blueNoise;  // 128x128x64 R8 fallback when FrameInputs::blueNoise is 0
   GpuHandle blueNoise() const { return m_inputs.blueNoise ? m_inputs.blueNoise : m_blueNoise.handle; }
+  GpuHandle hazeShapingAtlas() const {
+    return m_inputs.lightShapingAtlas != 0 && m_inputs.lightShapingLayers != 0u ? m_inputs.lightShapingAtlas
+                                                                                : m_hazeShapingWhite.handle;
+  }
 
   uint32_t m_cloudRenderFrameIdx   { 0u };
   Vector3  m_cameraWorldPosYUpKm   { 0.0f, 0.0f, 0.0f };

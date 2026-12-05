@@ -32,16 +32,23 @@ struct AerialPerspectiveLight {
   // 1 = fade the in-scatter to zero at influenceRadius with (1 - (d/R)^2)^2
   // (rtx.atmosphere.aerialPerspectiveLocalLightWindow); 0 = the plain inverse-square tail.
   float falloffWindow;
-  float padLight1;
+  // The host's shaping (gobo) for this light (haze v3, step 1.4): its layer in the light shaping atlas,
+  // -1 without. The layer maps directions in the cone's frame: x along shapingTangent, y along
+  // cross(coneAxis, shapingTangent), both as tan(angle) / tan(cone half-angle), onto [-1, 1].
+  float shapingLayer;
+
+  vec3 shapingTangent;     // normalized, perpendicular to coneAxis; unused without a layer
+  float padLight2;
 };
 
 // Tile size of the light cull grid, in froxels, on both screen axes. Eight is the lighting pass's
 // thread group size in X and Y, so a whole group shares one cluster and its list reads are uniform.
 #define AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE 8u
 
-// Lights any one cluster may hold. The lighting pass's RIS walks the whole list per froxel, so this
-// bounds its cost; the CPU sorts lights by importance, so an overflowing cluster keeps the brightest.
-#define AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER 16u
+// Lights any one cluster may hold (storage). The legacy lighting pass's RIS walks the whole list per
+// froxel, so args.apLightClusterCap keeps it at 16 there; haze v3 takes 32. The CPU sorts lights by
+// importance, so an overflowing cluster keeps the brightest.
+#define AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER 32u
 
 // Stride of one cluster's record in the cull buffer: a count followed by that many light indices.
 #define AERIAL_PERSPECTIVE_LIGHT_CLUSTER_STRIDE (AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER + 1u)

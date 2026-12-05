@@ -15,7 +15,7 @@
 
 namespace numos::detail {
 
-// AtmosphereArgs: 221 members, 1616 bytes in the shader layout
+// AtmosphereArgs: 228 members, 1644 bytes in the shader layout
 static_assert(offsetof(AtmosphereArgs, sunDirection) == 0, "AtmosphereArgs::sunDirection offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, planetRadius) == 12, "AtmosphereArgs::planetRadius offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, sunIlluminance) == 16, "AtmosphereArgs::sunIlluminance offset differs from the shader");
@@ -236,8 +236,15 @@ static_assert(offsetof(AtmosphereArgs, hazeRefFrame) == 1596, "AtmosphereArgs::h
 static_assert(offsetof(AtmosphereArgs, hazeRefShadows) == 1600, "AtmosphereArgs::hazeRefShadows offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeRefMaxBounces) == 1604, "AtmosphereArgs::hazeRefMaxBounces offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeRefSteps) == 1608, "AtmosphereArgs::hazeRefSteps offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padHaze0) == 1612, "AtmosphereArgs::padHaze0 offset differs from the shader");
-static_assert(sizeof(AtmosphereArgs) >= 1616, "AtmosphereArgs is smaller than the shader layout");
+static_assert(offsetof(AtmosphereArgs, apLightClusterCap) == 1612, "AtmosphereArgs::apLightClusterCap offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeGlowTileCap) == 1616, "AtmosphereArgs::hazeGlowTileCap offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeLightTaps) == 1620, "AtmosphereArgs::hazeLightTaps offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeGlowWindowFroxels) == 1624, "AtmosphereArgs::hazeGlowWindowFroxels offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeFroxelWidthPerDistance) == 1628, "AtmosphereArgs::hazeFroxelWidthPerDistance offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeGoboCount) == 1632, "AtmosphereArgs::hazeGoboCount offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeGoboAtlasSize) == 1636, "AtmosphereArgs::hazeGoboAtlasSize offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, padHaze1) == 1640, "AtmosphereArgs::padHaze1 offset differs from the shader");
+static_assert(sizeof(AtmosphereArgs) >= 1644, "AtmosphereArgs is smaller than the shader layout");
 
 // MoonParams: 12 members, 96 bytes in the shader layout
 static_assert(offsetof(MoonParams, direction) == 0, "MoonParams::direction offset differs from the shader");
@@ -302,7 +309,7 @@ static_assert(offsetof(CloudLensArgs, reserved) == 12, "CloudLensArgs::reserved 
 static_assert(offsetof(CloudLensArgs, lenses) == 16, "CloudLensArgs::lenses offset differs from the shader");
 static_assert(sizeof(CloudLensArgs) >= 656, "CloudLensArgs is smaller than the shader layout");
 
-// AerialPerspectiveLight: 10 members, 64 bytes in the shader layout
+// AerialPerspectiveLight: 12 members, 80 bytes in the shader layout
 static_assert(offsetof(AerialPerspectiveLight, position) == 0, "AerialPerspectiveLight::position offset differs from the shader");
 static_assert(offsetof(AerialPerspectiveLight, influenceRadius) == 12, "AerialPerspectiveLight::influenceRadius offset differs from the shader");
 static_assert(offsetof(AerialPerspectiveLight, radiance) == 16, "AerialPerspectiveLight::radiance offset differs from the shader");
@@ -312,8 +319,10 @@ static_assert(offsetof(AerialPerspectiveLight, cosConeAngle) == 44, "AerialPersp
 static_assert(offsetof(AerialPerspectiveLight, coneSoftness) == 48, "AerialPerspectiveLight::coneSoftness offset differs from the shader");
 static_assert(offsetof(AerialPerspectiveLight, focusExponent) == 52, "AerialPerspectiveLight::focusExponent offset differs from the shader");
 static_assert(offsetof(AerialPerspectiveLight, falloffWindow) == 56, "AerialPerspectiveLight::falloffWindow offset differs from the shader");
-static_assert(offsetof(AerialPerspectiveLight, padLight1) == 60, "AerialPerspectiveLight::padLight1 offset differs from the shader");
-static_assert(sizeof(AerialPerspectiveLight) >= 64, "AerialPerspectiveLight is smaller than the shader layout");
+static_assert(offsetof(AerialPerspectiveLight, shapingLayer) == 60, "AerialPerspectiveLight::shapingLayer offset differs from the shader");
+static_assert(offsetof(AerialPerspectiveLight, shapingTangent) == 64, "AerialPerspectiveLight::shapingTangent offset differs from the shader");
+static_assert(offsetof(AerialPerspectiveLight, padLight2) == 76, "AerialPerspectiveLight::padLight2 offset differs from the shader");
+static_assert(sizeof(AerialPerspectiveLight) >= 80, "AerialPerspectiveLight is smaller than the shader layout");
 
 // CloudNvdfJfaArgs: 4 members, 16 bytes in the shader layout
 static_assert(offsetof(CloudNvdfJfaArgs, jumpSizeVoxels) == 0, "CloudNvdfJfaArgs::jumpSizeVoxels offset differs from the shader");

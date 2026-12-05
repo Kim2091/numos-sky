@@ -84,6 +84,7 @@
 #include "numos/lib/atmosphere_sky.slangh"
 #include "numos/lib/aerial_perspective_lights.slangh"
 #include "numos/lib/haze_v3.slangh"
+#include "numos/lib/haze_v3_lights.slangh"
 
 // ============================================================================
 // Aerial perspective (docs/aerial-perspective-v2.md)
@@ -627,6 +628,8 @@ vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereAr
 #endif
 }
 
+// `glow` is the per-pixel glow of the local lights (hazeGlow) over the near field: it adds to the froxel
+// in-scatter, and the reference replaces both.
 NumosAirComposite numosEvaluateHaze(
   Camera camera,
   AtmosphereArgs args,
@@ -639,6 +642,7 @@ NumosAirComposite numosEvaluateHaze(
   uint2 pixelCoordinate,
   bool primaryMiss,
   float viewDistance,
+  vec3 glow,
   out vec3 v3NearInScatter)
 {
   const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
@@ -651,10 +655,10 @@ NumosAirComposite numosEvaluateHaze(
 
   const HazeNear near = hazeNearLookup(hazeIntegrated, apSampler, args, screenUV, dirYUp, forwardPerDistance,
                                        nearDistance);
-  v3NearInScatter = near.inScatter;
+  v3NearInScatter = near.inScatter + glow;
 
   NumosAirComposite c;
-  c.nearS = near.inScatter;
+  c.nearS = v3NearInScatter;
   c.nearT = near.transmittance;
   if (useReference && args.apHazeMode == kHazeModeReference)
   {
@@ -695,6 +699,24 @@ NumosAirComposite numosEvaluateHaze(
   return c;
 }
 
+NumosAirComposite numosEvaluateHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  out vec3 v3NearInScatter)
+{
+  return numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, useReference, apFarScatter, apFarTransmittance,
+                           apSampler, pixelCoordinate, primaryMiss, viewDistance, vec3(0.0f), v3NearInScatter);
+}
+
 // The haze v3 composite over `radianceOutput` (see numosApplyAerialPerspective for the arguments).
 // airInScatter and airTransmittance report what it laid over the pixel; v3NearInScatter is the real-time
 // near field's in-scatter at the pixel even when the reference replaced it, for the error view.
@@ -708,6 +730,10 @@ void numosApplyHaze(
   Texture3D<float4> apFarScatter,
   Texture3D<float4> apFarTransmittance,
   SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
   uint2 pixelCoordinate,
   bool primaryMiss,
   float viewDistance,
@@ -726,9 +752,16 @@ void numosApplyHaze(
   {
     return;
   }
+  const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
+  const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
+  const float rangeDistance = args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
+  const vec3 dirWorld = normalize(ray.worldDirection);
+  const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
+  const vec3 glow = hazeGlow(apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, args, screenUV, dirWorld,
+                             dirYUp, primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
   const NumosAirComposite c = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, useReference,
                                                 apFarScatter, apFarTransmittance, apSampler, pixelCoordinate,
-                                                primaryMiss, viewDistance, v3NearInScatter);
+                                                primaryMiss, viewDistance, glow, v3NearInScatter);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter,
                 airTransmittance);
 }
