@@ -76,6 +76,9 @@ Texture2DArray<float4> shapingAtlas;
 layout(binding = HAZE_REF_SHAPING_SAMPLER)
 SamplerState shapingSampler;
 
+layout(binding = HAZE_REF_VOLUMES)
+StructuredBuffer<HazeFogVolume> hazeVolumes;
+
 #if defined(HAZE_TRACE_SCENE)
 layout(binding = HAZE_REF_ACCELERATION_STRUCTURE)
 RaytracingAccelerationStructure sceneTlas;
@@ -132,7 +135,7 @@ vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, A
     result += hazeSunAt(m, args, transmittanceLutInput, lutSampler, cloudT)
             * hazePhaseScattering(s, viewDirYUp, sunDir, args);
   }
-  if (args.hazeTestMedium == kHazeTestOff) {
+  if (args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u) {
     const vec3 skyDir = hazeUniformSphere(rng);
     if (hazeRefVisible(worldPos, toWorld(skyDir, args))) {
       const vec3 sky = sampleSkyViewLutForRay(skyDir, skyViewLutInput, lutSampler)
@@ -152,7 +155,13 @@ vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, A
     if (hazeRefFirstHit(worldPos, toLightDir, max(distance - light.equivalentRadius, 0.0f)) >= 0.0f) {
       continue;
     }
-    result += incident * hazePhaseScatteringCos(s, dot(viewDirWorld, toLightDir), args) * args.apLocalLightIntensity;
+    // Through the mean fog between the light and the point; the walk adds the higher orders.
+    result += incident * hazePhaseScatteringCos(s, dot(viewDirWorld, toLightDir), args) * args.apLocalLightIntensity
+            * exp(-hazeLightFogTau(m, toLightDir, distance, args));
+  }
+  // Isotropic ambient light at a scattering event of the walk (the view ray takes m.ambientSource).
+  if (fogOnly) {
+    result += s.fogScattering * hazeAmbient(args);
   }
   return result;
 }
@@ -174,7 +183,11 @@ vec3 hazeRefWalk(vec3 worldPos, vec3 viewDirYUp, AtmosphereArgs args, inout uint
   vec3 axis = viewDirYUp;
   const float worldPerKm = numosAirKmToWorld(1.0f, args);
   for (uint bounce = 1u; bounce < args.hazeRefMaxBounces; ++bounce) {
-    const vec3 dir = hazeSampleHg(axis, args.fogAnisotropy, rng);
+    // HG importance sampling; the droplet fit's own phase over the HG lobe's density as the weight.
+    const float gSample = args.hazeDropletWeight >= 0.0f ? args.hazeDropletGHg : args.fogAnisotropy;
+    const vec3 dir = hazeSampleHg(axis, gSample, rng);
+    const float cosScatter = dot(dir, axis);
+    throughput *= hazeFogPhase(cosScatter, 1.0f, args) / max(hgPhase(cosScatter, gSample), 1e-12f);
     const vec3 dirWorld = toWorld(dir, args);
     const HazeMedium start = hazeMedium(position, args);
     const float hitWorld = hazeRefFirstHit(position, dirWorld, kHazeRefMaxFlightKm * worldPerKm);
@@ -271,6 +284,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const uint steps = clamp(args.hazeRefSteps, 1u, 256u);
   const float wEnd = apFroxelDepthToSlice(endForward, args);
   vec3 inScatter = vec3(0.0f);
+  float excessTau = 0.0f;  // the full medium's optical depth over the mean profile's, to the last step
   for (uint i = 0u; i < steps; ++i) {
     const float w = wEnd * (float(i) + hazeRandom(rng)) / float(steps);
     const float z = apFroxelSliceToDepth(w, args);
@@ -278,9 +292,13 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     const float stepKm = dzdw * (wEnd / float(steps)) / forwardPerDistance * kmPerWorld;
     const float distanceWorld = z / forwardPerDistance;
     const vec3 position = args.cameraPosition + dirWorld * distanceWorld;
-    const HazeMedium m = hazeMedium(position, args);
-    const vec3 viewT = exp(-hazeTauMean(dirYUp, distanceWorld * kmPerWorld, args));
-    vec3 source = hazeRefDirect(m, position, dirYUp, false, args, rng) + m.emission;
+    // The full medium at the froxels' band limit, so the reference grades the same fog.
+    float excess;
+    const HazeMedium m = hazeMediumFull(position, hazeFroxelWidthAt(distanceWorld, args), z, hazeVolumes, args, excess);
+    const float stepExcess = excess * stepKm;
+    const vec3 viewT = exp(-(hazeTauMean(dirYUp, distanceWorld * kmPerWorld, args) + excessTau + 0.5f * stepExcess));
+    excessTau += stepExcess;
+    vec3 source = hazeRefDirect(m, position, dirYUp, false, args, rng) + m.ambientSource + m.emission;
     if (args.hazeRefMaxBounces > 1u && any(m.fogScattering > vec3(0.0f))) {
       source += m.fogScattering * hazeRefWalk(position, dirYUp, args, rng);
     }

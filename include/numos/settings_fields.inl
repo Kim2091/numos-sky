@@ -135,6 +135,44 @@ NUMOS_SETTING(int32_t, hazeTestMedium, 0, "rtx.atmosphere.hazeTestMedium", 0, 3,
   "Test medium for the v3 and reference haze, replacing the atmosphere and the fog: 0: Off. 1: a homogeneous fog slab from Fog Base Height up Fog Height Falloff, lit by the sun alone (closed-form single scattering). 2: the same slab a thousand times denser. 3: emission only, no extinction.")
 NUMOS_SETTING(float, hazeTestEmission, 0.01f, "rtx.atmosphere.hazeTestEmission", 0.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
   "Test medium 3: the emitted radiance per kilometer, in the haze's own radiance scale.")
+NUMOS_SETTING(int32_t, hazeFogOctaves, 3, "rtx.atmosphere.hazeFogOctaves", 1, 4, 0,
+  "v3 haze: how many orders of scattering the fog lights itself with from the sun and lamps. Thick fog is lit mostly by light it has already scattered: each order scatters less, sees less of the fog toward the light and spreads it more evenly. 1 is single scattering. Sky light already holds its higher orders.")
+NUMOS_SETTING(float, hazeFogOctaveScatter, 0.5f, "rtx.atmosphere.hazeFogOctaveScatter", 0.0f, 1.0f, 0,
+  "v3 haze: each scattering order's strength relative to the order before (Fog Scattering Orders).")
+NUMOS_SETTING(float, hazeFogOctaveExtinction, 0.5f, "rtx.atmosphere.hazeFogOctaveExtinction", 0.0f, 1.0f, 0,
+  "v3 haze: how much of the fog between a point and the light each scattering order sees, relative to the order before. Lower values let the higher orders reach deeper into thick fog.")
+NUMOS_SETTING(float, hazeFogOctaveAnisotropy, 0.5f, "rtx.atmosphere.hazeFogOctaveAnisotropy", 0.0f, 1.0f, 0,
+  "v3 haze: each scattering order's forward scattering relative to the order before. Light scattered many times loses its direction.")
+NUMOS_SETTING(float, fogDropletSizeMicrons, 0.0f, "rtx.atmosphere.fogDropletSizeMicrons", 0.0f, 50.0f, 0,
+  "v3 haze: the fog's droplet diameter in micrometers, from 5 to 50, which sets how it scatters light: small droplets give a soft glow, large ones a strong forward glow and a halo around the sun and lamps. 0 uses Fog Anisotropy instead.")
+NUMOS_SETTING(float, hazeInteriorFogVisibilityMeters, 0.0f, "rtx.atmosphere.hazeInteriorFogVisibilityMeters", 0.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: inside an interior cell, the fog's visibility in meters (an even fog through the room, lit by its lamps and Interior Fog Light). The exterior's sun, sky, atmosphere and height fog are left outside. 0: no fog indoors.")
+NUMOS_SETTING(float, hazeInteriorAmbient, 0.0f, "rtx.atmosphere.hazeInteriorAmbient", 0.0f, 1.0f, 0,
+  "v3 haze: inside an interior cell, light the fog with an even glow in the fog's color, standing in for the light bounced around the room. 0 lets only the lamps light it.")
+NUMOS_SETTING(float, hazeRollTurbulence, 0.0f, "rtx.atmosphere.hazeRollTurbulence", 0.0f, 1.0f, 0,
+  "v3 haze: rolling fog. How strongly the fog breaks into wisps that drift with the wind. The fog's mean density stays the same. 0 is an even fog.")
+NUMOS_SETTING(float, hazeRollPatchiness, 0.0f, "rtx.atmosphere.hazeRollPatchiness", 0.0f, 1.0f, 0,
+  "v3 haze: rolling fog. How strongly the fog gathers into banks with thinner air between them. The banks are eight times the wisps' size.")
+NUMOS_SETTING(float, hazeRollFeatureMeters, 40.0f, "rtx.atmosphere.hazeRollFeatureMeters", 1.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. The size of the largest wisps, in meters. Detail smaller than the haze grid resolves near the camera fades out with distance instead of flickering.")
+NUMOS_SETTING(float, hazeRollWindSpeed, 2.0f, "rtx.atmosphere.hazeRollWindSpeed", 0.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. How fast the wisps drift, in meters per second.")
+NUMOS_SETTING(float, hazeRollWindDirection, 45.0f, "rtx.atmosphere.hazeRollWindDirection", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. The direction the wisps drift toward, in degrees.")
+NUMOS_SETTING(bool, hazeRollFollowCloudWind, false, "rtx.atmosphere.hazeRollFollowCloudWind", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog drifts in the clouds' wind direction instead of Rolling Fog Wind Direction.")
+NUMOS_SETTING(int32_t, hazeTestVolume, 0, "rtx.atmosphere.hazeTestVolume", 0, 2, NUMOS_SETTING_NO_SEED,
+  "A test fog volume for the v3 haze, placed relative to the camera: 0: off. 1: an ellipsoid. 2: a box.")
+NUMOS_SETTING(Vector3, hazeTestVolumeOffset, Vector3(0.0f, 0.0f, 0.0f), "rtx.atmosphere.hazeTestVolumeOffset", NUMOS_NO_MIN, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
+  "The test fog volume's centre relative to the camera, in game world units along the world axes. Placed when the test volume is turned on or this offset changes, then fixed in the world.")
+NUMOS_SETTING(Vector3, hazeTestVolumeSize, Vector3(300.0f, 300.0f, 300.0f), "rtx.atmosphere.hazeTestVolumeSize", 1.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
+  "The test fog volume's half size along the world axes, in game world units.")
+NUMOS_SETTING(int32_t, hazeTestVolumeBlend, 0, "rtx.atmosphere.hazeTestVolumeBlend", 0, 2, NUMOS_SETTING_NO_SEED,
+  "How the test fog volume combines with the fog: 0: adds its own fog. 1: removes the fog inside it. 2: replaces the fog inside it.")
+NUMOS_SETTING(float, hazeTestVolumeVisibilityMeters, 20.0f, "rtx.atmosphere.hazeTestVolumeVisibilityMeters", 0.1f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
+  "The test fog volume's own visibility in meters (adds and replaces).")
+NUMOS_SETTING(float, hazeTestVolumeSoftness, 0.3f, "rtx.atmosphere.hazeTestVolumeSoftness", 0.0f, 1.0f, NUMOS_SETTING_NO_SEED,
+  "The width of the test fog volume's soft edge, as a share of its half size.")
 NUMOS_SETTING(float, fogVisibilityMeters, 0.0f, "rtx.atmosphere.fogVisibilityMeters", 0.0f, NUMOS_NO_MAX, 0,
   "Height fog: the visibility at the fog's base height, in meters, which is the distance at which contrast falls to 2%. 0 means no fog. 50 is thick fog, 1000 mist and 10000 light haze.")
 NUMOS_SETTING(float, fogHeightFalloffMeters, 100.0f, "rtx.atmosphere.fogHeightFalloffMeters", 1.0f, NUMOS_NO_MAX, 0,

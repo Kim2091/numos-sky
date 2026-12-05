@@ -173,7 +173,23 @@ vec3 hazeLightShaping(AerialPerspectiveLight light, vec3 lightToPoint, float foo
 vec3 hazePhaseScatteringCos(HazeMedium m, float c, AtmosphereArgs args) {
   return m.rayleighScattering * rayleighPhase(c)
        + m.mieScattering * hgPhase(c, args.mieAnisotropy)
-       + m.fogScattering * hgPhase(c, args.fogAnisotropy);
+       + m.fogScattering * hazeFogPhase(c, 1.0f, args)
+       + m.volumeScattering * hgPhase(c, m.volumeAnisotropy);
+}
+
+// The mean fog's optical depth from a medium point to a light distanceWorld away along toLightDir.
+float hazeLightFogTau(HazeMedium m, vec3 toLightDir, float distanceWorld, AtmosphereArgs args) {
+  const vec3 dirYUp = worldToAtmosphereYUp(toLightDir, args.isZUp != 0u, args.flipUpAxis != 0u);
+  return min(hazeFogColumn(m.fogAltitudeKm, dirYUp.y, numosWorldToAirKm(distanceWorld, args), args), 80.0f);
+}
+
+// hazePhaseScatteringCos for a light seen through fog optical depth tauLight: the light is dimmed by
+// the fog on its way, and the fog adds its higher scattering orders (hazeFogOctaves).
+vec3 hazeLightScattering(HazeMedium m, float c, float tauLight, AtmosphereArgs args) {
+  const float t = exp(-tauLight);
+  return t * (m.rayleighScattering * rayleighPhase(c) + m.mieScattering * hgPhase(c, args.mieAnisotropy)
+              + m.volumeScattering * hgPhase(c, m.volumeAnisotropy))
+       + m.fogScattering * hazeFogOctaves(c, tauLight, 1.0f, args);
 }
 
 // Incident radiance from the light at p along the (unit) direction from p to the light, times its
@@ -258,7 +274,8 @@ vec3 hazeLightSegment(AerialPerspectiveLight light, vec3 origin, vec3 dir, float
       continue;
     }
     const float dsKm = numosWorldToAirKm(h / (cosTheta * cosTheta) * halfSpan * w, args);
-    sum += incident * hazePhaseScatteringCos(m, dot(dir, toLightDir), args) * dsKm;
+    const float tauLight = hazeLightFogTau(m, toLightDir, length(light.position - p), args);
+    sum += incident * hazeLightScattering(m, dot(dir, toLightDir), tauLight, args) * dsKm;
   }
   return all(isfinite(sum)) ? sum * args.apLocalLightIntensity : vec3(0.0f);
 }
@@ -273,8 +290,9 @@ static const uint kHazeGlowTaps = 8u;
 // by its glow weight w for this ray: radiance toward the camera, attenuated by the mean medium. Midpoint
 // taps in equiangular space; the medium is taken at every tap.
 vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
-              Texture2DArray<float4> atlas, SamplerState atlasSampler, AtmosphereArgs args,
-              vec2 screenUv, vec3 dirWorld, vec3 dirYUp, float endWorld) {
+              Texture2DArray<float4> atlas, SamplerState atlasSampler, Texture3D<float4> integrated,
+              SamplerState volumeSampler, AtmosphereArgs args,
+              vec2 screenUv, vec3 dirWorld, vec3 dirYUp, float forwardPerDistance, float endWorld) {
   vec3 total = vec3(0.0f);
   if (args.apLocalLightCount == 0u || args.hazeGlowTileCap == 0u || !(endWorld > 0.0f)) {
     return total;
@@ -316,11 +334,23 @@ vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<
       if (all(incident == vec3(0.0f))) {
         continue;
       }
-      const HazeMedium m = hazeMedium(p, args);
+      HazeMedium m = hazeMedium(p, args);
+      const float forward = t * forwardPerDistance;
+      // The froxels' band limit, so the glow and the froxels it hands over to see the same fog.
+      const float roll = hazeRollFactor(p, hazeFroxelWidthAt(t, args), forward, args);
+      m.fogScattering *= roll;
       const float tKm = numosWorldToAirKm(t, args);
       const float dsKm = numosWorldToAirKm(hh / (cosTheta * cosTheta) * dTheta, args);
-      sum += incident * hazePhaseScatteringCos(m, dot(dirWorld, toLightDir), args)
-           * exp(-hazeTauMean(dirYUp, tKm, args)) * dsKm;
+      // The camera's transmittance: the mean profile and the integrated residual (rolling fog, volumes).
+      const float n = float(max(args.apFroxelSlices, 1u));
+      const float slice = apFroxelDepthToSlice(min(forward, args.apFroxelRange), args) * n;
+      // Slice k's texel holds the residual at the slice's far edge (slice coordinate k + 1).
+      const float residual = slice >= 1.0f
+        ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (min(slice, n) - 0.5f) / n), 0).a
+        : slice * integrated.SampleLevel(volumeSampler, vec3(screenUv, 0.5f / n), 0).a;
+      const float tauLight = hazeLightFogTau(m, toLightDir, length(light.position - p), args);
+      sum += incident * hazeLightScattering(m, dot(dirWorld, toLightDir), tauLight, args)
+           * exp(-(hazeTauMean(dirYUp, tKm, args) + residual)) * dsKm;
     }
     if (all(isfinite(sum))) {
       total += w * sum;

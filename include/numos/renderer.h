@@ -108,8 +108,33 @@ struct Lens {
 
 static constexpr uint32_t kMaxLenses = CLOUD_MAX_LENSES;
 
-// Copied by beginFrame. The pointers in it (localLights, groundPoints, weather) must stay valid until
-// dispatchPostDepth of the same frame returns.
+// A local fog volume for the v3 haze (rtx.atmosphere.hazeMode 1 and 2): a box or an ellipsoid with soft
+// edges and its own fog, for rooms, basements, smoke and modder-placed mist. Render space, world units.
+struct FogVolume {
+  enum Shape : uint32_t { Box = 0, Ellipsoid = 1 };
+  enum Blend : uint32_t {
+    Add = 0,       // adds its fog to the fog around it
+    Subtract = 1,  // removes `subtractShare` of the fog inside it (keeps fog out of a room)
+    Replace = 2,   // replaces the fog inside it with its own
+  };
+  Vector3  center;
+  // The half extents as vectors (the volume's rotation and size). A sphere: three equal, orthogonal axes.
+  Vector3  halfAxisX = Vector3(1.0f, 0.0f, 0.0f);
+  Vector3  halfAxisY = Vector3(0.0f, 1.0f, 0.0f);
+  Vector3  halfAxisZ = Vector3(0.0f, 0.0f, 1.0f);
+  uint32_t shape = Ellipsoid;
+  uint32_t blend = Add;
+  float    softness = 0.25f;         // the edge's fade, as a share of the half size (0-1)
+  float    visibilityMeters = 50.0f; // its fog's visibility (2% contrast) in meters; Add and Replace
+  float    subtractShare = 1.0f;     // Subtract: the share of the fog removed (0-1)
+  Vector3  albedo = Vector3(0.9f, 0.9f, 0.9f);
+  float    anisotropy = 0.3f;
+  Vector3  emission;                 // emitted radiance per meter of its fog (fire, glowing gas)
+  Vector3  ambient;                  // isotropic radiance its fog scatters (light bounced around a room)
+};
+
+// Copied by beginFrame. The pointers in it (localLights, fogVolumes, groundPoints, weather) must stay valid
+// until dispatchPostDepth of the same frame returns.
 struct FrameInputs {
   uint32_t frameIndex = 0;          // increments by one per rendered frame
   float    deltaSeconds = 0.0f;     // seconds since the previous frame (drives wind, time of day, lightning)
@@ -165,6 +190,9 @@ struct FrameInputs {
   uint32_t  lightShapingSize = 0;    // a layer's top mip size in texels
   const LocalLight* localLights = nullptr;
   uint32_t localLightCount = 0;
+  // Local fog volumes for the v3 haze (FogVolume). The 64 nearest that reach the froxel range are used.
+  const FogVolume* fogVolumes = nullptr;
+  uint32_t fogVolumeCount = 0;
   // Optional points on the ground (render space), for rtx.atmosphere.groundLevelAuto: a host that
   // knows its terrain (a heightfield query under and around the player) passes some each frame. They
   // join NUMOS's own probes against opaqueTlas, or stand in for them without a TLAS.

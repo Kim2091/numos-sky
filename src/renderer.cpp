@@ -1362,6 +1362,53 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     const bool shapingAtlas = m_inputs.lightShapingAtlas != 0 && m_inputs.lightShapingLayers != 0u;
     args.hazeGoboCount = shapingAtlas ? m_inputs.lightShapingLayers : 0u;
     args.hazeGoboAtlasSize = shapingAtlas ? std::max(m_inputs.lightShapingSize, 1u) : 1u;
+
+    // Step 1.5: fog content. Scattering orders (A11) for the sun and lamps.
+    args.hazeFogOctaves = static_cast<uint32_t>(std::clamp(m_settings.hazeFogOctaves, 1, 4));
+    args.hazeOctaveScatter = std::clamp(m_settings.hazeFogOctaveScatter, 0.0f, 1.0f);
+    args.hazeOctaveExtinction = std::clamp(m_settings.hazeFogOctaveExtinction, 0.0f, 1.0f);
+    args.hazeOctaveAnisotropy = std::clamp(m_settings.hazeFogOctaveAnisotropy, 0.0f, 1.0f);
+    // Droplet phase: the HG + Draine fit of Jendersie and d'Eon (2023) for droplet diameters of 5-50 um.
+    args.hazeDropletWeight = -1.0f;
+    args.hazeDropletGHg = 0.0f;
+    args.hazeDropletGDraine = 0.0f;
+    args.hazeDropletAlpha = 0.0f;
+    if (m_settings.fogDropletSizeMicrons > 0.0f) {
+      const float d = std::clamp(m_settings.fogDropletSizeMicrons, 5.0f, 50.0f);
+      args.hazeDropletGHg = std::exp(-0.0990567f / (d - 1.67154f));
+      args.hazeDropletGDraine = std::exp(-2.20679f / (d + 3.91029f) - 0.428934f);
+      args.hazeDropletAlpha = std::exp(3.62489f - 8.29288f / (d + 5.52825f));
+      args.hazeDropletWeight = std::exp(-0.599085f / (d - 0.641583f) - 0.665888f);
+    }
+    // Interior cells (FrameInputs::interior): no sun, sky or atmosphere, and none of the exterior's height
+    // fog (the host may hold its last exterior weather indoors). The interior's own fog is even through the
+    // room, and its ambient light stands in for the light bounced around it, in the fog's colour. The
+    // ambient's scale is a placeholder until the game's interior fog colour is calibrated (Phase M).
+    args.hazeInterior = 0u;
+    args.hazeAmbientR = args.hazeAmbientG = args.hazeAmbientB = 0.0f;
+    if (args.apHazeMode != 0u && m_inputs.interior) {
+      args.hazeInterior = 1u;
+      args.fogExtinctionPerKm = m_settings.hazeInteriorFogVisibilityMeters > 0.0f
+        ? 3.912f / (m_settings.hazeInteriorFogVisibilityMeters * 0.001f) : 0.0f;
+      args.fogScaleHeightKm = 1.0e4f;
+      args.fogBaseAltitudeKm = 0.0f;
+      const float ambient = std::clamp(m_settings.hazeInteriorAmbient, 0.0f, 1.0f) * 0.01f * m_radianceScale;
+      args.hazeAmbientR = ambient * args.fogTintR;
+      args.hazeAmbientG = ambient * args.fogTintG;
+      args.hazeAmbientB = ambient * args.fogTintB;
+    }
+    // Rolling fog: the wind's displacement (advanceHazeRolling) and a fade over the last fifth of the range.
+    args.hazeRollTurbulence = std::clamp(m_settings.hazeRollTurbulence, 0.0f, 1.0f);
+    args.hazeRollPatchiness = std::clamp(m_settings.hazeRollPatchiness, 0.0f, 1.0f);
+    args.hazeRollFeatureKm = std::max(m_settings.hazeRollFeatureMeters, 1.0f) * 0.001f;
+    args.hazeRollFadeStart = 0.8f * args.apFroxelRange;
+    args.hazeRollOffsetX = static_cast<float>(m_hazeRollOffsetKm[0]);
+    args.hazeRollOffsetY = static_cast<float>(m_hazeRollOffsetKm[1]);
+    args.hazeRollOffsetZ = static_cast<float>(m_hazeRollOffsetKm[2]);
+    if (args.hazeInterior != 0u) {
+      args.hazeRollTurbulence = args.hazeRollPatchiness = 0.0f;
+    }
+    args.hazeVolumeCount = args.apHazeMode != 0u ? m_hazeVolumeCount : 0u;
     if (args.apHazeMode != 0u) {
       args.aerialPerspectiveMieAnisotropyMax = 1.0f;
       if (m_settings.hazeGroundFromCamera) {
@@ -2150,6 +2197,112 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
   m_apLightCount = static_cast<uint32_t>(keep);
 }
 
+// The rolling fog's wind: its displacement integrates here, in double precision, once per frame.
+void Renderer::Impl::advanceHazeRolling(float dt) {
+  if (!(dt > 0.0f) || dt > 1.0f) {
+    return;
+  }
+  const float degrees = m_settings.hazeRollFollowCloudWind ? m_settings.cloudWindDirection : m_settings.hazeRollWindDirection;
+  const float angle = degrees * kDegreesToRadians;
+  const double speedKm = std::max(m_settings.hazeRollWindSpeed, 0.0f) * 0.001;
+  m_hazeRollOffsetKm[0] += std::cos(angle) * speedKm * dt;
+  m_hazeRollOffsetKm[2] += std::sin(angle) * speedKm * dt;
+  // A slow rise, so the wisps change shape as they drift instead of sliding by as a frozen pattern.
+  m_hazeRollOffsetKm[1] += 0.15 * speedKm * dt;
+}
+
+// Local fog volumes for the v3 haze: the host's (FrameInputs::fogVolumes) and the test volume, the
+// HAZE_MAX_VOLUMES nearest that reach into the froxel range, in the form the shaders test points with.
+void Renderer::Impl::buildHazeVolumes(PassRecorder& rec) {
+  m_hazeVolumeCount = 0u;
+  std::vector<FogVolume> all;
+  if (m_inputs.fogVolumes != nullptr) {
+    all.assign(m_inputs.fogVolumes, m_inputs.fogVolumes + m_inputs.fogVolumeCount);
+  }
+  // The test volume sits where the camera was, plus the offset, when it was turned on or moved.
+  if (m_settings.hazeTestVolume != 0) {
+    const Vector3 offset = m_settings.hazeTestVolumeOffset;
+    if (!m_hazeTestVolumePlaced || std::memcmp(&offset, &m_hazeTestVolumeOffsetPlaced, sizeof(offset)) != 0) {
+      m_hazeTestVolumeCenter = m_inputs.cameraPosition + offset;
+      m_hazeTestVolumeOffsetPlaced = offset;
+      m_hazeTestVolumePlaced = true;
+    }
+    FogVolume v;
+    v.center = m_hazeTestVolumeCenter;
+    const Vector3 size = m_settings.hazeTestVolumeSize;
+    v.halfAxisX = Vector3(std::max(size.x, 1.0f), 0.0f, 0.0f);
+    v.halfAxisY = Vector3(0.0f, std::max(size.y, 1.0f), 0.0f);
+    v.halfAxisZ = Vector3(0.0f, 0.0f, std::max(size.z, 1.0f));
+    v.shape = m_settings.hazeTestVolume == 2 ? FogVolume::Box : FogVolume::Ellipsoid;
+    v.blend = static_cast<uint32_t>(std::clamp(m_settings.hazeTestVolumeBlend, 0, 2));
+    v.softness = std::clamp(m_settings.hazeTestVolumeSoftness, 0.0f, 1.0f);
+    v.visibilityMeters = std::max(m_settings.hazeTestVolumeVisibilityMeters, 0.1f);
+    v.albedo = Vector3(m_settings.fogAlbedo * m_settings.fogTint.x, m_settings.fogAlbedo * m_settings.fogTint.y,
+                       m_settings.fogAlbedo * m_settings.fogTint.z);
+    v.anisotropy = m_settings.fogAnisotropy;
+    all.push_back(v);
+  } else {
+    m_hazeTestVolumePlaced = false;
+  }
+  if (all.empty() || m_settings.hazeMode == 0) {
+    return;
+  }
+  struct Ranked { float distance; HazeFogVolume gpu; };
+  std::vector<Ranked> ranked;
+  const float range = std::max(apGrid().range, 1.0f);
+  for (const FogVolume& v : all) {
+    // Columns: the half axes. The shader takes (p - centre) into the unit shape with the inverse.
+    const float m[3][3] = { { v.halfAxisX.x, v.halfAxisY.x, v.halfAxisZ.x },
+                            { v.halfAxisX.y, v.halfAxisY.y, v.halfAxisZ.y },
+                            { v.halfAxisX.z, v.halfAxisY.z, v.halfAxisZ.z } };
+    const float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                    - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                    + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (!(std::abs(det) > 1e-12f)) {
+      continue;
+    }
+    const float inv = 1.0f / det;
+    HazeFogVolume g {};
+    g.center = vec3(v.center.x, v.center.y, v.center.z);
+    g.toUnitX = vec3((m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inv,
+                     (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv);
+    g.toUnitY = vec3((m[1][2] * m[2][0] - m[1][0] * m[2][2]) * inv, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv,
+                     (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inv);
+    g.toUnitZ = vec3((m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inv,
+                     (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv);
+    g.shape = v.shape == FogVolume::Box ? HAZE_VOLUME_SHAPE_BOX : HAZE_VOLUME_SHAPE_ELLIPSOID;
+    g.blend = std::min(v.blend, 2u);
+    g.softness = std::clamp(v.softness, 0.0f, 1.0f);
+    g.extinction = v.blend == FogVolume::Subtract ? std::clamp(v.subtractShare, 0.0f, 1.0f)
+                                                  : 3.912f / (std::max(v.visibilityMeters, 0.01f) * 0.001f);
+    g.albedo = vec3(v.albedo.x, v.albedo.y, v.albedo.z);
+    g.anisotropy = std::clamp(v.anisotropy, -0.95f, 0.95f);
+    // Emission per meter of the volume's fog, as radiance per haze km.
+    g.emission = vec3(v.emission.x * 1000.0f, v.emission.y * 1000.0f, v.emission.z * 1000.0f);
+    g.ambient = vec3(v.ambient.x, v.ambient.y, v.ambient.z);
+    const auto len = [](const Vector3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); };
+    g.boundRadius = v.shape == FogVolume::Box ? len(v.halfAxisX) + len(v.halfAxisY) + len(v.halfAxisZ)
+                                              : std::max(len(v.halfAxisX), std::max(len(v.halfAxisY), len(v.halfAxisZ)));
+    const Vector3 d = v.center - m_inputs.cameraPosition;
+    const float distance = std::max(len(d) - g.boundRadius, 0.0f);
+    if (distance > range * 2.0f) {
+      continue;  // the froxel range is forward depth; twice it covers the screen's corners
+    }
+    ranked.push_back({ distance, g });
+  }
+  const size_t keep = std::min(ranked.size(), static_cast<size_t>(HAZE_MAX_VOLUMES));
+  std::partial_sort(ranked.begin(), ranked.begin() + keep, ranked.end(),
+    [](const Ranked& a, const Ranked& b) { return a.distance < b.distance; });
+  std::vector<HazeFogVolume> packed;
+  for (size_t i = 0; i < keep; ++i) {
+    packed.push_back(ranked[i].gpu);
+  }
+  if (!packed.empty()) {
+    rec.gpu().updateBuffer(m_hazeVolumeBuffer.handle, 0, sizeof(HazeFogVolume) * packed.size(), packed.data());
+  }
+  m_hazeVolumeCount = static_cast<uint32_t>(packed.size());
+}
+
 void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid) {
   if (!m_apFarScatter.isValid()) {
     replaceTexture(rec, m_apFarScatter, createTexture(rec, "Atmosphere AP Far Scatter", TextureType::Tex3D,
@@ -2213,6 +2366,7 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   // The gather sets the light count the args publish; everything below reads it. The cloud args
   // put the key light (the sun, or the moon at night) in the sun slot.
   buildAerialPerspectiveLights(rec);
+  buildHazeVolumes(rec);
   AtmosphereArgs args = getCloudArgs();
 
   // History is only meaningful for the same grid over consecutive frames.
@@ -2285,6 +2439,11 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
     replaceBuffer(rec, m_apLightClusterBuffer, createBuffer(rec, "Atmosphere AP Light Clusters",
       BufferUsage::Structured, sizeof(uint32_t) * requiredUints));
     m_apLightClusterCapacity = requiredUints;
+  }
+  if (!m_hazeVolumeBuffer.isValid()) {
+    // Fixed capacity; the v3 passes declare it whether or not any volume exists.
+    replaceBuffer(rec, m_hazeVolumeBuffer, createBuffer(rec, "Haze v3 Fog Volumes",
+      BufferUsage::Structured, sizeof(HazeFogVolume) * HAZE_MAX_VOLUMES));
   }
   if (!m_apLightBuffer.isValid()) {
     // The lighting pass declares the buffer whether or not any light survived.
@@ -2548,6 +2707,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindBuffer(HAZE_LIT_LIGHT_CLUSTERS, m_apLightClusterBuffer);
     rec.bindTexture(HAZE_LIT_SHAPING_ATLAS, hazeShapingAtlas());
     rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
+    rec.bindBuffer(HAZE_LIT_VOLUMES, m_hazeVolumeBuffer);
     rec.setPass(PassId::haze_v3_lit_medium);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
@@ -2583,6 +2743,10 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   push(&args.fogExtinctionPerKm, sizeof(float) * 6u);  // the height fog's six fields
   push(&args.apHazeMode, sizeof(uint32_t) * 3u);       // mode, test medium, test emission
   push(&args.hazeRefShadows, sizeof(uint32_t) * 3u);   // shadows, bounces, steps
+  push(&args.fogAnisotropy, sizeof(float));
+  // The 1.5 fields from the droplet phase to the volume count. Not the scattering orders: the reference
+  // computes every order itself, so they can be fitted against one accumulation.
+  push(&args.hazeDropletWeight, sizeof(uint32_t) * 16u);
   const float dims[2] = { float(width), float(height) };
   push(dims, sizeof(dims));
   if (key != m_hazeRefKey || m_inputs.cameraCut) {
@@ -2612,6 +2776,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindBuffer(HAZE_REF_LIGHTS, m_apLightBuffer);
     rec.bindTexture(HAZE_REF_SHAPING_ATLAS, hazeShapingAtlas());
     rec.bindSampler(HAZE_REF_SHAPING_SAMPLER, shapingSampler);
+    rec.bindBuffer(HAZE_REF_VOLUMES, m_hazeVolumeBuffer);
     if (traced) {
       rec.bindAccelerationStructure(HAZE_REF_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
     }
@@ -2677,7 +2842,9 @@ void Renderer::Impl::readHazeReferenceProbes(PassRecorder& rec) {
                  " err=", float(pct(diff[1], ref[1])), "% worstProbe=", float(100.0 * worst),
                  "% closedErr=", float(pct(closedDiff, closed)), "% closed=", float(closed / double(kCount)),
                  " nonFinite=", nonFinite, " centre ref=(", c[0], ",", c[1], ",", c[2], ") v3=(", c[3], ",", c[4], ",",
-                 c[5], ") closed=(", c[6], ",", c[7], ",", c[8], ")"));
+                 c[5], ") closed=(", c[6], ",", c[7], ",", c[8], ") orders=", m_settings.hazeFogOctaves, " a=",
+                 m_settings.hazeFogOctaveScatter, " b=", m_settings.hazeFogOctaveExtinction, " c=",
+                 m_settings.hazeFogOctaveAnisotropy));
 }
 
 void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {

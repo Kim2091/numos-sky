@@ -16,6 +16,7 @@
 // kHazeTauClamp, so the residual never cancels a large number.
 
 #include "numos/lib/aerial_perspective.slangh"
+#include "numos/lib/haze_v3_volume.h"
 
 static const uint kHazeModeLegacy = 0u;
 static const uint kHazeModeV3 = 1u;
@@ -44,6 +45,9 @@ struct HazeMedium {
   vec3  fogScattering;       // per km
   vec3  extinction;          // per km
   vec3  emission;            // emitted radiance per km
+  vec3  volumeScattering;    // local fog volumes' scattering per km (their own phase: volumeAnisotropy)
+  float volumeAnisotropy;    // scattering-weighted anisotropy of the volumes at the point
+  vec3  ambientSource;       // radiance per km scattered from isotropic ambient light (hazeAmbient, volumes)
   float altitudeKm;          // atmosphere altitude
   float fogAltitudeKm;       // height above the fog's datum
   vec3  hazePosition;        // atmosphere Y-up frame, km, camera at the origin
@@ -57,6 +61,10 @@ float hazeTestSlabTopKm(AtmosphereArgs args) {
   return args.fogBaseAltitudeKm + args.fogScaleHeightKm;
 }
 
+vec3 hazeAmbient(AtmosphereArgs args) {
+  return vec3(args.hazeAmbientR, args.hazeAmbientG, args.hazeAmbientB);
+}
+
 HazeMedium hazeMediumAtRel(vec3 rel, AtmosphereArgs args) {
   HazeMedium m;
   m.hazePosition = rel;
@@ -64,6 +72,9 @@ HazeMedium hazeMediumAtRel(vec3 rel, AtmosphereArgs args) {
   m.emission = vec3(0.0f);
   m.rayleighScattering = vec3(0.0f);
   m.mieScattering = vec3(0.0f);
+  m.volumeScattering = vec3(0.0f);
+  m.volumeAnisotropy = 0.0f;
+  m.ambientSource = vec3(0.0f);
   if (args.hazeTestMedium != kHazeTestOff) {
     m.altitudeKm = clamp(m.fogAltitudeKm, 0.0f, args.atmosphereThickness);
     if (args.hazeTestMedium == kHazeTestEmission) {
@@ -79,12 +90,17 @@ HazeMedium hazeMediumAtRel(vec3 rel, AtmosphereArgs args) {
     return m;
   }
   m.altitudeKm = clamp(length(rel - getAirPlanetCenter(args)) - args.planetRadius, 0.0f, args.atmosphereThickness);
-  const AtmosphereMedium a = sampleAtmosphereMedium(m.altitudeKm, args);
   const float fog = apFogExtinctionAt(m.fogAltitudeKm, args);
-  m.rayleighScattering = a.rayleighScattering;
-  m.mieScattering = a.mieScattering;
   m.fogScattering = fog * apFogAlbedo(args);
-  m.extinction = a.extinction + fog;
+  m.extinction = vec3(fog);
+  // An interior cell has no atmosphere; its fog (if any) is the interior's, set on the CPU.
+  if (args.hazeInterior == 0u) {
+    const AtmosphereMedium a = sampleAtmosphereMedium(m.altitudeKm, args);
+    m.rayleighScattering = a.rayleighScattering;
+    m.mieScattering = a.mieScattering;
+    m.extinction += a.extinction;
+  }
+  m.ambientSource = (m.rayleighScattering + m.mieScattering + m.fogScattering) * hazeAmbient(args);
   return m;
 }
 
@@ -94,6 +110,162 @@ HazeMedium hazeMedium(vec3 worldPos, AtmosphereArgs args) {
 
 float hazeGrey(vec3 v) {
   return dot(v, vec3(1.0f / 3.0f));
+}
+
+// ============================================================================
+// Rolling fog and local volumes (2.2, step 1.5)
+// ============================================================================
+// The full medium is the mean profile times the rolling-fog modulation, plus the local volumes. Only
+// the lit medium, the reference and the glow take it; the closed forms (the camera's transmittance,
+// the columns toward the sun and the sky, the far field) stay on the mean profile, and the lit
+// medium's alpha carries the difference (the excess extinction) into the integration.
+
+uint hazeHash3(int3 c) {
+  uint h = uint(c.x) * 0x8da6b343u ^ uint(c.y) * 0xd8163841u ^ uint(c.z) * 0xcb1ab31fu;
+  h ^= h >> 16u;
+  h *= 0x7feb352du;
+  h ^= h >> 15u;
+  h *= 0x846ca68bu;
+  h ^= h >> 16u;
+  return h;
+}
+
+vec3 hazeGradient(int3 c) {
+  const uint h = hazeHash3(c);
+  // Twelve edge directions of a cube (Perlin's improved noise).
+  const uint k = h % 12u;
+  const float a = (k & 1u) != 0u ? -1.0f : 1.0f;
+  const float b = (k & 2u) != 0u ? -1.0f : 1.0f;
+  return k < 4u ? vec3(a, b, 0.0f) : (k < 8u ? vec3(a, 0.0f, b) : vec3(0.0f, a, b));
+}
+
+// Gradient noise, zero mean, about [-1, 1] (scaled from Perlin's +-0.7 range).
+float hazeNoise3(vec3 p) {
+  const vec3 f = floor(p);
+  const int3 i = int3(f);
+  const vec3 x = p - f;
+  const vec3 u = x * x * x * (x * (x * 6.0f - 15.0f) + 10.0f);
+  float v[8];
+  [unroll]
+  for (uint k = 0u; k < 8u; ++k) {
+    const int3 o = int3(int(k & 1u), int((k >> 1u) & 1u), int((k >> 2u) & 1u));
+    v[k] = dot(hazeGradient(i + o), x - vec3(o));
+  }
+  const float x00 = lerp(v[0], v[1], u.x);
+  const float x10 = lerp(v[2], v[3], u.x);
+  const float x01 = lerp(v[4], v[5], u.x);
+  const float x11 = lerp(v[6], v[7], u.x);
+  return 1.4f * lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
+}
+
+// An octave of wavelength lambda is kept whole when it spans 4 footprints and dropped below 2: the
+// noise is band-limited to what the footprint resolves, so it needs no temporal filter, and each
+// octave has zero mean, so dropping one keeps the mean.
+float hazeOctaveKeep(float lambdaKm, float footprintKm) {
+  return saturate(lambdaKm / max(2.0f * footprintKm, 1e-9f) - 1.0f);
+}
+
+// The rolling fog's density factor at a point, mean 1: banks (2D, 8x the feature size) times wisps
+// (3D, three octaves from the feature size down), drifting with the wind, faded to 1 over the last
+// fifth of the froxel range (forwardWorld: the point's forward distance). footprintWorld is the
+// lateral size the sample stands for.
+float hazeRollFactor(vec3 worldPos, float footprintWorld, float forwardWorld, AtmosphereArgs args) {
+  if (!(args.hazeRollTurbulence > 0.0f || args.hazeRollPatchiness > 0.0f) || !(args.hazeRollFeatureKm > 0.0f)) {
+    return 1.0f;
+  }
+  const float fade = 1.0f - smoothstep(args.hazeRollFadeStart, args.apFroxelRange, forwardWorld);
+  if (!(fade > 0.0f)) {
+    return 1.0f;
+  }
+  // World-anchored: the absolute position in haze km, Y-up, moved against the wind.
+  const vec3 p = numosWorldToAirKmYUp(worldPos, args) - vec3(args.hazeRollOffsetX, args.hazeRollOffsetY, args.hazeRollOffsetZ);
+  const float footprintKm = numosWorldToAirKm(max(footprintWorld, 0.0f), args);
+  const float feature = args.hazeRollFeatureKm;
+  float bank = 0.0f;
+  {
+    const float lambda = 8.0f * feature;
+    bank = hazeOctaveKeep(lambda, footprintKm) * hazeNoise3(vec3(p.x / lambda, 17.31f, p.z / lambda))
+         + 0.5f * hazeOctaveKeep(0.5f * lambda, footprintKm) * hazeNoise3(vec3(p.x * 2.0f / lambda, 41.7f, p.z * 2.0f / lambda));
+    bank *= 1.0f / 1.5f;
+  }
+  float wisps = 0.0f;
+  float amplitude = 1.0f;
+  float lambda = feature;
+  [unroll]
+  for (uint o = 0u; o < 3u; ++o) {
+    wisps += amplitude * hazeOctaveKeep(lambda, footprintKm) * hazeNoise3(p / lambda + vec3(float(o) * 7.13f));
+    amplitude *= 0.5f;
+    lambda *= 0.5f;
+  }
+  wisps *= 1.0f / 1.75f;
+  const float b = max(1.0f + fade * args.hazeRollPatchiness * bank, 0.0f);
+  const float w = max(1.0f + fade * args.hazeRollTurbulence * wisps, 0.0f);
+  return b * w;
+}
+
+// A local volume's weight at a point: 1 inside, fading to 0 across its soft edge.
+float hazeVolumeWeight(HazeFogVolume v, vec3 worldPos) {
+  const vec3 d = worldPos - v.center;
+  if (dot(d, d) > v.boundRadius * v.boundRadius) {
+    return 0.0f;
+  }
+  const vec3 q = vec3(dot(v.toUnitX, d), dot(v.toUnitY, d), dot(v.toUnitZ, d));
+  const float r = v.shape == HAZE_VOLUME_SHAPE_BOX ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
+  const float soft = clamp(v.softness, 1e-3f, 1.0f);
+  return 1.0f - smoothstep(1.0f - soft, 1.0f, r);
+}
+
+// The full medium at a world point (see above). excessPerKm: its grey extinction over the mean
+// profile's (negative where rolling fog thins or a volume removes fog).
+HazeMedium hazeMediumFull(vec3 worldPos, float footprintWorld, float forwardWorld,
+                          StructuredBuffer<HazeFogVolume> volumes, AtmosphereArgs args, out float excessPerKm) {
+  HazeMedium m = hazeMedium(worldPos, args);
+  excessPerKm = 0.0f;
+  if (args.hazeTestMedium != kHazeTestOff) {
+    return m;
+  }
+  const vec3 fogMeanScattering = m.fogScattering;
+  const float fogMean = apFogExtinctionAt(m.fogAltitudeKm, args);
+  float fogFactor = hazeRollFactor(worldPos, footprintWorld, forwardWorld, args);
+  vec3 volScattering = vec3(0.0f);
+  float volExtinction = 0.0f;
+  float volG = 0.0f;
+  vec3 volAmbient = vec3(0.0f);
+  vec3 volEmission = vec3(0.0f);
+  float keep = 1.0f;  // share of the fog and the added volumes that subtracting volumes leave
+  const uint count = min(args.hazeVolumeCount, HAZE_MAX_VOLUMES);
+  for (uint i = 0u; i < count; ++i) {
+    const HazeFogVolume v = volumes[i];
+    const float w = hazeVolumeWeight(v, worldPos);
+    if (!(w > 0.0f)) {
+      continue;
+    }
+    if (v.blend == HAZE_VOLUME_BLEND_SUBTRACT) {
+      keep *= 1.0f - w * saturate(v.extinction);
+      continue;
+    }
+    if (v.blend == HAZE_VOLUME_BLEND_REPLACE) {
+      fogFactor *= 1.0f - w;
+    }
+    const float sigma = w * max(v.extinction, 0.0f);
+    const vec3 s = sigma * saturate(v.albedo);
+    volExtinction += sigma;
+    volScattering += s;
+    volG += hazeGrey(s) * v.anisotropy;
+    volAmbient += s * max(v.ambient, vec3(0.0f));
+    volEmission += w * max(v.emission, vec3(0.0f));
+  }
+  const float fogScale = fogFactor * keep;
+  m.fogScattering = fogMeanScattering * fogScale;
+  m.volumeScattering = volScattering * keep;
+  m.volumeAnisotropy = clamp(volG / max(hazeGrey(volScattering), 1e-12f), -0.95f, 0.95f);
+  m.emission += volEmission * keep;
+  const float excess = fogMean * (fogScale - 1.0f) + volExtinction * keep;
+  m.extinction += vec3(excess);
+  m.ambientSource = (m.rayleighScattering + m.mieScattering + m.fogScattering + m.volumeScattering) * hazeAmbient(args)
+                  + volAmbient * keep;
+  excessPerKm = excess;
+  return m;
 }
 
 // ============================================================================
@@ -134,7 +306,7 @@ vec3 hazeTauMean(vec3 dirYUp, float lengthKm, AtmosphereArgs args) {
   const float len = min(max(lengthKm, 0.0f), kHazeInfiniteKm);
   const float mu = dirYUp.y;
   vec3 tau = vec3(hazeFogColumn(args.apCameraAltitudeKm, mu, len, args));
-  if (args.hazeTestMedium == kHazeTestOff) {
+  if (args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u) {
     const float h0 = max(args.apCameraAltitudeKm, 0.0f);
     tau += args.rayleighScattering * apExponentialColumn(h0, mu, len, args.rayleighScaleHeight)
          + (args.mieScattering + args.mieAbsorption) * apExponentialColumn(h0, mu, len, args.mieScaleHeight)
@@ -155,27 +327,111 @@ float hazeFogTransmittanceOut(float fogAltitudeKm, vec3 dirYUp, AtmosphereArgs a
 // Sun radiance arriving at the medium point: the atmosphere's transmittance and planet shadow, the
 // cloud transmittance `cloudSunT`, and the fog column toward the sun. A test medium takes the
 // atmosphere's transmittance at the camera and no clouds, so its closed form stays exact.
-vec3 hazeSunAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4> transmittanceLut, SamplerState lutSampler,
-               float cloudSunT) {
+// hazeSunAtmosphere is the sun without the fog column, hazeSunFogTau the fog column, so the fog's
+// scattering orders (hazeFogOctaves) can weigh it apart. None in an interior cell.
+vec3 hazeSunAtmosphere(HazeMedium m, AtmosphereArgs args, Texture2D<float4> transmittanceLut, SamplerState lutSampler,
+                       float cloudSunT) {
+  if (args.hazeInterior != 0u) {
+    return vec3(0.0f);
+  }
   const vec3 sunDir = normalize(args.sunDirection);
   const bool test = args.hazeTestMedium != kHazeTestOff;
   const vec3 at = test ? vec3(0.0f) : m.hazePosition;
   const vec3 atmosphereT = evalSunShadowingClampedToSurface(numosAirToSkyFrame(at, args), sunDir,
                                                             transmittanceLut, lutSampler, args);
-  return args.sunIlluminance * atmosphereT * (test ? 1.0f : cloudSunT)
-       * hazeFogTransmittanceOut(m.fogAltitudeKm, sunDir, args);
+  return args.sunIlluminance * atmosphereT * (test ? 1.0f : cloudSunT);
+}
+
+float hazeSunFogTau(HazeMedium m, AtmosphereArgs args) {
+  return min(hazeFogColumn(m.fogAltitudeKm, normalize(args.sunDirection).y, kHazeInfiniteKm, args), 80.0f);
+}
+
+vec3 hazeSunAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4> transmittanceLut, SamplerState lutSampler,
+               float cloudSunT) {
+  return hazeSunAtmosphere(m, args, transmittanceLut, lutSampler, cloudSunT) * exp(-hazeSunFogTau(m, args));
+}
+
+// Exponential integrals E1 and E2 for x > 0 (Abramowitz and Stegun 5.1.53, 5.1.56; error < 5e-5).
+float hazeE1(float x) {
+  x = max(x, 1e-7f);
+  if (x <= 1.0f) {
+    return -log(x) - 0.57721566f + x * (0.99999193f + x * (-0.24991055f + x * (0.05519968f
+           + x * (-0.00976004f + x * 0.00107857f))));
+  }
+  const float num = x * x + 2.334733f * x + 0.250621f;
+  const float den = x * x + 3.330657f * x + 1.681534f;
+  return exp(-x) / x * (num / den);
+}
+
+float hazeE2(float x) {
+  return x < 1e-6f ? 1.0f : max(exp(-x) - x * hazeE1(x), 0.0f);
+}
+
+// The share of isotropic sky light that reaches a point through the fog: the mean of the fog's
+// transmittance over the sphere of directions. A flat exponential layer has a column of tau_v / |mu|
+// toward cosine mu, so each hemisphere's mean is E2 of its vertical column: up to the top of the
+// fog, and down to the ground (light from below comes off the ground, which the fog also hides).
+float hazeSkyFogEscape(HazeMedium m, AtmosphereArgs args) {
+  if (args.hazeTestMedium != kHazeTestOff || !(args.fogExtinctionPerKm > 0.0f)) {
+    return 1.0f;
+  }
+  const float up = hazeFogColumn(m.fogAltitudeKm, 1.0f, kHazeInfiniteKm, args);
+  const float down = m.fogAltitudeKm > 0.0f ? hazeFogColumn(m.fogAltitudeKm, -1.0f, m.fogAltitudeKm, args) : 0.0f;
+  return 0.5f * (hazeE2(min(up, 80.0f)) + hazeE2(min(down, 80.0f)));
 }
 
 // Isotropic sky light (Psi_ms, Hillaire 2020) at the point. None in a test medium.
 vec3 hazeSkyAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4> multiscatteringLut, SamplerState lutSampler) {
-  if (args.hazeTestMedium != kHazeTestOff) {
+  if (args.hazeTestMedium != kHazeTestOff || args.hazeInterior != 0u) {
     return vec3(0.0f);
   }
   const vec3 sunDir = normalize(args.sunDirection);
   const vec3 up = normalize(m.hazePosition - getAirPlanetCenter(args));
   return args.sunIlluminance
        * sampleMultiscatteringLut(multiscatteringLut, lutSampler, m.altitudeKm, dot(up, sunDir), args)
-       * cloudDeckSkyKeepAt(m.altitudeKm, args);
+       * cloudDeckSkyKeepAt(m.altitudeKm, args) * hazeSkyFogEscape(m, args);
+}
+
+// Draine's phase function (Draine 2003), the second lobe of the droplet fit.
+float hazeDrainePhase(float c, float g, float alpha) {
+  g = clamp(g, -0.999f, 0.999f);
+  const float g2 = g * g;
+  return kIsotropicPhase * (1.0f - g2) / pow(max(1.0f + g2 - 2.0f * g * c, 1e-8f), 1.5f)
+       * (1.0f + alpha * c * c) / (1.0f + alpha * (1.0f + 2.0f * g2) / 3.0f);
+}
+
+// The fog's phase function with every anisotropy scaled by gScale (1 for single scattering; the
+// scattering orders shrink it). With a droplet size: the HG + Draine fit of Jendersie and d'Eon
+// (2023) to Mie scattering by fog droplets; without: HG at Fog Anisotropy.
+float hazeFogPhase(float c, float gScale, AtmosphereArgs args) {
+  if (args.hazeDropletWeight >= 0.0f) {
+    return lerp(hgPhase(c, args.hazeDropletGHg * gScale),
+                hazeDrainePhase(c, args.hazeDropletGDraine * gScale, args.hazeDropletAlpha),
+                args.hazeDropletWeight);
+  }
+  return hgPhase(c, args.fogAnisotropy * gScale);
+}
+
+// The fog's light per unit fog scattering from a light at cos(angle) c through fog optical depth
+// tauLight: single scattering, plus the higher orders as octaves (Wrenninge et al. 2013; A11): order n
+// scatters a^n as much, sees b^n of the optical depth and c^n of the anisotropy. The orders above the
+// first are weighted by 1 - exp(-tauLight), so thin fog returns exact single scattering.
+float hazeFogOctaves(float c, float tauLight, float gScale0, AtmosphereArgs args) {
+  float sum = hazeFogPhase(c, gScale0, args) * exp(-tauLight);
+  const uint orders = min(args.hazeFogOctaves, 4u);
+  if (orders > 1u && tauLight > 0.0f) {
+    const float weight = 1.0f - exp(-tauLight);
+    float a = 1.0f;
+    float b = 1.0f;
+    float g = gScale0;
+    for (uint n = 1u; n < orders; ++n) {
+      a *= args.hazeOctaveScatter;
+      b *= args.hazeOctaveExtinction;
+      g *= args.hazeOctaveAnisotropy;
+      sum += weight * a * hazeFogPhase(c, g, args) * exp(-b * tauLight);
+    }
+  }
+  return sum;
 }
 
 // Scattering toward the eye per unit solid angle of incident light from `toLightYUp`: every
@@ -184,17 +440,24 @@ vec3 hazePhaseScattering(HazeMedium m, vec3 viewDirYUp, vec3 toLightYUp, Atmosph
   const float c = dot(viewDirYUp, toLightYUp);
   return m.rayleighScattering * rayleighPhase(c)
        + m.mieScattering * hgPhase(c, args.mieAnisotropy)
-       + m.fogScattering * hgPhase(c, args.fogAnisotropy);
+       + m.fogScattering * hazeFogPhase(c, 1.0f, args)
+       + m.volumeScattering * hgPhase(c, m.volumeAnisotropy);
 }
 
-// Source J (radiance per km toward the eye) of the unshadowed medium: sun single scattering, the
-// isotropic sky light and the fog's multiple-scattering gain on both, and emission.
-vec3 hazeSource(HazeMedium m, vec3 viewDirYUp, vec3 sunLight, vec3 skyLight, AtmosphereArgs args) {
+// Source J (radiance per km toward the eye) of the unshadowed medium: the sun (sunAtmosphere without
+// the fog column, sunFogTau the column) through the air's single scattering and the fog's scattering
+// orders, the isotropic sky light (already through the fog: hazeSkyAt), ambient light and emission.
+vec3 hazeSource(HazeMedium m, vec3 viewDirYUp, vec3 sunAtmosphere, float sunFogTau, vec3 skyLight,
+                AtmosphereArgs args) {
   const vec3 sunDir = normalize(args.sunDirection);
-  const vec3 scattering = m.rayleighScattering + m.mieScattering + m.fogScattering;
-  return sunLight * hazePhaseScattering(m, viewDirYUp, sunDir, args)
+  const float c = dot(viewDirYUp, sunDir);
+  const vec3 scattering = m.rayleighScattering + m.mieScattering + m.fogScattering + m.volumeScattering;
+  const float sunT = exp(-sunFogTau);
+  return sunAtmosphere * (sunT * (m.rayleighScattering * rayleighPhase(c) + m.mieScattering * hgPhase(c, args.mieAnisotropy)
+                                  + m.volumeScattering * hgPhase(c, m.volumeAnisotropy))
+                          + m.fogScattering * hazeFogOctaves(c, sunFogTau, 1.0f, args))
        + skyLight * scattering
-       + m.fogScattering * apFogMultiScatter(args) * (sunLight * kIsotropicPhase + skyLight)
+       + m.ambientSource
        + m.emission;
 }
 
@@ -259,6 +522,39 @@ HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler
 }
 
 // ============================================================================
+// Far LUT lookup for v3
+// ============================================================================
+// The far LUT (aerial_perspective_far) holds cumulative in-scatter at the far edge of each of its
+// exponentially spaced slices. The legacy lookup interpolates linearly in the slice coordinate, where
+// the in-scatter of clear air (about linear in distance) is convex: between two slices it reads up to
+// several percent high, in bands. v3 interpolates linearly in distance instead.
+vec3 hazeEvalFar(vec3 dirYUp, float distanceKm, AtmosphereArgs args, Texture3D<float4> farScatter,
+                 Texture3D<float4> farTransmittance, SamplerState lutSampler, out vec3 transmittance) {
+  transmittance = vec3(1.0f);
+  if (args.apFarSlices == 0u) {
+    return vec3(0.0f);
+  }
+  const float n = float(args.apFarSlices);
+  const float km = max(distanceKm, 0.0f);
+  const float w = apFarKmToSlice(km, args) * n;  // texel j holds the far edge of slice j, at w = j + 1
+  const vec2 uv = apFarDirectionToUv(dirYUp);
+  if (w < 1.0f) {
+    // Inside the first slice: from the identity at the camera, linear in distance.
+    const float f = saturate(km / max(apFarSliceToKm(1.0f / n, args), 1e-9f));
+    const vec3 uvw = vec3(uv, 0.5f / n);
+    transmittance = lerp(vec3(1.0f), saturate(apSampleFarWrapped(farTransmittance, lutSampler, uvw).rgb), f);
+    return max(apSampleFarWrapped(farScatter, lutSampler, uvw).rgb, vec3(0.0f)) * f;
+  }
+  const float j = min(floor(w) - 1.0f, n - 2.0f);
+  const float km0 = apFarSliceToKm((j + 1.0f) / n, args);
+  const float km1 = apFarSliceToKm((j + 2.0f) / n, args);
+  const float f = saturate((km - km0) / max(km1 - km0, 1e-9f));
+  const vec3 uvw = vec3(uv, (j + 0.5f + f) / n);
+  transmittance = saturate(apSampleFarWrapped(farTransmittance, lutSampler, uvw).rgb);
+  return max(apSampleFarWrapped(farScatter, lutSampler, uvw).rgb, vec3(0.0f));
+}
+
+// ============================================================================
 // Far part (past the froxel range): fog closed form and the far LUT, as v2's, without the clear zone
 // ============================================================================
 
@@ -284,11 +580,11 @@ float hazeFogOpticalDepth(vec3 dirYUp, float startWorld, float endWorld, Atmosph
 // the fog's multiple-scattering gain.
 
 // Fog source per unit fog extinction at a point (hazeSource's fog terms over sigma_fog).
-vec3 hazeFogSourcePerExtinction(HazeMedium m, vec3 viewDirYUp, vec3 sunLight, vec3 skyLight, AtmosphereArgs args) {
+vec3 hazeFogSourcePerExtinction(HazeMedium m, vec3 viewDirYUp, vec3 sunAtmosphere, float sunFogTau, vec3 skyLight,
+                                AtmosphereArgs args) {
   const vec3 sunDir = normalize(args.sunDirection);
   return apFogAlbedo(args)
-       * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + skyLight
-          + apFogMultiScatter(args) * (sunLight * kIsotropicPhase + skyLight));
+       * (sunAtmosphere * hazeFogOctaves(dot(viewDirYUp, sunDir), sunFogTau, 1.0f, args) + skyLight + hazeAmbient(args));
 }
 
 // The distance (km from the segment start) at which the fog optical depth along the segment reaches
@@ -341,9 +637,9 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
     const HazeMedium m = hazeMediumAtRel(dirYUp * km, args);
     const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(km, args);
     const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
-    const vec3 sun = hazeSunAt(m, args, transmittanceLut, lutSampler, cloudT);
+    const vec3 sun = hazeSunAtmosphere(m, args, transmittanceLut, lutSampler, cloudT);
     const vec3 sky = hazeSkyAt(m, args, multiscatteringLut, lutSampler);
-    sum += hazeFogSourcePerExtinction(m, dirYUp, sun, sky, args);
+    sum += hazeFogSourcePerExtinction(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
   }
   return sum * (0.5f * opacity);
 }

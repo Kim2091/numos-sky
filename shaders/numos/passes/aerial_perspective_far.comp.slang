@@ -49,6 +49,7 @@ RWTexture3D<float4> farTransmittanceOutput;
 // Sub-steps per slice. Slices are ~15 % deeper than their predecessor, so two midpoint steps keep
 // every step within ~8 % of its own distance - finer than the scale heights it resolves past 10 km.
 static const uint kStepsPerSlice = 2u;
+static const uint kStepsPerSliceV3 = 6u;
 
 [shader("compute")]
 [numthreads(AP_SCAN_LANES, 1, 1)]
@@ -87,9 +88,12 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
     if (c < chunk && slice < slices) {
       const float startKm = slice == 0u ? 0.0f : apFarSliceToKm(float(slice) / float(slices), args);
       const float endKm = apFarSliceToKm(float(slice + 1u) / float(slices), args);
-      const float stepKm = (min(endKm, exitKm) - startKm) / float(kStepsPerSlice);
+      // Haze v3 reads the column out to infinity against the sky (the identity of amendment A3), so
+      // its long far slices take more steps.
+      const uint steps = args.apHazeMode != 0u ? kStepsPerSliceV3 : kStepsPerSlice;
+      const float stepKm = (min(endKm, exitKm) - startKm) / float(steps);
       if (stepKm > 0.0f) {
-        for (uint i = 0u; i < kStepsPerSlice; ++i) {
+        for (uint i = 0u; i < steps; ++i) {
           const float midKm = startKm + (float(i) + 0.5f) * stepKm;
           const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(midKm, args);
           const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);

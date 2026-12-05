@@ -19,6 +19,7 @@
 #include "numos/renderer.h"
 #include "numos/weather.h"
 #include "numos/lib/aerial_perspective_light.h"
+#include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -186,6 +187,8 @@ struct Renderer::Impl {
   ApGrid apGrid() const;
   void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);
+  void buildHazeVolumes(PassRecorder& rec);
+  void advanceHazeRolling(float dt);
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
@@ -336,6 +339,13 @@ struct Renderer::Impl {
   bool     m_hazeRefProbePending[kHazeRefProbeSlots] = {};
   uint32_t m_hazeRefFrames = 0u;
   uint32_t m_hazeRefLogFrame = 0u;
+  // Step 1.5: local fog volumes (buildHazeVolumes) and the rolling fog's wind displacement (haze km, Y-up).
+  Buffer   m_hazeVolumeBuffer;
+  uint32_t m_hazeVolumeCount = 0u;
+  double   m_hazeRollOffsetKm[3] = { 0.0, 0.0, 0.0 };
+  bool     m_hazeTestVolumePlaced = false;
+  Vector3  m_hazeTestVolumeCenter;
+  Vector3  m_hazeTestVolumeOffsetPlaced;
   std::vector<uint32_t> m_hazeRefKey;  // what the accumulation depends on; any change restarts it
   uint32_t m_apHistoryIndex = 0u;  // the pair holding the latest result
   // The aux volume the outputs name: the latest result, or the spare one holding its filtered copy.

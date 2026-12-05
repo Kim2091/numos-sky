@@ -461,7 +461,28 @@ struct AtmosphereArgs {
   float hazeFroxelWidthPerDistance;  // a froxel's width over its distance from the camera
   uint  hazeGoboCount;               // layers of the host's light shaping atlas in use (0: no gobo)
   uint  hazeGoboAtlasSize;           // the atlas's layer size in texels (top mip)
-  uint  padHaze1;
+  // Step 1.5: fog content (lib/haze_v3.slangh).
+  uint  hazeFogOctaves;              // fog scattering orders for the sun and lamps (A11); 1 = single scattering
+  float hazeOctaveScatter;           // each order's scattering relative to the order before
+  float hazeOctaveExtinction;        // each order's optical depth toward the light relative to the order before
+  float hazeOctaveAnisotropy;        // each order's anisotropy relative to the order before
+  float hazeDropletWeight;           // droplet phase: the Draine lobe's weight; < 0: HG at fogAnisotropy
+  float hazeDropletGHg;              // droplet phase: the HG lobe's anisotropy
+  float hazeDropletGDraine;          // droplet phase: the Draine lobe's anisotropy
+  float hazeDropletAlpha;            // droplet phase: the Draine lobe's alpha
+  uint  hazeInterior;                // 1: an interior cell: no sun, sky or atmosphere; the fog is the interior's
+  float hazeAmbientR;                // isotropic ambient radiance every scatterer scatters (interior fog light)
+  float hazeAmbientG;
+  float hazeAmbientB;
+  float hazeRollTurbulence;          // rolling fog: the wisps' amplitude (0 = no rolling fog)
+  float hazeRollPatchiness;          // rolling fog: the banks' amplitude
+  float hazeRollFeatureKm;           // rolling fog: the wisps' largest wavelength, haze km (banks: 8x)
+  float hazeRollFadeStart;           // rolling fog: forward distance (world units) where it starts fading out
+  float hazeRollOffsetX;             // rolling fog: the wind's displacement of the noise, haze km, Y-up
+  float hazeRollOffsetY;
+  float hazeRollOffsetZ;
+  uint  hazeVolumeCount;             // local fog volumes in the volume buffer (HazeFogVolume)
+  uint  padHaze2;
 
 };
 

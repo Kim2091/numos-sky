@@ -650,8 +650,9 @@ NumosAirComposite numosEvaluateHaze(
   const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(ray.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0u));
   const float rangeDistance = args.apFroxelRange / forwardPerDistance;
-  const bool inside = !primaryMiss && viewDistance * forwardPerDistance <= args.apFroxelRange;
-  const float nearDistance = inside ? viewDistance : rangeDistance;
+  // An interior cell has no far field: its air ends with the froxel range.
+  const bool inside = args.hazeInterior != 0u || (!primaryMiss && viewDistance * forwardPerDistance <= args.apFroxelRange);
+  const float nearDistance = !primaryMiss ? min(viewDistance, rangeDistance) : rangeDistance;
 
   const HazeNear near = hazeNearLookup(hazeIntegrated, apSampler, args, screenUV, dirYUp, forwardPerDistance,
                                        nearDistance);
@@ -684,14 +685,14 @@ NumosAirComposite numosEvaluateHaze(
 
   c.mode = primaryMiss ? kNumosAirMiss : kNumosAirBeyond;
   vec3 farTRange;
-  c.farSRange = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(rangeDistance, args), args,
+  c.farSRange = hazeEvalFar(dirYUp, numosWorldToAirKm(rangeDistance, args), args,
                                          apFarScatter, apFarTransmittance, apSampler, farTRange);
   c.invFarTRange = 1.0f / max(farTRange, vec3(1e-4f));
   c.fogS = numosHazeFarFog(dirYUp, rangeDistance, primaryMiss ? 1e30f : viewDistance, args, c.fogT);
   if (!primaryMiss)
   {
     vec3 farT;
-    const vec3 farS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(viewDistance, args), args,
+    const vec3 farS = hazeEvalFar(dirYUp, numosWorldToAirKm(viewDistance, args), args,
                                                apFarScatter, apFarTransmittance, apSampler, farT);
     c.airS = max(farS - c.farSRange, vec3(0.0f)) * c.invFarTRange;
     c.airT = saturate(farT * c.invFarTRange);
@@ -757,8 +758,9 @@ void numosApplyHaze(
   const float rangeDistance = args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
   const vec3 dirWorld = normalize(ray.worldDirection);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
-  const vec3 glow = hazeGlow(apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, args, screenUV, dirWorld,
-                             dirYUp, primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
+  const vec3 glow = hazeGlow(apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeIntegrated, apSampler,
+                             args, screenUV, dirWorld, dirYUp, max(abs(ray.viewDirection.z), 1e-6f),
+                             primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
   const NumosAirComposite c = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, useReference,
                                                 apFarScatter, apFarTransmittance, apSampler, pixelCoordinate,
                                                 primaryMiss, viewDistance, glow, v3NearInScatter);
@@ -842,7 +844,7 @@ float numosHazeEnvelopeError(
   const float t = primaryMiss ? rangeDistance : min(viewDistance, rangeDistance);
   const HazeNear near = hazeNearLookup(hazeIntegrated, apSampler, args, screenUV, dirYUp, forwardPerDistance, t);
   vec3 farT;
-  const vec3 farS = evalAerialPerspectiveFar(dirYUp, numosWorldToAirKm(t, args), args, apFarScatter, apFarTransmittance,
+  const vec3 farS = hazeEvalFar(dirYUp, numosWorldToAirKm(t, args), args, apFarScatter, apFarTransmittance,
                                              apSampler, farT);
   float fogT;
   const vec3 fogS = numosHazeFarFog(dirYUp, 0.0f, t, args, fogT);

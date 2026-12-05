@@ -58,6 +58,9 @@ Texture2DArray<float4> shapingAtlas;
 layout(binding = HAZE_LIT_SHAPING_SAMPLER)
 SamplerState shapingSampler;
 
+layout(binding = HAZE_LIT_VOLUMES)
+StructuredBuffer<HazeFogVolume> hazeVolumes;
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 froxel : SV_DispatchThreadID) {
@@ -80,11 +83,14 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   }
 
   const vec3 worldPos = args.cameraPosition + rayVector * z;
-  const HazeMedium m = hazeMedium(worldPos, args);
+  // The full medium (rolling fog and local volumes), band-limited to the froxel's width.
+  float excess;
+  const HazeMedium m = hazeMediumFull(worldPos, hazeFroxelWidthAt(z * length(rayVector), args), z, hazeVolumes, args,
+                                      excess);
   const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
-  const vec3 sun = hazeSunAt(m, args, transmittanceLutInput, lutSampler, cloudT);
+  const vec3 sun = hazeSunAtmosphere(m, args, transmittanceLutInput, lutSampler, cloudT);
   const vec3 sky = hazeSkyAt(m, args, multiscatteringLutInput, lutSampler);
-  vec3 source = hazeSource(m, dirYUp, sun, sky, args);
+  vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
 
   // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.
   if (args.apLocalLightCount != 0u) {
@@ -121,6 +127,6 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   if (!all(isfinite(encoded))) {
     encoded = vec3(0.0f);
   }
-  // The medium is the mean profile in this phase, so no extinction lies outside the closed form.
-  litMediumOutput[froxel] = vec4(encoded, 0.0f);
+  // Alpha: the extinction the closed form (the mean profile) does not hold.
+  litMediumOutput[froxel] = vec4(encoded, isfinite(excess) ? excess : 0.0f);
 }
