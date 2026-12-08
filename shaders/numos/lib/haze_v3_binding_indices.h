@@ -22,6 +22,7 @@
 #define HAZE_LIT_SHAPING_SAMPLER         13
 #define HAZE_LIT_VOLUMES                 14
 #define HAZE_LIT_SKY_VIEW_INPUT          15
+#define HAZE_LIT_CLOUD_SKY_INPUT         16
 
 // haze_v3_integrate: cumulative in-scatter and optical-depth residual per column.
 #define HAZE_INTEGRATE_ATMOSPHERE_ARGS   0
@@ -48,6 +49,7 @@
 #define HAZE_REF_SHAPING_ATLAS           15
 #define HAZE_REF_SHAPING_SAMPLER         16
 #define HAZE_REF_VOLUMES                 17
+#define HAZE_REF_CLOUD_SKY_INPUT         18
 
 // The reference's probe grid: one probe per cell of this grid over the screen, 12 floats each
 // (reference rgb, v3 rgb, closed form rgb, frames, non-finite flag, sky flag).
