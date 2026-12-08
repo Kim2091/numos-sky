@@ -194,7 +194,9 @@ float cloudShellExitKm(float altKm, float mu, float planetRadiusKm, float slabAl
 static const float kCloudLightMarchMaxKm = 12.0f;
 static const int   kCloudSunDetailTaps   = 4;     // evenly spaced taps at the start of the sun path
 static const float kCloudSunDetailKm     = 0.4f;  // ... over this distance
-static const int   kCloudSunGapTaps      = STRIPE_TEST == 6 ? 8 : (STRIPE_TEST == 7 ? 16 : 2);     // taps from there to the shadow map's next stored depth
+static const int   kCloudSunGapTaps      = STRIPE_TEST == 6 ? 8 : (STRIPE_TEST == 7 ? 16 : 2);
+static const float kCloudSunGapStepKm    = (STRIPE_TEST == 9 || STRIPE_TEST == 10) ? 0.2f : (STRIPE_TEST == 11 ? 0.15f : 0.1f);
+static const int   kCloudSunGapMaxTaps   = 16;     // taps from there to the shadow map's next stored depth
 static const int   kCloudSunFarTaps      = 8;     // sun path past kCloudLightMarchMaxKm ...
 static const float kCloudSunFarKm        = 150.0f; // ... out to here
 
@@ -1227,7 +1229,15 @@ bool integrateCloudSample(float tSampleKm,
 #endif
       {
         const float storedKm = cloudShadowMapStoredDepthKm(ray, kCloudSunDetailKm);
-        dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, kCloudSunGapTaps, storedKm,
+        const int gapTaps = STRIPE_TEST >= 8
+          ? clamp(int(ceil(max(storedKm - kCloudSunDetailKm, 0.0f) / kCloudSunGapStepKm)), 1, kCloudSunGapMaxTaps)
+          : kCloudSunGapTaps;
+        if (STRIPE_TEST >= 10) {
+          dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, 0, kCloudSunDetailKm,
+                                             kCloudSunDetailTaps, kCloudSunDetailKm, gapTaps, storedKm, typeLocal,
+                                             coverageLocal, ctx, slab, args, dSunSoft);
+        } else
+        dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, gapTaps, storedKm,
                                            kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
         vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, storedKm, args);
