@@ -11,11 +11,14 @@
 // Aurora", 1971; the rayleigh, Hunten, Roach and Chamberlain 1956). Thin curtains hanging along the
 // magnetic field: vertical sheets a few hundred metres thick that run roughly east-west north of the
 // observer (+z), folded by slow waves and striped by field-aligned rays. A ray from the eye crosses
-// a sheet once (a few Newton steps on its fold); there it sees the sheet's emission at the
-// crossing's height times the path through the sheet, 1 / |n.d| of the path square to it (capped),
-// so a curtain seen edge-on brightens as real ones do. No march, so nothing aliases between steps.
-// The emission follows the height: the green oxygen line (557.7 nm) from a sharp lower border near
-// 100 km, falling upward; the red oxygen line (630 nm) above about 180 km, peaking near 230 km; a
+// a sheet once: the fold moves the sheet a bounded distance from its bare arc, so the crossing is
+// bracketed in closed form and found by false position, never lost to a step that fails to
+// converge. There it sees the sheet's emission at the crossing's height times the path through the
+// sheet, 1 / |n.d| of the path square to it (capped), so a curtain seen edge-on brightens as real
+// ones do. No march, so nothing aliases between steps and no band marks where a march would end.
+// The emission follows the height with no hard cut: the green oxygen line (557.7 nm) from a lower
+// border near 100 km that rises over about 9 km (10 to 90 %), falling upward; the red oxygen line
+// (630 nm) above about 180 km, peaking near 230 km, its tail fading out by 450 km; a
 // thin purple lower border (N2+ 427.8 nm, N2 first positive bands) in bright curtains; and a broad
 // diffuse band in both lines beneath them. Brightness in kilorayleighs (1 kR of the green line is
 // 231 S10): curtains of 1.5 to 6 kR seen square on, a moderate display. The sky-view bake adds it
@@ -57,14 +60,17 @@ float auroraNoise(float x, uint seed) {
 }
 
 // Volume emission over its peak by height (km): the green line from a lower border near floorKm
-// (where the precipitating electrons stop), falling by e every 30 km above it.
+// (where the precipitating electrons stop), rising over 16 km to its peak about 8 km above it and
+// falling by e every 30 km above that. Smooth throughout (no crease at the peak): the border is
+// sharp, as real ones are, but a few km soft, not a step.
 float auroraGreenProfile(float h, float floorKm) {
-  return smoothstep(floorKm - 6.0f, floorKm + 6.0f, h) * exp(-max(h - floorKm - 6.0f, 0.0f) / 30.0f);
+  return smoothstep(floorKm - 6.0f, floorKm + 10.0f, h) * exp((floorKm + 7.0f - h) / 30.0f);
 }
 
-// The red line: quenched by collisions below about 180 km, peaking near 230 km, a long tail upward.
+// The red line: quenched by collisions below about 180 km, peaking near 230 km, a long tail upward
+// that fades out between 330 and 450 km (the curtains' tops), so they have no flat cut.
 float auroraRedProfile(float h) {
-  return smoothstep(160.0f, 230.0f, h) * exp(-max(h - 230.0f, 0.0f) / 80.0f);
+  return smoothstep(160.0f, 230.0f, h) * exp(-max(h - 230.0f, 0.0f) / 80.0f) * (1.0f - smoothstep(330.0f, 450.0f, h));
 }
 
 // The lower border: a thin layer just under the green line's floor.
@@ -85,6 +91,80 @@ float auroraSheetNorth(float x, vec4 shape, float t, out float slope) {
   return shape.x + x * x / (2.0f * kArcRadiusKm) + shape.y * (sin(p1) + 0.35f * sin(p2));
 }
 
+// How far north of the curtain the ray toward u (east, north) is after s km along the ground:
+// s u.north - north(s u.east), and the curtain's slope there.
+float auroraSheetOffset(float s, vec2 u, vec4 shape, float t, out float slope) {
+  return s * u.y - auroraSheetNorth(s * u.x, shape, t, slope);
+}
+
+// The real roots lo <= hi of c s^2 + b s + k = 0 (c > 0, the stable form); false when there are none.
+bool auroraQuadraticRoots(float c, float b, float k, out float lo, out float hi) {
+  const float disc = b * b - 4.0f * c * k;
+  const float q = -0.5f * (b + (b >= 0.0f ? 1.0f : -1.0f) * sqrt(max(disc, 0.0f)));
+  const float r1 = q / c;
+  const float r2 = q != 0.0f ? k / q : 0.0f;
+  lo = min(r1, r2);
+  hi = max(r1, r2);
+  return disc >= 0.0f;
+}
+
+// The distance along the ground (km) at which the ray toward u (east, north) crosses the curtain,
+// or -1 if it does not, and the curtain's slope there. The folds move the sheet at most
+// fold = 1.35 x their amplitude from the bare arc north = a + x^2 / 2R, so the crossing lies where
+// q(s) = s u.north - a - (s u.east)^2 / 2R is within fold of 0: the roots of q = -fold and q = +fold
+// bracket it, with the offset's sign known at both ends. False position (Illinois) on that bracket
+// converges wherever the sheet bends, where Newton from a fixed start failed and left gaps, cut
+// curtains off square and drew lone rays where it happened to land.
+float auroraSheetCrossing(vec2 u, vec4 shape, float t, out float slope) {
+  const float kMaxKm = 2500.0f;  // 490 km up from the curvature alone, above every emission
+  const float fold = 1.35f * shape.y + 0.5f;
+  const float c = max(u.x * u.x / 3600.0f, 1e-7f);  // 1 / 2R, R the arc's 1800 km
+  slope = 0.0f;
+  float lowM, highM, lowP, highP;
+  if (!auroraQuadraticRoots(c, -u.y, shape.x - fold, lowM, highM)) {
+    return -1.0f;  // the ray passes outside the arc
+  }
+  const bool reachesP = auroraQuadraticRoots(c, -u.y, shape.x + fold, lowP, highP);
+  const float vertex = u.y / (2.0f * c);
+  // Entering the arc (the eye outside it, the usual case): offset <= 0 at a, >= 0 at b.
+  float a = max(lowM, 0.0f);
+  float b = min(reachesP ? lowP : min(vertex, highM), kMaxKm);
+  float fa = auroraSheetOffset(a, u, shape, t, slope);
+  float fb = auroraSheetOffset(b, u, shape, t, slope);
+  float sense = 1.0f;
+  if (!(b > a && fa <= 0.0f && fb >= 0.0f)) {
+    // Leaving it (the eye inside the arc, as for the curtain to the south).
+    a = max(reachesP ? highP : vertex, 0.0f);
+    b = min(highM, kMaxKm);
+    fa = -auroraSheetOffset(a, u, shape, t, slope);
+    fb = -auroraSheetOffset(b, u, shape, t, slope);
+    sense = -1.0f;
+    if (!(b > a && fa <= 0.0f && fb >= 0.0f)) {
+      return -1.0f;
+    }
+  }
+  int side = 0;
+  [loop]
+  for (uint k = 0u; k < 12u; ++k) {
+    const float s = fb - fa > 1e-6f ? clamp(a - fa * (b - a) / (fb - fa), a, b) : 0.5f * (a + b);
+    const float fs = sense * auroraSheetOffset(s, u, shape, t, slope);
+    if (fs < 0.0f) {
+      a = s;
+      fa = fs;
+      fb *= side == -1 ? 0.5f : 1.0f;
+      side = -1;
+    } else {
+      b = s;
+      fb = fs;
+      fa *= side == 1 ? 0.5f : 1.0f;
+      side = 1;
+    }
+  }
+  const float s = fb - fa > 1e-6f ? clamp(a - fa * (b - a) / (fb - fa), a, b) : 0.5f * (a + b);
+  auroraSheetNorth(s * u.x, shape, t, slope);
+  return s;
+}
+
 // The curtains and the diffuse band toward dirYUp, in kR of each emission (x green, y red, z the
 // lower border), from an eye at eyeRadius km from the planet's centre.
 vec3 auroraKiloRayleighs(vec3 dirYUp, float eyeRadius, float t, AtmosphereArgs args) {
@@ -100,33 +180,16 @@ vec3 auroraKiloRayleighs(vec3 dirYUp, float eyeRadius, float t, AtmosphereArgs a
                        : i == 2u ? vec4(430.0f, 45.0f, 0.009f, 4.3f)
                        :           vec4(-40.0f, 15.0f, 0.017f, 5.9f);
       const float peak = i == 0u ? 4.0f : i == 1u ? 6.0f : i == 2u ? 3.0f : 1.5f;
-      if (abs(u.y) < 1e-3f) {
-        continue;
-      }
-      float s = shape.x / u.y;
-      if (s <= 0.0f) {
-        continue;
-      }
-      // Newton on f(s) = s u.north - north(s u.east).
       float slope = 0.0f;
-      float residual = 1e9f;
-      for (uint k = 0u; k < 3u; ++k) {
-        const float north = auroraSheetNorth(s * u.x, shape, t, slope);
-        const float f = s * u.y - north;
-        const float fp = u.y - slope * u.x;
-        residual = f;
-        if (abs(fp) < 1e-3f) {
-          break;
-        }
-        s = clamp(s - f / fp, 0.0f, 2500.0f);
-      }
-      if (!(abs(residual) < 3.0f) || s <= 1.0f || s >= 2500.0f) {
+      const float s = auroraSheetCrossing(u, shape, t, slope);
+      if (!(s > 0.0f)) {
         continue;
       }
       const float along = s / horizontal;
       const float h = sqrt(max(eyeRadius * eyeRadius + along * along + 2.0f * eyeRadius * along * dirYUp.y, 0.0f))
                     - args.planetRadius;
-      if (h < 80.0f || h > 450.0f) {
+      // Every profile is already 0 (to 1e-7) outside 75 to 500 km: a skip, not an edge.
+      if (h < 75.0f || h > 500.0f) {
         continue;
       }
       const float x = s * u.x;

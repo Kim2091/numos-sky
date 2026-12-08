@@ -65,8 +65,8 @@ of the disk's illuminance (sunlit part plus earthshine for a moon). It is spread
 Two phenomena a host turns on with its own signals (`lib/sky_extras.slangh`). Both are off or neutral by default, so a host that sets nothing sees no change.
 
 **Aurora.** Thin curtains hanging along the magnetic field, north of the observer (+Z of the sky's frame), folded by slow waves and striped by field-aligned rays.
-- Geometry: each of four curtains is a vertical sheet along a wavy east-west arc. A ray finds its crossing with a few Newton steps (no march, so nothing aliases), and the path through the sheet, 1 / |n.d| capped at 10, brightens curtains seen edge-on. A broad diffuse band glows beneath them.
-- Emission by height: the green oxygen line (557.7 nm) from a lower border near 100 km, the red line (630 nm) above ~180 km peaking near 230 km, and a thin purple lower border in bright curtains (Chamberlain 1961; Omholt 1971).
+- Geometry: each of four curtains is a vertical sheet along a wavy east-west arc. A ray finds its crossing by false position inside a bracket the fold's bounded amplitude gives in closed form (no march, so nothing aliases and no band marks a march's end; it always converges, so curtains are never cut off square or left as lone rays), and the path through the sheet, 1 / |n.d| capped at 10, brightens curtains seen edge-on. A broad diffuse band glows beneath them.
+- Emission by height, smooth throughout (no altitude cut): the green oxygen line (557.7 nm) from a lower border near 100 km that rises over ~9 km (10 to 90 %), the red line (630 nm) above ~180 km peaking near 230 km and fading out by 450 km, and a thin purple lower border in bright curtains (Chamberlain 1961; Omholt 1971).
 - Brightness: in kilorayleighs (1 kR of the green line is 231 S10): curtains of 1.5 to 6 kR face on, a moderate display. It is lit like the airglow (reference sun, Night Gain).
 - Where: the sky-view bake adds it beyond the air, only while the night glow is on (`nightSkyFlags` bit 3). Everything that reads the sky-view LUT carries it: the sky, reflections, the clouds' and the ground's sky light. Clouds in front hide it; twilight and moonlight wash it out on their own.
 - Host: set `auroraEnable` and drive `auroraStrength` (0..1) from your own idea of where and when it is active (a cold region, a weather state, a story beat). NUMOS applies no fades of its own beyond the dark gate.
@@ -131,7 +131,7 @@ The old `moonNeeStrength`, `moonAtmosphericCouplingStrength`, `nightSkyBrightnes
 
 - **Sky-view bake.** At night it adds one transmittance tap per sample, plus the airglow and zodiacal terms per texel. It re-bakes only when the sun, the moons or the celestial frame move a quantisation step.
 - **Per sky pixel.** Stars cost one cube-map cell (a few candidates on average) and the Milky Way four texel loads. A moon costs eight texel loads, and only inside its disk.
-- **Aurora.** In the sky-view bake only: four curtains of three Newton steps and a few noise taps per texel, while it is on and at night. Estimated under 0.01 ms per bake; the bake runs about 15 times a second while it animates.
+- **Aurora.** In the sky-view bake only: four curtains of twelve false-position steps and a few noise taps per texel, while it is on and at night. Estimated under 0.01 ms per bake; the bake runs about 15 times a second while it animates.
 - **Rainbow.** One table lookup and one transmittance tap per sky pixel (per enabled moon too), only while `rainbowRain` > 0. Estimated under 0.01 ms at 1080p.
 - **Clouds.** They are lit by the moon through the sun's own path: `getCloudArgs` swaps the key light once the sun can no longer reach any visible cloud. That costs nothing extra.
 
