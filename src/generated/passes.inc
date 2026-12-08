@@ -44,7 +44,7 @@ NUMOS_PASS(cloud_vertical_od, "cloud_vertical_od.comp.spv", 0x667bc830346ce5e1ul
 NUMOS_PASS(generate_mipmap, "generate_mipmap.comp.spv", 0xa8b87428fdff3d52ull, 16, 16, 1, 16, 365, 2)
 NUMOS_PASS(ground_probe, "ground_probe.comp.spv", 0xae71333696069760ull, 64, 1, 1, 64, 367, 2)
 NUMOS_PASS(haze_v3_integrate, "haze_v3_integrate.comp.spv", 0xcb790e646af96b3cull, 8, 8, 1, 0, 369, 4)
-NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0xbfdc6bff500f0ccaull, 8, 8, 1, 0, 373, 15)
+NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0x8b2e7510aea383a8ull, 8, 8, 1, 0, 373, 15)
 NUMOS_PASS(haze_v3_reference, "haze_v3_reference.comp.spv", 0xe3dc7541359a4706ull, 8, 8, 1, 0, 388, 16)
 NUMOS_PASS(haze_v3_reference_traced, "haze_v3_reference_traced.comp.spv", 0xc201f654185c9279ull, 8, 8, 1, 0, 404, 17)
 NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0xb5606fc2ee23091aull, 8, 8, 1, 0, 421, 4)

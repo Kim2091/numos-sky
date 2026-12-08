@@ -91,7 +91,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const HazeMedium m = hazeMediumFull(worldPos, hazeFroxelWidthAt(z * length(rayVector), args), z, hazeVolumes, args,
                                       excess);
   const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
-  const vec3 sun = hazeSunAtmosphere(m, args, transmittanceLutInput, lutSampler, cloudT);
+  const HazeSun sun = hazeSunLightAt(m, args, transmittanceLutInput, lutSampler, cloudT);
   const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, lutSampler);
   vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
 
