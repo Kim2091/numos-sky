@@ -1,3 +1,4 @@
+#define STRIPE_TEST 0
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
@@ -193,7 +194,7 @@ float cloudShellExitKm(float altKm, float mu, float planetRadiusKm, float slabAl
 static const float kCloudLightMarchMaxKm = 12.0f;
 static const int   kCloudSunDetailTaps   = 4;     // evenly spaced taps at the start of the sun path
 static const float kCloudSunDetailKm     = 0.4f;  // ... over this distance
-static const int   kCloudSunGapTaps      = 2;     // taps from there to the shadow map's next stored depth
+static const int   kCloudSunGapTaps      = STRIPE_TEST == 6 ? 8 : (STRIPE_TEST == 7 ? 16 : 2);     // taps from there to the shadow map's next stored depth
 static const int   kCloudSunFarTaps      = 8;     // sun path past kCloudLightMarchMaxKm ...
 static const float kCloudSunFarKm        = 150.0f; // ... out to here
 
@@ -1183,6 +1184,7 @@ bool integrateCloudSample(float tSampleKm,
                                                             samplePos, hf, args);
       tauAbove = vertical.x * args.cloudDensity;
       tauBelow = vertical.y * args.cloudDensity;
+      if (STRIPE_TEST == 5) { tauAbove = 2.0f; tauBelow = 2.0f; }
     } else
 #endif
     if (!slab.primary) {
@@ -1228,7 +1230,9 @@ bool integrateCloudSample(float tSampleKm,
         dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, kCloudSunGapTaps, storedKm,
                                            kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
-        const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, storedKm, args);
+        vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, storedKm, args);
+        if (STRIPE_TEST == 3) { far = vec2(0.0f); }
+        if (STRIPE_TEST == 4) { dSun = 0.0f; dSunSoft = 0.0f; }
         dSun += far.x;
         dSunSoft += far.y;
       }
@@ -1261,6 +1265,8 @@ bool integrateCloudSample(float tSampleKm,
                                                          typeLocal, coverageLocal, ctx, slab, args, softUnused);
       tauSunward = (nearSun + max(cNearSun - cFarSun, 0.0f)) * args.cloudDensity;
       tauAntiSunward = (nearAnti + max(cFarAnti - cNearAnti, 0.0f)) * args.cloudDensity;
+      if (STRIPE_TEST == 1) { tauSunward = nearSun * args.cloudDensity; tauAntiSunward = nearAnti * args.cloudDensity; }
+      if (STRIPE_TEST == 2) { tauSunward = 0.0f; tauAntiSunward = 0.0f; }
     } else
 #endif
     {
