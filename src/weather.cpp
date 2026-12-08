@@ -240,17 +240,19 @@ WeatherSnapshot weatherPreset(WeatherPreset preset, const Settings& base) {
     w.fogAlbedo = 0.85f;
     break;
   case WeatherPreset::Fog:
-    w.cloudCoverageMean = 0.75f;
+    // Radiation fog: a shallow ground layer under broken cloud, so the sun lights the banks and the
+    // sky shows through above them. Thick overcast and a ground deck cut the sun about 8x and hid any banks.
+    w.cloudCoverageMean = 0.35f;
     w.cloudTypeMean = 0.0f;
     w.cloudTypeSpread = 0.1f;
-    w.cloudBaseHeightMeters = 400.0f;
+    w.cloudBaseHeightMeters = 1000.0f;
     w.cloudDepthMeters = 800.0f;
     w.aerosolDensity = 2.5f;
     w.fogVisibilityMeters = 300.0f;
-    w.fogHeightFalloffMeters = 150.0f;
+    w.fogHeightFalloffMeters = 50.0f;
     w.fogAlbedo = 0.95f;
     w.cloudWindSpeed = base.cloudWindSpeed * 0.3f;
-    w.cloudLayer2Enable = 1.0f;
+    w.cloudLayer2Enable = 0.0f;
     w.cloudLayer2CoverageMean = 0.92f;
     w.cloudLayer2BaseHeightMeters = -20.0f;
     w.cloudLayer2DepthMeters = 220.0f;
