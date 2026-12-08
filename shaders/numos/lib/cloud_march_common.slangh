@@ -193,6 +193,7 @@ float cloudShellExitKm(float altKm, float mu, float planetRadiusKm, float slabAl
 static const float kCloudLightMarchMaxKm = 12.0f;
 static const int   kCloudSunDetailTaps   = 4;     // evenly spaced taps at the start of the sun path
 static const float kCloudSunDetailKm     = 0.4f;  // ... over this distance
+static const int   kCloudSunGapTaps      = 2;     // taps from there to the shadow map's next stored depth
 static const int   kCloudSunFarTaps      = 8;     // sun path past kCloudLightMarchMaxKm ...
 static const float kCloudSunFarKm        = 150.0f; // ... out to here
 
@@ -531,9 +532,23 @@ CloudSunRay cloudSunRay(vec3 posKm, CloudShadeContext ctx, float slabAltitudeKm,
   return cloudRayAlong(posKm, ctx.sunDirYUp, ctx, slabAltitudeKm, slabThicknessKm);
 }
 
-// Optical depth (body, soft) toward the sun from `posKm`, `skipKm` along its sun ray.
-vec2 cloudShadowMapOpticalDepth(vec3 posKm, CloudSunRay ray, float skipKm, AtmosphereArgs args) {
-  const float w = saturate((ray.dSunKm - skipKm) / max(ray.dSunKm + ray.dAntiKm, 1e-4f));
+// Distance (km) along the sun ray from `posKm` to the first of the shadow map's stored depths that
+// lies at least `skipKm` toward the sun.
+// The map holds the cumulative optical depth at kCloudShadowMapSlices depths through the shell, so
+// at a low sun they lie over a kilometre apart. Reading between two of them interpolates in part of
+// the cloud on the far side of the point, behind it, by an amount that repeats with the point's
+// height, and a low sun lights cloud flanks in horizontal bands. The march reads the map at this
+// stored depth and marches the gap to it instead (cloudShadowMapOpticalDepth).
+float cloudShadowMapStoredDepthKm(CloudSunRay ray, float skipKm) {
+  const float sliceKm = max(ray.dSunKm + ray.dAntiKm, 1e-4f) / float(kCloudShadowMapSlices - 1u);
+  const float slice = floor(max(ray.dSunKm - skipKm, 0.0f) / sliceKm);
+  return ray.dSunKm - slice * sliceKm;
+}
+
+// Optical depth (body, soft) toward the sun from `posKm`, from `startKm` along its sun ray to where
+// the ray leaves the shell. `startKm` must be a stored depth (cloudShadowMapStoredDepthKm).
+vec2 cloudShadowMapOpticalDepth(vec3 posKm, CloudSunRay ray, float startKm, AtmosphereArgs args) {
+  const float w = saturate((ray.dSunKm - startKm) / max(ray.dSunKm + ray.dAntiKm, 1e-4f));
   return sampleCloudShadowMap(AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, posKm, w, args);
 }
 #endif
@@ -1209,10 +1224,11 @@ bool integrateCloudSample(float tSampleKm,
       } else
 #endif
       {
-        dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, 0, kCloudSunDetailKm,
+        const float storedKm = cloudShadowMapStoredDepthKm(ray, kCloudSunDetailKm);
+        dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, kCloudSunGapTaps, storedKm,
                                            kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
-        const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, kCloudSunDetailKm, args);
+        const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, storedKm, args);
         dSun += far.x;
         dSunSoft += far.y;
       }
