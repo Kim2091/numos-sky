@@ -193,7 +193,8 @@ float cloudShellExitKm(float altKm, float mu, float planetRadiusKm, float slabAl
 static const float kCloudLightMarchMaxKm = 12.0f;
 static const int   kCloudSunDetailTaps   = 4;     // evenly spaced taps at the start of the sun path
 static const float kCloudSunDetailKm     = 0.4f;  // ... over this distance
-static const int   kCloudSunGapTaps      = 2;     // taps from there to the shadow map's next stored depth
+static const float kCloudSunGapStepKm    = 0.2f;  // evenly spaced taps from there to the shadow map's next stored depth
+static const int   kCloudSunGapMaxTaps   = 16;    // ... at most this many, for the long gaps of a sun near the horizon
 static const int   kCloudSunFarTaps      = 8;     // sun path past kCloudLightMarchMaxKm ...
 static const float kCloudSunFarKm        = 150.0f; // ... out to here
 
@@ -1224,9 +1225,12 @@ bool integrateCloudSample(float tSampleKm,
       } else
 #endif
       {
+        // The gap to the stored depth grows to a slice, about 1.4 km at a 4 degree sun. Its length
+        // jumps at each slice, so too few taps there light the flanks in bands one slice apart.
         const float storedKm = cloudShadowMapStoredDepthKm(ray, kCloudSunDetailKm);
-        dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, kCloudSunGapTaps, storedKm,
-                                           kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
+        const int gapTaps = clamp(int(ceil((storedKm - kCloudSunDetailKm) / kCloudSunGapStepKm)), 1, kCloudSunGapMaxTaps);
+        dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, 0, kCloudSunDetailKm,
+                                           kCloudSunDetailTaps, kCloudSunDetailKm, gapTaps, storedKm, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
         const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, storedKm, args);
         dSun += far.x;
