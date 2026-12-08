@@ -84,8 +84,11 @@ layout(binding = HAZE_REF_ACCELERATION_STRUCTURE)
 RaytracingAccelerationStructure sceneTlas;
 #endif
 
-// The walk's longest free flight, in haze km. Fog beyond it contributes nothing measurable.
-static const float kHazeRefMaxFlightKm = 4.0f;
+// The walk's longest free flight, in haze km. A short cap ends the walks that carry the sun down from the
+// thin top of the fog, where a free flight is many km long: at 4 km the light read 0.5 x a Monte Carlo
+// without a cap under a fog 2 km deep, and 0.83 x in the Haze preset under a low sun. At 64 km the same
+// Monte Carlo is within 0.3 % of no cap, and the walk's flat fog stays close to the atmosphere's sphere.
+static const float kHazeRefMaxFlightKm = 64.0f;
 static const uint kHazeRefRouletteFrom = 4u;
 
 // Distance to the first opaque hit within tMax (world units), or -1. No face culling: a one-sided
