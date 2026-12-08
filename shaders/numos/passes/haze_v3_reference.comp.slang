@@ -49,6 +49,9 @@ Texture2D<float4> multiscatteringLutInput;
 layout(binding = HAZE_REF_SKY_VIEW_INPUT)
 Texture2D<float4> skyViewLutInput;
 
+layout(binding = HAZE_REF_CLOUD_SKY_INPUT)
+Texture2D<float4> cloudSkyLutInput;
+
 layout(binding = HAZE_REF_LUT_SAMPLER)
 SamplerState lutSampler;
 
@@ -141,8 +144,8 @@ vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, A
   if (args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u && args.hazeRefLights != kHazeLightsSun) {
     const vec3 skyDir = hazeUniformSphere(rng);
     if (hazeRefVisible(worldPos, toWorld(skyDir, args))) {
-      const vec3 sky = sampleSkyViewLutForRay(skyDir, skyViewLutInput, lutSampler)
-                     * hazeFogSkyTransmittance(m.fogAltitudeKm, skyDir, args) * cloudDeckSkyKeepAt(m.altitudeKm, args);
+      const vec3 sky = hazeSkyRadiance(skyDir, m.altitudeKm, args, skyViewLutInput, cloudSkyLutInput, lutSampler)
+                     * hazeFogSkyTransmittance(m.fogAltitudeKm, skyDir, args);
       result += sky * hazePhaseScattering(s, viewDirYUp, skyDir, args) * (4.0f * kPi);
     }
   }

@@ -2712,6 +2712,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_LIT_TRANSMITTANCE_INPUT, m_transmittanceLut);
     rec.bindTexture(HAZE_LIT_MULTISCATTERING_INPUT, m_multiscatteringLut);
     rec.bindTexture(HAZE_LIT_SKY_VIEW_INPUT, m_skyViewLut);
+    rec.bindTexture(HAZE_LIT_CLOUD_SKY_INPUT, m_cloudSkyTransmittanceLut);
     rec.bindSampler(HAZE_LIT_LUT_SAMPLER, lutSampler);
     rec.bindTexture(HAZE_LIT_CLOUD_SHADOW_MAP, m_cloudShadowMap);
     rec.bindSampler(HAZE_LIT_CLOUD_SAMPLER, cloudSampler);
@@ -2803,6 +2804,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_REF_TRANSMITTANCE_INPUT, m_transmittanceLut);
     rec.bindTexture(HAZE_REF_MULTISCATTERING_INPUT, m_multiscatteringLut);
     rec.bindTexture(HAZE_REF_SKY_VIEW_INPUT, m_skyViewLut);
+    rec.bindTexture(HAZE_REF_CLOUD_SKY_INPUT, m_cloudSkyTransmittanceLut);
     rec.bindSampler(HAZE_REF_LUT_SAMPLER, lutSampler);
     rec.bindTexture(HAZE_REF_CLOUD_SHADOW_MAP, m_cloudShadowMap);
     rec.bindSampler(HAZE_REF_CLOUD_SAMPLER, cloudSampler);
@@ -2912,6 +2914,13 @@ void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
   uint32_t groupsX = (kCloudSkyTransmittanceLutWidth + 7) / 8;
   uint32_t groupsY = (kCloudSkyTransmittanceLutHeight + 7) / 8;
   rec.dispatch(groupsX, groupsY, 1);
+
+  // The lower half: each upper row's mean around the azimuth, for the haze's sky light (one group, a
+  // thread per cell; cloud_sky_ring_lut.comp.slang).
+  rec.barrier();
+  rec.bindTexture(0, m_cloudSkyTransmittanceLut);
+  rec.setPass(PassId::cloud_sky_ring_lut);
+  rec.dispatch(1, 1, 1);
 }
 
 // Cloud shadow maps (lib/cloud_shadow_map.slangh, cloud_shadow_map.comp.slang): the sun map and the

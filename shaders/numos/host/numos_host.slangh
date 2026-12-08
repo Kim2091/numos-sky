@@ -15,7 +15,7 @@
 //   Texture2D            AtmosphereMultiscatteringLut;        // ::multiscatteringLut
 //   Texture2D            AtmosphereSkyViewLut;                // ::skyViewLut
 //   SamplerState         AtmosphereSkyViewSampler;            // ::skyViewSampler
-//   Texture2D<float4>    AtmosphereCloudSkyTransmittanceLut;  // ::cloudSkyTransmittanceLut (rgb cloud light, a transmittance)
+//   Texture2D<float4>    AtmosphereCloudSkyTransmittanceLut;  // ::cloudSkyTransmittanceLut (rgb cloud light, a transmittance; lower half: ring means)
 //   Texture3D<float2>    AtmosphereCloudShadowMap;            // ::cloudShadowMap
 //   SamplerState         AtmosphereCloudNoise3DSampler;       // ::cloudNoiseSampler
 //   Texture2D<float4>    AtmosphereCloudSecondaryLut;         // ::cloudSecondaryLut (all mips)
@@ -626,7 +626,7 @@ vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereAr
 {
 #ifdef ATMOSPHERE_AVAILABLE
   return hazeFarFog(dirYUp, startWorld, endWorld, args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut,
-                    AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler,
+                    AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler,
                     apFarScatter, apFarTransmittance, apSampler, fogT);
 #else
   fogT = exp(-min(hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args), 80.0f));
@@ -714,8 +714,8 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
   const float lengthKm = min(numosWorldToAirKm(min(lengthWorld, 3.0e38f), args), kHazeInfiniteKm);
   return hazeSegment(originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir, args,
-                     AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereSkyViewSampler,
-                     AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
+                     AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
+                     AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
 #else
   return vec3(0.0f);
 #endif

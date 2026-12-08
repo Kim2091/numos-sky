@@ -37,6 +37,11 @@ Texture2D<float4> multiscatteringLutInput;
 layout(binding = HAZE_LIT_SKY_VIEW_INPUT)
 Texture2D<float4> skyViewLutInput;
 
+// The cloud sky-light LUT (cloud_sky_transmittance_lut.comp.slang): the clouds' own light and their
+// transmittance per sky direction, for the haze's sky light under cloud (hazeSkyRadiance).
+layout(binding = HAZE_LIT_CLOUD_SKY_INPUT)
+Texture2D<float4> cloudSkyLutInput;
+
 layout(binding = HAZE_LIT_LUT_SAMPLER)
 SamplerState lutSampler;
 
@@ -96,7 +101,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   s_hazeLayerColumnScale = rollLight.y;
   const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
   const HazeSun sun = hazeSunLightAt(m, args, transmittanceLutInput, lutSampler, cloudT);
-  const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, lutSampler);
+  const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
   vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
 
   // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.

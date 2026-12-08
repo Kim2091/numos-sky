@@ -668,49 +668,115 @@ struct HazeSkyLight {
   vec3 fluxGround;  // the diffuse flux the ground sends up (the share of the sky that reaches it)
 };
 
-// The mean of the sky-view LUT over two rings about the vertical (sign +1 up, -1 down) at cosines
+// The clouds in the haze's sky light. The sky-view LUT is the clear sky. Under cloud most of the light comes
+// off the clouds: sunlight they have scattered, near white, where the clear sky is blue. So above the horizon
+// the clear sky is seen through the clouds and their own light is added, sky * transmittance + cloud light,
+// as a secondary ray's sky and the ground's sky light take it (sampleSkyAmbientForVolume, evalSkyRadiance),
+// from the cloud sky-light LUT (cloud_sky_transmittance_lut.comp.slang): a coarse reduction of the marched
+// clouds as the camera sees them, rgb the clouds' light, a their transmittance, per direction in its upper
+// half and per ring of elevation in its lower.
+//
+// hazeCloudSkyShare is how much of that a point at `altitudeKm` takes: all of it under the clouds, fading
+// out through the cloud layer like cloudDeckSkyKeepAt, scaled by Cloud Sky Ambient Cloud Occlusion Strength
+// as for a host's volumes. Negative without the dome LUT (Cloud Secondary LUT off): there is then no cloud
+// light to add, and the clear sky is dimmed by the closed deck's share (cloudDeckSkyKeepAt) as it was. The
+// light from below the horizon, the air in front of the ground, is always dimmed that way.
+float hazeCloudSkyShare(float altitudeKm, AtmosphereArgs args) {
+  if (args.cloudSecondaryLutEnable == 0u) {
+    return -1.0f;
+  }
+  const float under = 1.0f - saturate((altitudeKm - args.cloudAltitude) / max(args.cloudThickness, 1e-3f));
+  return saturate(args.cloudSkyAmbientCloudOcclusionStrength) * under;
+}
+
+// The cloud sky-light LUT's row coordinate for a direction of cosine `mu` to the vertical (mu > 0), as
+// sampleSkyAmbientForVolume takes it: the bilinear tap kept off the below-horizon rows, which hold no cloud.
+float hazeCloudSkyRow(float mu, float lutHeight) {
+  const float elevV = sqrt(asin(saturate(mu)) / (kPi * 0.5f)) * 0.5f + 0.5f;
+  return max(elevV, 0.5f + 0.5f / max(lutHeight, 1.0f));
+}
+
+// The sky's radiance arriving at the haze from `dirYUp`, the clouds included (the reference's sky sample).
+vec3 hazeSkyRadiance(vec3 dirYUp, float altitudeKm, AtmosphereArgs args, Texture2D<float4> skyViewLut,
+                     Texture2D<float4> cloudSkyLut, SamplerState lutSampler) {
+  const vec3 clear = sampleSkyViewLutForRay(dirYUp, skyViewLut, lutSampler);
+  const float share = hazeCloudSkyShare(altitudeKm, args);
+  if (share < 0.0f || dirYUp.y < 0.0f) {
+    return clear * cloudDeckSkyKeepAt(altitudeKm, args);
+  }
+  float azimuth = atan2(dirYUp.z, dirYUp.x);
+  if (azimuth < 0.0f) azimuth += 2.0f * kPi;
+  uint lutWidth, lutHeight, lutLevels;
+  cloudSkyLut.GetDimensions(0u, lutWidth, lutHeight, lutLevels);
+  const vec4 cloud = sampleCloudDomeLut(cloudSkyLut, lutSampler,
+                                        vec2(azimuth / (2.0f * kPi), hazeCloudSkyRow(dirYUp.y, float(lutHeight))), 0.0f);
+  return clear * lerp(1.0f, cloud.a, share) + max(cloud.rgb, vec3(0.0f)) * share;
+}
+
+// The cloud sky-light LUT's mean around the ring at cosine `mu` to the vertical: the LUT keeps each row's
+// mean in the row mirrored about the horizon, in every column. The clouds are patchy in azimuth, a lit one
+// beside the sun many times the rest, so a few taps of the cells would miss or catch one, and the fog's
+// light would follow the clouds drifting past the taps.
+vec4 hazeCloudSkyRing(float mu, Texture2D<float4> cloudSkyLut, SamplerState lutSampler) {
+  uint lutWidth, lutHeight, lutLevels;
+  cloudSkyLut.GetDimensions(0u, lutWidth, lutHeight, lutLevels);
+  return cloudSkyLut.SampleLevel(lutSampler, vec2(0.5f, 1.0f - hazeCloudSkyRow(mu, float(lutHeight))), 0.0f);
+}
+
+// The mean of the sky over two rings about the vertical (sign +1 up, -1 down) at cosines
 // mean -/+ spread, two opposite azimuths each, the second ring turned a quarter. Two rings matched to
 // the first two moments of a lobe integrate it within 1.5 % for a horizon-bright sky (fogfit3/ring2_check.py).
 // The azimuths are taken from the sun's, an eighth of a turn off its vertical plane: the sky is symmetric
 // about that plane, so the four taps do not move against the sky as the sun turns, and none can land in
 // the sun's aureole. At fixed world azimuths one did when the sun stood over a world axis at a ring's
 // height, and a tap stands for a quarter of the hemisphere: the fog's sky light read 1.6x too high there.
-vec3 hazeSkyRings(float mean, float spread, float sign, Texture2D<float4> skyViewLut, SamplerState lutSampler,
-                  AtmosphereArgs args) {
+// The taps read the clear sky (the sky-view LUT); the clouds come from each ring's mean of the cloud
+// sky-light LUT (hazeCloudSkyRing, hazeCloudSkyShare), for a point at `altitudeKm`.
+vec3 hazeSkyRings(float mean, float spread, float sign, float altitudeKm, Texture2D<float4> skyViewLut,
+                  Texture2D<float4> cloudSkyLut, SamplerState lutSampler, AtmosphereArgs args) {
   const vec2 sunXz = normalize(args.sunDirection).xz;
   const vec2 a = dot(sunXz, sunXz) > 1e-8f ? normalize(sunXz) : vec2(1.0f, 0.0f);
   const vec2 b = vec2(-a.y, a.x);
+  const float share = sign > 0.0f ? hazeCloudSkyShare(altitudeKm, args) : -1.0f;
   vec3 sum = vec3(0.0f);
   [unroll]
   for (uint ring = 0u; ring < 2u; ++ring) {
     const float mu = clamp(ring == 0u ? mean - spread : mean + spread, 0.01f, 1.0f);
     const float s = sqrt(max(1.0f - mu * mu, 0.0f));
+    vec3 clear = vec3(0.0f);
     [unroll]
     for (uint tap = 0u; tap < 2u; ++tap) {
       const float phi = kPi * (0.25f + float(tap) + 0.5f * float(ring));
       const vec2 h = s * (cos(phi) * a + sin(phi) * b);
-      sum += sampleSkyViewLutForRay(vec3(h.x, sign * mu, h.y), skyViewLut, lutSampler);
+      clear += sampleSkyViewLutForRay(vec3(h.x, sign * mu, h.y), skyViewLut, lutSampler);
+    }
+    if (share > 0.0f) {
+      const vec4 cloud = hazeCloudSkyRing(mu, cloudSkyLut, lutSampler);
+      sum += clear * lerp(1.0f, cloud.a, share) + 2.0f * share * max(cloud.rgb, vec3(0.0f));
+    } else {
+      sum += clear;
     }
   }
-  return 0.25f * sum;
+  return 0.25f * sum * (share < 0.0f ? cloudDeckSkyKeepAt(altitudeKm, args) : 1.0f);
 }
 
 // The integral of the sky radiance over one hemisphere through a flat fog column tau (exp(-tau / mu) per
 // direction): 2 pi E2(tau) times the sky over the transmitted lobe, whose cosine moments are E3 / E2 and
 // E4 / E2. Writes the lobe's mean cosine.
-vec3 hazeSkyHemisphere(float tau, float sign, Texture2D<float4> skyViewLut, SamplerState lutSampler, AtmosphereArgs args,
-                       out float lobe) {
+vec3 hazeSkyHemisphere(float tau, float sign, float altitudeKm, Texture2D<float4> skyViewLut,
+                       Texture2D<float4> cloudSkyLut, SamplerState lutSampler, AtmosphereArgs args, out float lobe) {
   tau = min(tau, 80.0f);
   const float e2 = hazeE2(tau);
   lobe = e2 > 1e-30f ? hazeE3(tau) / e2 : 1.0f;
   const float second = e2 > 1e-30f ? hazeE4(tau) / e2 : 1.0f;
   const float spread = sqrt(max(second - lobe * lobe, 0.0f));
-  return 2.0f * kPi * e2 * hazeSkyRings(lobe, spread, sign, skyViewLut, lutSampler, args);
+  return 2.0f * kPi * e2 * hazeSkyRings(lobe, spread, sign, altitudeKm, skyViewLut, cloudSkyLut, lutSampler, args);
 }
 
 // The sky light at the point: none in a test medium or an interior, and none while Reference Lights keeps
-// the sun only. The cloud deck dims it as it dims the reference's sky.
-HazeSkyLight hazeSkyLightAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4> skyViewLut, SamplerState lutSampler) {
+// the sun only. The clouds dim the clear sky and add their own light (hazeSkyRadiance), as in the reference.
+HazeSkyLight hazeSkyLightAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4> skyViewLut,
+                            Texture2D<float4> cloudSkyLut, SamplerState lutSampler) {
   HazeSkyLight sky;
   sky.up = sky.down = sky.fluxTop = sky.fluxGround = vec3(0.0f);
   sky.lobeUp = sky.lobeDown = 1.0f;
@@ -722,14 +788,15 @@ HazeSkyLight hazeSkyLightAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4>
   const float tauDown = fog && m.fogAltitudeKm > 0.0f
     ? s_hazeLayerColumnScale * hazeFogColumn(m.fogAltitudeKm, -1.0f, m.fogAltitudeKm, args) : 0.0f;
   const float keep = fog ? hazeGroundSkyKeep(args) : 1.0f;
-  const float cloud = cloudDeckSkyKeepAt(m.altitudeKm, args);
-  sky.up = cloud * hazeSkyHemisphere(tauUp, 1.0f, skyViewLut, lutSampler, args, sky.lobeUp);
-  sky.down = cloud * keep * hazeSkyHemisphere(tauDown, -1.0f, skyViewLut, lutSampler, args, sky.lobeDown);
+  sky.up = hazeSkyHemisphere(tauUp, 1.0f, m.altitudeKm, skyViewLut, cloudSkyLut, lutSampler, args, sky.lobeUp);
+  sky.down = keep * hazeSkyHemisphere(tauDown, -1.0f, m.altitudeKm, skyViewLut, cloudSkyLut, lutSampler, args,
+                                      sky.lobeDown);
   if (hazeFogDiffuses(args)) {
     // A hemisphere's flux is pi times its radiance over the cosine-weighted lobe (moments 2/3 and 1/2).
     static const float kFluxSpread = 0.2357023f;  // sqrt(1/2 - 4/9)
-    sky.fluxTop = cloud * kPi * hazeSkyRings(2.0f / 3.0f, kFluxSpread, 1.0f, skyViewLut, lutSampler, args);
-    sky.fluxGround = cloud * keep * kPi * hazeSkyRings(2.0f / 3.0f, kFluxSpread, -1.0f, skyViewLut, lutSampler, args);
+    sky.fluxTop = kPi * hazeSkyRings(2.0f / 3.0f, kFluxSpread, 1.0f, m.altitudeKm, skyViewLut, cloudSkyLut, lutSampler, args);
+    sky.fluxGround = keep * kPi * hazeSkyRings(2.0f / 3.0f, kFluxSpread, -1.0f, m.altitudeKm, skyViewLut, cloudSkyLut,
+                                               lutSampler, args);
   }
   return sky;
 }
@@ -1060,8 +1127,8 @@ vec2 hazeFarCloudSpan(vec2 mean0, vec2 share0, vec2 mean1, vec2 share1) {
 // Fog in-scatter over [startWorld, endWorld] along a Y-up ray from the camera (the fog seen alone,
 // unshadowed by the scene), and its transmittance.
 vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs args,
-                Texture2D<float4> transmittanceLut, Texture2D<float4> skyViewLut, SamplerState lutSampler,
-                Texture3D<float2> cloudShadowMap, SamplerState cloudSampler,
+                Texture2D<float4> transmittanceLut, Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut,
+                SamplerState lutSampler, Texture3D<float2> cloudShadowMap, SamplerState cloudSampler,
                 Texture3D<float4> farScatter, Texture3D<float4> farTransmittance, SamplerState farSampler,
                 out float fogT) {
   const float tau = hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args);
@@ -1107,7 +1174,7 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
       cloudT = vec2(apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler));
     }
     const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT.x, cloudT.y);
-    const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, lutSampler);
+    const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler);
     sum += hazeFogSourcePerExtinction(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
   }
   return sum * (0.5f * opacity);
@@ -1128,8 +1195,8 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
 // is the segment's RGB transmittance.
 vec3 hazeSegment(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, float lengthKm, uint nodes,
                  bool includeAir, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
-                 Texture2D<float4> skyViewLut, SamplerState lutSampler, Texture3D<float2> cloudShadowMap,
-                 SamplerState cloudSampler, out vec3 transmittance) {
+                 Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
+                 Texture3D<float2> cloudShadowMap, SamplerState cloudSampler, out vec3 transmittance) {
   transmittance = vec3(1.0f);
   const float len = min(max(lengthKm, 0.0f), kHazeInfiniteKm);
   if (!(len > 0.0f)) {
@@ -1153,7 +1220,7 @@ vec3 hazeSegment(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, f
       const vec3 worldPos = originWorld + dirWorld * numosAirKmToWorld(s, args);
       const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
       const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT);
-      const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, lutSampler);
+      const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler);
       fogIn += hazeFogSourcePerExtinction(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
     }
     fogIn *= opacity / float(count);
@@ -1175,7 +1242,7 @@ vec3 hazeSegment(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, f
   const vec3 worldMid = originWorld + dirWorld * numosAirKmToWorld(0.5f * len, args);
   const float cloudT = apCloudSunTransmittance(worldMid, args, cloudShadowMap, cloudSampler);
   const vec3 airSource = hazeSource(m, dirYUp, hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT),
-                                    hazeSunFogTau(m, args), hazeSkyLightAt(m, args, skyViewLut, lutSampler), args);
+                                    hazeSunFogTau(m, args), hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler), args);
   const vec3 airIn = airSource * len * hazeEscape(airTau);
   const vec3 airT = exp(-airTau);
   transmittance = fogT * airT;
