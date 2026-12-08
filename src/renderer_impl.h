@@ -541,7 +541,9 @@ struct Renderer::Impl {
   Vector2  m_cloudAdvectStep       { 0.0f, 0.0f };  // this frame's advection, for reprojection
   Vector3  m_cloudEvolutionOffset  { 0.0f, 0.0f, 0.0f };
   // Whether the clouds' starting place is settled: by Settings::cloudRandomStart on the first frame, or by a seed.
+  // The option is applied again whenever it changes from the value seen then.
   bool     m_cloudStartSettled     { false };
+  bool     m_cloudRandomStartSeen  { false };
   float    m_cloudBoilPhase        { 0.0f };
 
   Vector3  m_lightningStrikePosKm       { 0.0f, 0.0f, 0.0f };

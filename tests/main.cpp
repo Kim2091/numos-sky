@@ -1333,6 +1333,63 @@ static void testWeather() {
 }
 
 // Seeds: a configuration, weather and simulation state survive the trip; damage is rejected.
+// Settings::cloudRandomStart: a random place per renderer, the fixed start when switched off, a seed's place kept.
+static void testCloudRandomStart() {
+  auto frame = [](Renderer& r, CaptureGpu& gpu) {
+    FrameInputs in;
+    in.frameIndex = 1;
+    in.deltaSeconds = 0.0f;  // no drift: only the start moves the clouds
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    r.beginFrame(gpu, in);
+  };
+  auto atStart = [](const SimulationState& st) {
+    return st.cloudAdvectOffset[0] == 0.0f && st.cloudAdvectOffset[1] == 0.0f &&
+           st.cloudEvolutionOffset[0] == 0.0f && st.cloudEvolutionOffset[1] == 0.0f;
+  };
+  Settings s;
+  CHECK(s.cloudRandomStart);
+  Renderer a;
+  Renderer b;
+  CaptureGpu gpuA;
+  CaptureGpu gpuB;
+  a.setSettings(s);
+  b.setSettings(s);
+  frame(a, gpuA);
+  frame(b, gpuB);
+  const SimulationState sa = a.simulationState();
+  CHECK(!atStart(sa));
+  CHECK(sa.cloudAdvectOffset[0] != b.simulationState().cloudAdvectOffset[0]);
+  CHECK(std::fabs(sa.cloudAdvectOffset[0]) <= 200.0f && std::fabs(sa.cloudEvolutionOffset[1]) <= 200.0f);
+  frame(a, gpuA);
+  CHECK(a.simulationState().cloudAdvectOffset[0] == sa.cloudAdvectOffset[0]);
+
+  s.cloudRandomStart = false;
+  a.setSettings(s);
+  frame(a, gpuA);
+  CHECK(atStart(a.simulationState()));
+  Renderer fixed;
+  CaptureGpu gpuF;
+  fixed.setSettings(s);
+  frame(fixed, gpuF);
+  CHECK(atStart(fixed.simulationState()));
+
+  s.cloudRandomStart = true;
+  a.setSettings(s);
+  frame(a, gpuA);
+  CHECK(!atStart(a.simulationState()));
+
+  Renderer seeded;
+  CaptureGpu gpuS;
+  seeded.setSettings(s);
+  SimulationState st;
+  st.cloudAdvectOffset[0] = 5.0f;
+  st.cloudAdvectOffset[1] = 6.0f;
+  seeded.setSimulationState(st);
+  frame(seeded, gpuS);
+  CHECK(seeded.simulationState().cloudAdvectOffset[0] == 5.0f && seeded.simulationState().cloudAdvectOffset[1] == 6.0f);
+}
+
 static void testSeed() {
   {
     std::unordered_set<uint32_t> hashes;
@@ -1388,6 +1445,7 @@ int main(int argc, char** argv) {
   testPasses();
   testWeather();
   testSeed();
+  testCloudRandomStart();
   testGpuLifetime();
   testWorldScaleInvariance();
   testGroundField();
