@@ -44,7 +44,7 @@ NUMOS_PASS(cloud_vertical_od, "cloud_vertical_od.comp.spv", 0xb81cca917e662ec0ul
 NUMOS_PASS(generate_mipmap, "generate_mipmap.comp.spv", 0xa8b87428fdff3d52ull, 16, 16, 1, 16, 365, 2)
 NUMOS_PASS(ground_probe, "ground_probe.comp.spv", 0xa60e4c77da4e1279ull, 64, 1, 1, 48, 367, 2)
 NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0xe7f0135fe841b847ull, 8, 8, 1, 0, 369, 4)
-NUMOS_PASS(sky_view_lut, "sky_view_lut.comp.spv", 0xeafdf2326982f90cull, 16, 16, 1, 0, 373, 6)
+NUMOS_PASS(sky_view_lut, "sky_view_lut.comp.spv", 0xcd2b96f51a963d1full, 16, 16, 1, 0, 373, 6)
 NUMOS_PASS(transmittance_lut, "transmittance_lut.comp.spv", 0x550c06d75c29ff7aull, 16, 16, 1, 0, 379, 2)
 #undef NUMOS_PASS
 #endif
