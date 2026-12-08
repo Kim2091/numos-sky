@@ -52,6 +52,7 @@ void Renderer::setSimulationState(const SimulationState& s) {
   m_impl->m_cloudAdvectOffset = Vector2(s.cloudAdvectOffset[0], s.cloudAdvectOffset[1]);
   m_impl->m_cloudEvolutionOffset = Vector3(s.cloudEvolutionOffset[0], s.cloudEvolutionOffset[1], 0.0f);
   m_impl->m_cloudStartSettled = true;
+  m_impl->m_cloudRandomStartSeen = m_impl->m_baseSettings.cloudRandomStart;
   m_impl->m_timeOfDayHours = s.timeOfDayHours;
   // Mark the authored time as seen, or the next frame re-seeds the clock from it (advanceTimeCycle).
   m_impl->m_lastAuthoredTimeOfDayHours = m_impl->m_baseSettings.timeOfDayHours;
@@ -78,12 +79,19 @@ void Renderer::Impl::beginFrame(IGpu& gpu, const FrameInputs& inputs) {
 // The drift and evolution clocks start anywhere in a range wide enough that two sessions share no clouds:
 // the cloud field repeats at a tile of about 12 km, broken up by hex tiles over a few tens of kilometres.
 // Positions stay within a few hundred kilometres, where a float still resolves a few centimetres.
+// After the first frame only a change of the option moves the clouds: off returns them to the fixed start.
 void Renderer::Impl::settleCloudStart() {
-  if (m_cloudStartSettled) {
+  if (m_cloudStartSettled && m_settings.cloudRandomStart == m_cloudRandomStartSeen) {
     return;
   }
+  const bool firstFrame = !m_cloudStartSettled;
   m_cloudStartSettled = true;
+  m_cloudRandomStartSeen = m_settings.cloudRandomStart;
   if (!m_settings.cloudRandomStart) {
+    if (!firstFrame) {
+      m_cloudAdvectOffset = Vector2(0.0f, 0.0f);
+      m_cloudEvolutionOffset = Vector3(0.0f, 0.0f, 0.0f);
+    }
     return;
   }
   std::mt19937 rng(std::random_device {}());
@@ -116,6 +124,7 @@ void Renderer::Impl::releaseGpuResources(IGpu& gpu) {
   fresh.m_cloudAdvectOffset = m_cloudAdvectOffset;
   fresh.m_cloudEvolutionOffset = m_cloudEvolutionOffset;
   fresh.m_cloudStartSettled = m_cloudStartSettled;
+  fresh.m_cloudRandomStartSeen = m_cloudRandomStartSeen;
   *this = std::move(fresh);
 }
 
