@@ -728,7 +728,8 @@ float numosCloudDepthVisibility(float entryKm, float meanKm, float surfaceKm, fl
 
 // Composites this frame's cloud render (FrameOutputs::cloudRender/cloudDepth) over the host's image:
 // premultiplied-over on the opaque result, depth-aware on a separate foreground layer and on
-// alpha-blended surfaces, with the far-field air's in-scatter in front of the cloud.
+// alpha-blended surfaces, with the far-field air's in-scatter in front of the cloud, and on a
+// primary miss the rainbow in front of the cloud (rtx.atmosphere.rainbow*).
 //   performedPSR: reflected rays already received their clouds while path tracing.
 //   alphaBlendOutput is premultiplied by the alpha surface's coverage (1 - backgroundAlpha).
 //   alphaBlendHitDistance is in world units; foregroundDepthKm is NUMOS km (convert a world-unit
@@ -787,6 +788,19 @@ void numosApplyCloudComposite(
   radianceOutput = radianceOutput * (1.0f - cloud.a * opaqueVisibility)
                  + cloud.rgb * opaqueVisibility * radianceThroughput;
   cloudOverPixel = vec4(cloud.rgb * opaqueVisibility * radianceThroughput, cloud.a * opaqueVisibility);
+
+  // The rainbow lies in the rain, in front of the screen clouds (lib/sky_extras.slangh); other rays
+  // got it in evalSkyRadiance.
+  if (primaryMiss && opaqueVisibility > 0.0f && rainbowActive(args))
+  {
+    const vec2 bowScreenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
+    const CameraDirections bowRay = cameraScreenUVToDirection(camera, bowScreenUV, false);
+    const vec3 bowDirYUp = normalize(worldToAtmosphereYUp(bowRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0u));
+    if (bowDirYUp.y > skyHorizonMu(args))
+    {
+      radianceOutput += evalRainbow(bowDirYUp, args) * (opaqueVisibility * radianceThroughput);
+    }
+  }
 
   if (foregroundDepthKm > 0.0f && entryKm >= 0.0f && !performedPSR) {
     const float visibility = numosCloudDepthVisibility(entryKm, meanKm, foregroundDepthKm, cloud.a);

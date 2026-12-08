@@ -237,6 +237,20 @@ NUMOS_SETTING(float, moonDiscGainStops, 0.0f, "rtx.atmosphere.moonDiscGainStops"
   "Moon Disc Gain, in stops, on top of Moonlight Gain. 0 adds nothing. Brightens or dims only the visible moon discs, not the light they give, so a blown-out moon can be tamed without darkening the moonlit scene.\nLike Night Gain, it does nothing by day and fades in through twilight.")
 NUMOS_SETTING(float, starScintillation, 1.0f, "rtx.atmosphere.starScintillation", 0.0f, 4.0f, 0,
   "How strongly the stars twinkle, relative to a typical night (1). Stars near the horizon twinkle most and can flash colors, while high stars stay steady. 0 turns twinkling off.")
+NUMOS_SETTING(bool, auroraEnable, false, "rtx.atmosphere.auroraEnable", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Draws the aurora on dark nights where the host says it is active (Aurora Strength): green curtains of the 557.7 nm oxygen line with red tops and a faint purple lower edge, folding and rippling slowly to the north (+Z of the sky's frame). It is light from 100 to 400 km up, so clouds hide it, it shows in reflections and it adds a little light to the ground. Off by default, so existing games look unchanged.")
+NUMOS_SETTING(float, auroraStrength, 0.0f, "rtx.atmosphere.auroraStrength", 0.0f, 1.0f, NUMOS_SETTING_NO_SEED,
+  "How active the aurora is where the player is, from 0 (none, the default) to 1 (a full display). The game sets it, for example from a cold or polar region, a weather state or a story beat, and may change it every frame; NUMOS fades nothing by itself. Twilight, moonlight and clouds already hide it as they would a real aurora. Needs Aurora on. Seeds do not carry it.")
+NUMOS_SETTING(float, auroraBrightness, 1.0f, "rtx.atmosphere.auroraBrightness", 0.0f, 16.0f, 0,
+  "A multiplier on the aurora's physical brightness. 1 is a moderate display (curtains of 1.5 to 6 kilorayleighs seen face on, brighter edge-on), a few times the moonless sky; 4 and more is a strong storm.")
+NUMOS_SETTING(float, auroraSpeed, 1.0f, "rtx.atmosphere.auroraSpeed", 0.0f, 8.0f, 0,
+  "How fast the aurora's curtains fold and their rays drift, relative to a typical display. 0 holds it still, which also stops the sky view re-baking for it.")
+NUMOS_SETTING(bool, rainbowEnable, true, "rtx.atmosphere.rainbowEnable", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Draws rainbows where the game reports rain (Rainbow Rain): the primary bow at 42 degrees from the point opposite the sun, the fainter secondary at 51 with the dark band between, coloured by the dispersion of water drops, and faint moonbows. They appear only with the sun or a moon low enough and behind the viewer, and fade under a closed cloud deck. Nothing shows while Rainbow Rain is 0.")
+NUMOS_SETTING(float, rainbowRain, 0.0f, "rtx.atmosphere.rainbowRain", 0.0f, 1.0f, NUMOS_SETTING_NO_SEED,
+  "How much sunlit rain hangs in the air, from 0 (none, the default) to 1 (a shower). The game sets it from its own precipitation, for example its rain amount, held for a few minutes after the rain stops so a bow shows as the shower moves off. NUMOS has no rain of its own. Seeds do not carry it.")
+NUMOS_SETTING(float, rainbowBrightness, 1.0f, "rtx.atmosphere.rainbowBrightness", 0.0f, 8.0f, 0,
+  "A multiplier on the rainbow's physical brightness.")
 NUMOS_SETTING(float, directionalLightRadianceScale, 1.0f, "rtx.atmosphere.directionalLightRadianceScale", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "A multiplier on the brightness of the sun and moon lights the sky adds to the scene. Adjust it if sunlight and moonlight on surfaces read too bright or too dim overall.")
 NUMOS_SETTING(bool, realMoonEnabled, true, "rtx.atmosphere.realMoonEnabled", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,

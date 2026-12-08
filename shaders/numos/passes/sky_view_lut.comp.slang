@@ -5,10 +5,11 @@
 // see THIRD_PARTY_NOTICES.md.
 
 // Sky-view LUT (Hillaire 2020, section 5.3): the clear sky's radiance over every direction from the
-// camera, without clouds.
+// camera, without clouds, with the night sky's glow and, when the host turns it on, the aurora.
 
 #include "numos/lib/atmosphere_common.slangh"
 #include "numos/lib/night_sky.slangh"
+#include "numos/lib/sky_extras.slangh"
 #include "numos/lib/sky_view_lut_binding_indices.h"
 
 layout(binding = SKY_VIEW_LUT_ATMOSPHERE_ARGS)
@@ -68,7 +69,8 @@ vec3 computeSkyView(vec2 uv, AtmosphereArgs args,
   );
 
   // Once the sky is dark enough for them to register (nightSkyFlags bit 3): the airglow and the
-  // zodiacal light, and the starlight from beyond the air (bits 0, 1), extinguished along the ray.
+  // zodiacal light, the starlight from beyond the air (bits 0, 1) and the aurora, extinguished along
+  // the ray.
   // Rays that reach the ground see only the airglow in front of it, from an eye above the layer.
   if ((args.nightSkyFlags & 8u) != 0u) {
     const float eyeRadius = args.planetRadius + max(args.cameraAltitudeKm, 0.0f);
@@ -85,6 +87,10 @@ vec3 computeSkyView(vec2 uv, AtmosphereArgs args,
       const vec3 e = nightSkyLocalToEquatorial(viewDir, args);
       beyondAir += sampleNightSkyStarlightLow(e, starlightLowInput, lutSampler)
                  * args.nightSkyIlluminance * (args.nightSkyGain / kNightSkyAssetScale);  // night gain
+    }
+    // The aurora, 100 to 450 km up (lib/sky_extras.slangh; 0 unless the host turns it on).
+    if (reachesSpace) {
+      beyondAir += evalAuroraBeyondAir(viewDir, eyeRadius, args);
     }
     radiance += beyondAir * transmittance;
   }

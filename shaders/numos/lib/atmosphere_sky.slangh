@@ -4,13 +4,14 @@
 #pragma once
 
 // The sky seen by a ray that left the scene: evalSkyRadiance and what it is built from (moons, the
-// sun and moon disks, the night sky beyond the air).
+// sun and moon disks, the night sky beyond the air, the rainbow).
 // Shaders that only need the shared helpers include atmosphere_common.slangh alone and do not
 // compile any of this.
 
 #include "numos/lib/atmosphere_common.slangh"
 
 #include "numos/lib/night_sky.slangh"
+#include "numos/lib/sky_extras.slangh"
 
 // ============================================================================
 // Moon disk
@@ -307,6 +308,12 @@ vec3 evalSkyRadiance(
 
   // Premultiplied over, disks behind the clouds included.
   radiance = radiance * (1.0f - cloudLayer.a) + cloudLayer.rgb;
+
+  // The rainbow lies in the rain, in front of the clouds (lib/sky_extras.slangh). Camera rays get it
+  // in numosApplyCloudComposite, over the screen clouds, unless there are none.
+  if (aboveHorizon && rainbowActive(args) && (!isPrimaryRay || args.cloudRenderRTEnable == 0u)) {
+    radiance += evalRainbow(viewDirYUp, args);
+  }
 
   radiance = max(radiance, vec3(0.0f));
   if (applySkyIndirectRadianceScale) {

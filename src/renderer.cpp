@@ -157,6 +157,20 @@ namespace {
     args.apDebugNitsPerUnit          = 0.0f;
     args.apDebugView                 = 0u;
     args.apDebugRadianceScale        = 0.0f;
+    // The rainbow is evaluated where the sky is read, never baked.
+    args.rainbowSunAmount            = 0.0f;
+    args.rainbowMoonAmount           = 0.0f;
+    // The aurora is baked into the sky-view LUT only (normalizeForTransmittanceMsKey and
+    // normalizeForVoxelGridKey drop it). Its clock keys in steps of 1/15 s, so an animated aurora
+    // re-bakes the sky view about 15 times a second and a still one (or none) never; its strength
+    // keys in ~2% steps like a moon's light.
+    if (args.auroraStrength > 0.0f) {
+      args.auroraStrength = std::exp2(std::round(std::log2(args.auroraStrength) * 32.0f) / 32.0f);
+      args.auroraTimeSeconds = std::floor(args.auroraTimeSeconds * 15.0f) / 15.0f;
+    } else {
+      args.auroraStrength = 0.0f;
+      args.auroraTimeSeconds = 0.0f;
+    }
   }
 
   float quantizeDirComponent(float v, float stepRad) {
@@ -271,6 +285,9 @@ namespace {
     args.cloudEvolutionOffsetX = quantizeDirComponent(evoKm.x, stepKm);
     args.cloudEvolutionOffsetY = quantizeDirComponent(evoKm.y, stepKm);
 
+    // The aurora lives in the sky-view bake only.
+    args.auroraStrength = 0.0f;
+    args.auroraTimeSeconds = 0.0f;
   }
 
   // Interleave option value to period in frames.
@@ -345,6 +362,8 @@ namespace {
     args.celestialToLocalX = vec3(0.0f, 0.0f, 0.0f);
     args.celestialToLocalY = vec3(0.0f, 0.0f, 0.0f);
     args.celestialToLocalZ = vec3(0.0f, 0.0f, 0.0f);
+    args.auroraStrength = 0.0f;
+    args.auroraTimeSeconds = 0.0f;
   }
 
   // NUMOS's illuminance unit in lux (FrameOutputs::luxPerUnit): sunIlluminance x sunIntensity is the
@@ -1067,6 +1086,18 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
   // so it pauses with the host and repeats run to run. Wrapped to keep float precision; the jump
   // once every ~68 minutes is one frame of different twinkle.
   args.timeSeconds = float(std::fmod(m_animationSeconds, 4096.0));
+  // The aurora (lib/sky_extras.slangh, docs/night-sky.md): the host's strength (a region or activity
+  // signal) x Aurora Brightness, only while the night glow is on (bit 3), so by day nothing reads or
+  // keys it. Its clock runs at Aurora Speed on the frames' own time, wrapped hourly.
+  args.auroraStrength = 0.0f;
+  args.auroraTimeSeconds = 0.0f;
+  if (m_settings.auroraEnable && (args.nightSkyFlags & 8u) != 0u) {
+    args.auroraStrength = std::min(std::max(m_settings.auroraStrength, 0.0f), 1.0f)
+                        * std::max(m_settings.auroraBrightness, 0.0f);
+    if (args.auroraStrength > 0.0f) {
+      args.auroraTimeSeconds = float(std::fmod(m_animationSeconds * double(std::max(m_settings.auroraSpeed, 0.0f)), 3600.0));
+    }
+  }
   // Sample cap for the adaptive view march.
   args.cloudViewSamplesMax         = static_cast<float>(m_settings.cloudViewSamplesMax);
 
@@ -1401,6 +1432,19 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.cloudShadowLive = live ? 1u : 0u;
     args.cloudShadowBakeTarget = 0u;
     args.cloudShadowBakeRow0 = 0u;
+  }
+  // The rainbow (lib/sky_extras.slangh, docs/night-sky.md): the rain's lit opacity, at most half the
+  // light caught: the host's rain x Rainbow Brightness x the clouds' mean transmittance toward the
+  // light, 1 - coverage x shadow strength (evalCloudGroundShadow's mean), for the sun and the moons
+  // alike. A closed deck leaves none; a clearing shower shows the bow.
+  {
+    const float rain = m_settings.rainbowEnable
+      ? std::min(std::max(m_settings.rainbowRain, 0.0f), 1.0f) * std::max(m_settings.rainbowBrightness, 0.0f) : 0.0f;
+    const float cloudT = args.cloudEnabled >= 0.5f && args.cloudCoverageMean >= 0.01f
+      ? 1.0f - std::min(std::max(args.cloudCoverageMean, 0.0f), 1.0f) * std::min(std::max(args.cloudShadowStrength, 0.0f), 1.0f)
+      : 1.0f;
+    args.rainbowSunAmount = 0.5f * rain * cloudT;
+    args.rainbowMoonAmount = args.rainbowSunAmount;
   }
   // Pre-exposure (updateRadianceScale): every light source carries R, so everything lit by them is
   // physical x R. A multiply by 1 in daylight, which is exact.

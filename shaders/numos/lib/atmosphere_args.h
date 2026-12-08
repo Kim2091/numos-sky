@@ -392,7 +392,9 @@ struct AtmosphereArgs {
   // x radianceScale: the reference sun, the default sunIlluminance x sunIntensity, whatever the sun's
   // settings, so the night sky keeps its physical light.
   vec3 nightSkyIlluminance;
-  float padNightSky0;
+  // The aurora (lib/sky_extras.slangh): rtx.atmosphere.auroraStrength x auroraBrightness while
+  // auroraEnable is on and the sky is dark (nightSkyFlags bit 3), else 0. Former padNightSky0.
+  float auroraStrength;
 
   // Lights one screen tile's glow list may hold (rtx.atmosphere.aerialPerspectiveLocalLightTileMaxCount,
   // clamped to AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE by the cull pass).
@@ -403,7 +405,8 @@ struct AtmosphereArgs {
   // The screen clouds' in-cloud history floor, in frames (rtx.atmosphere.cloudTemporalInCloudMinFrames):
   // the motion-ambiguity lag cap never goes below it. 0 = no floor.
   float cloudTemporalInCloudMinFrames;
-  uint  padAp2;
+  // The aurora's clock: the frames' seconds x rtx.atmosphere.auroraSpeed, wrapped hourly. Former padAp2.
+  float auroraTimeSeconds;
   // Cirrus (lib/cloud_cirrus.slangh): a thin textured shell above the volumetric layers.
   uint  cloudCirrusEnable;
   float cloudCirrusAltitude;       // km
@@ -427,8 +430,11 @@ struct AtmosphereArgs {
 
   float cloudCirrusShadowCenterZ;
   float cloudCirrusHaloStrength;   // the 22 degree halo; 0: none
-  float padCirrus1;
-  float padCirrus2;
+  // The rainbow (lib/sky_extras.slangh): the rain's lit opacity toward the sun's bow and the moons'
+  // (rtx.atmosphere.rainbowRain x rainbowBrightness x the clouds' mean transmittance toward each);
+  // 0: none. Former padCirrus1 and padCirrus2.
+  float rainbowSunAmount;
+  float rainbowMoonAmount;
 
   // Height fog colour: the fog's single-scattering albedo per channel is fogAlbedo times this tint.
   float fogTintR;

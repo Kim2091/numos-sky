@@ -1,0 +1,218 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Two optical phenomena a host turns on with its own signals (docs/night-sky.md, "Aurora" and
+// "Rainbow"). Both are off by default: args.auroraStrength and args.rainbowSunAmount /
+// rainbowMoonAmount are 0 unless the host sets rtx.atmosphere.aurora* and rainbow*.
+//
+// Aurora (physics: Chamberlain, "Physics of the Aurora and Airglow", 1961; Omholt, "The Optical
+// Aurora", 1971; the rayleigh, Hunten, Roach and Chamberlain 1956). Thin curtains hanging along the
+// magnetic field: vertical sheets a few hundred metres thick that run roughly east-west north of the
+// observer (+z), folded by slow waves and striped by field-aligned rays. A ray from the eye crosses
+// a sheet once (a few Newton steps on its fold); there it sees the sheet's emission at the
+// crossing's height times the path through the sheet, 1 / |n.d| of the path square to it (capped),
+// so a curtain seen edge-on brightens as real ones do. No march, so nothing aliases between steps.
+// The emission follows the height: the green oxygen line (557.7 nm) from a sharp lower border near
+// 100 km, falling upward; the red oxygen line (630 nm) above about 180 km, peaking near 230 km; a
+// thin purple lower border (N2+ 427.8 nm, N2 first positive bands) in bright curtains; and a broad
+// diffuse band in both lines beneath them. Brightness in kilorayleighs (1 kR of the green line is
+// 231 S10): curtains of 1.5 to 6 kR seen square on, a moderate display. The sky-view bake adds it
+// beyond the air with the airglow (nightSkyFlags bit 3), so the sky, the clouds' and the ground's
+// sky light and every ray that reads the LUT carry it, and clouds in front hide it. It is camera
+// relative, like the rest of the sky.
+//
+// Rainbow (physics: Descartes' bow and Alexander's dark band from geometric optics; Nussenzveig,
+// "The Theory of the Rainbow", Sci. Am. 1977; Lee and Fraser, "The Rainbow Bridge", 2001). The
+// light falling rain drops send toward each angle from the antisolar point, from a table
+// (sky_extras_table.slangh, built by tools/build_sky_extras.py from the dispersion of water): the
+// primary bow at about 42 degrees, the secondary at about 51, the dark band between and the
+// brighter sky inside the primary. It is lit by the sun (and the moons: moonbows) as their light
+// reaches the eye through the air, times the rain's lit opacity the host gives. The bow lies in the
+// rain, in front of the clouds: evalSkyRadiance adds it after the dome's clouds, and
+// numosApplyCloudComposite after the screen clouds on camera rays.
+//
+// Needs atmosphere_common.slangh and night_sky.slangh.
+
+#include "numos/lib/sky_extras_table.slangh"
+
+// ============================================================================
+// Aurora
+// ============================================================================
+
+// PCG hash (Jarzynski and Olano, JCGT 9(3), 2020) to [0, 1).
+float auroraHashUnit(uint v) {
+  const uint state = v * 747796405u + 2891336453u;
+  const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return float(((word >> 22u) ^ word) >> 8u) * (1.0f / 16777216.0f);
+}
+
+// Smooth 1D value noise in [0, 1].
+float auroraNoise(float x, uint seed) {
+  const float i = floor(x);
+  const float f = x - i;
+  const uint k = uint(int(i)) + seed * 7919u;
+  return lerp(auroraHashUnit(k), auroraHashUnit(k + 1u), f * f * (3.0f - 2.0f * f));
+}
+
+// Volume emission over its peak by height (km): the green line from a lower border near floorKm
+// (where the precipitating electrons stop), falling by e every 30 km above it.
+float auroraGreenProfile(float h, float floorKm) {
+  return smoothstep(floorKm - 6.0f, floorKm + 6.0f, h) * exp(-max(h - floorKm - 6.0f, 0.0f) / 30.0f);
+}
+
+// The red line: quenched by collisions below about 180 km, peaking near 230 km, a long tail upward.
+float auroraRedProfile(float h) {
+  return smoothstep(160.0f, 230.0f, h) * exp(-max(h - 230.0f, 0.0f) / 80.0f);
+}
+
+// The lower border: a thin layer just under the green line's floor.
+float auroraBorderProfile(float h, float floorKm) {
+  const float x = (h - floorKm + 4.0f) / 5.0f;
+  return exp(-x * x);
+}
+
+// A curtain's line on the ground plane: its distance north (km) at x km east, and its slope. An
+// arc of the auroral oval round a centre far to the north, folded by two travelling waves.
+// shape: x the arc's offset north at x = 0, y the fold amplitude (km), z the fold wavenumber
+// (1/km), w the curtain's phase seed.
+float auroraSheetNorth(float x, vec4 shape, float t, out float slope) {
+  const float kArcRadiusKm = 1800.0f;
+  const float p1 = shape.z * x + 0.017f * t + shape.w;
+  const float p2 = 2.7f * shape.z * x - 0.031f * t + 1.7f * shape.w;
+  slope = x / kArcRadiusKm + shape.y * (shape.z * cos(p1) + 0.35f * 2.7f * shape.z * cos(p2));
+  return shape.x + x * x / (2.0f * kArcRadiusKm) + shape.y * (sin(p1) + 0.35f * sin(p2));
+}
+
+// The curtains and the diffuse band toward dirYUp, in kR of each emission (x green, y red, z the
+// lower border), from an eye at eyeRadius km from the planet's centre.
+vec3 auroraKiloRayleighs(vec3 dirYUp, float eyeRadius, float t, AtmosphereArgs args) {
+  vec3 result = vec3(0.0f, 0.0f, 0.0f);
+  const float horizontal = length(dirYUp.xz);
+  if (horizontal > 1e-4f) {
+    const vec2 u = dirYUp.xz / horizontal;  // (east, north)
+    [loop]
+    for (uint i = 0u; i < 4u; ++i) {
+      // Offset north (km), fold amplitude (km), fold wavenumber, seed; and the peak brightness (kR).
+      const vec4 shape = i == 0u ? vec4(90.0f, 22.0f, 0.021f, 0.0f)
+                       : i == 1u ? vec4(230.0f, 35.0f, 0.012f, 2.1f)
+                       : i == 2u ? vec4(430.0f, 45.0f, 0.009f, 4.3f)
+                       :           vec4(-40.0f, 15.0f, 0.017f, 5.9f);
+      const float peak = i == 0u ? 4.0f : i == 1u ? 6.0f : i == 2u ? 3.0f : 1.5f;
+      if (abs(u.y) < 1e-3f) {
+        continue;
+      }
+      float s = shape.x / u.y;
+      if (s <= 0.0f) {
+        continue;
+      }
+      // Newton on f(s) = s u.north - north(s u.east).
+      float slope = 0.0f;
+      float residual = 1e9f;
+      for (uint k = 0u; k < 3u; ++k) {
+        const float north = auroraSheetNorth(s * u.x, shape, t, slope);
+        const float f = s * u.y - north;
+        const float fp = u.y - slope * u.x;
+        residual = f;
+        if (abs(fp) < 1e-3f) {
+          break;
+        }
+        s = clamp(s - f / fp, 0.0f, 2500.0f);
+      }
+      if (!(abs(residual) < 3.0f) || s <= 1.0f || s >= 2500.0f) {
+        continue;
+      }
+      const float along = s / horizontal;
+      const float h = sqrt(max(eyeRadius * eyeRadius + along * along + 2.0f * eyeRadius * along * dirYUp.y, 0.0f))
+                    - args.planetRadius;
+      if (h < 80.0f || h > 450.0f) {
+        continue;
+      }
+      const float x = s * u.x;
+      const uint seed = i + 1u;
+      // Rays: field-aligned stripes drifting along the curtain; its ends and its brightness along it
+      // from slower noise; the lower border wavers by a few km.
+      const float rays = auroraNoise(x / 7.0f + 0.45f * t, seed) * auroraNoise(x / 3.1f - 0.8f * t, seed + 11u);
+      const float body = smoothstep(0.25f, 0.75f, auroraNoise(x / 260.0f + 0.004f * t, seed + 23u));
+      const float pulse = 0.75f + 0.25f * sin(0.05f * t + 1.9f * float(i));
+      const float floorKm = 100.0f + 8.0f * auroraNoise(x / 45.0f + 0.01f * t, seed + 37u);
+      const float kR = peak * body * pulse * (0.3f + 1.4f * rays);
+      // The path through the sheet: 1 / |n.d|, the normal horizontal and square to the fold.
+      const vec2 n = normalize(vec2(-slope, 1.0f));
+      const float gain = min(1.0f / max(abs(n.x * dirYUp.x + n.y * dirYUp.z), 1e-3f), 10.0f);
+      const float g = kR * gain;
+      result += g * vec3(auroraGreenProfile(h, floorKm), 0.35f * auroraRedProfile(h),
+                         0.8f * smoothstep(2.0f, 6.0f, kR) * auroraBorderProfile(h, floorKm));
+    }
+  }
+  // The diffuse band: a broad glow in both lines along the oval, through shells at its heights (the
+  // path through each, so it brightens toward the horizon like the airglow).
+  const float r = args.planetRadius;
+  const float greenPath = nightSkyLengthInsideSphere(eyeRadius, dirYUp.y, r + 140.0f, 1e30f)
+                        - nightSkyLengthInsideSphere(eyeRadius, dirYUp.y, r + 100.0f, 1e30f);
+  const float redPath = nightSkyLengthInsideSphere(eyeRadius, dirYUp.y, r + 280.0f, 1e30f)
+                      - nightSkyLengthInsideSphere(eyeRadius, dirYUp.y, r + 200.0f, 1e30f);
+  const float b = eyeRadius * dirYUp.y;
+  const float tGreen = -b + sqrt(max(b * b - eyeRadius * eyeRadius + (r + 115.0f) * (r + 115.0f), 0.0f));
+  const float tRed = -b + sqrt(max(b * b - eyeRadius * eyeRadius + (r + 235.0f) * (r + 235.0f), 0.0f));
+  const float bandGreenX = (tGreen * dirYUp.z - 320.0f) / 260.0f;
+  const float bandRedX = (tRed * dirYUp.z - 380.0f) / 320.0f;
+  result += vec3(exp(-bandGreenX * bandGreenX) * greenPath / 40.0f,
+                 0.25f * exp(-bandRedX * bandRedX) * redPath / 80.0f, 0.0f);
+  return result;
+}
+
+// The aurora's radiance toward dirYUp before the air in front of it: physical x the night gain x
+// the pre-exposure (zodiacalLightScale carries kS10 and the gain, nightSkyIlluminance the
+// pre-exposure). Zero while args.auroraStrength is 0. Only the sky-view bake calls it, inside its
+// night block (nightSkyFlags bit 3), on rays that leave the planet.
+vec3 evalAuroraBeyondAir(vec3 dirYUp, float eyeRadius, AtmosphereArgs args) {
+  if (!(args.auroraStrength > 0.0f)) {
+    return vec3(0.0f, 0.0f, 0.0f);
+  }
+  const vec3 kR = auroraKiloRayleighs(dirYUp, eyeRadius, args.auroraTimeSeconds, args);
+  const vec3 s10 = kAuroraGreen * (kR.x * kAuroraGreenS10PerKR) + kAuroraRed * (kR.y * kAuroraRedS10PerKR)
+                 + kAuroraBorder * (kR.z * kAuroraBorderS10PerKR);
+  return s10 * args.nightSkyIlluminance * (args.zodiacalLightScale * args.auroraStrength);
+}
+
+// ============================================================================
+// Rainbow
+// ============================================================================
+
+// The table toward the direction whose cosine to the antisolar point is `cosine`; zero past its end.
+vec3 rainbowTableAt(float cosine) {
+  const float x = degrees(acos(clamp(cosine, -1.0f, 1.0f))) / kRainbowTableStepDeg;
+  if (x >= float(kRainbowTableSize - 1u)) {
+    return vec3(0.0f, 0.0f, 0.0f);
+  }
+  const uint i = uint(x);
+  return lerp(kRainbowTable[i], kRainbowTable[i + 1u], x - float(i));
+}
+
+bool rainbowActive(AtmosphereArgs args) {
+  return args.rainbowSunAmount > 0.0f || args.rainbowMoonAmount > 0.0f;
+}
+
+// The rainbow and the moonbows toward dirYUp: each light at the eye through the air (the analytic
+// transmittance, so no LUT is needed), times the table, times the rain's lit opacity
+// (rainbowSunAmount: the host's rain x Rainbow Brightness x the clouds' mean transmittance toward
+// the sun; rainbowMoonAmount the same for the moons). Pre-exposed radiance.
+vec3 evalRainbow(vec3 dirYUp, AtmosphereArgs args) {
+  vec3 radiance = vec3(0.0f, 0.0f, 0.0f);
+  if (args.rainbowSunAmount > 0.0f && args.sunDirection.y > -0.02f) {
+    radiance += args.sunIlluminance * getAtmosphericTransmittanceForDir(args.sunDirection, args)
+              * rainbowTableAt(-dot(dirYUp, args.sunDirection)) * args.rainbowSunAmount;
+  }
+  if (args.rainbowMoonAmount > 0.0f) {
+    for (uint i = 0u; i < MAX_MOONS; ++i) {
+      const MoonParams m = args.moons[i];
+      if (m.enabled > 0.5f && m.direction.y > -0.02f) {
+        radiance += m.illuminance * getAtmosphericTransmittanceForDir(m.direction, args)
+                  * rainbowTableAt(-dot(dirYUp, m.direction)) * args.rainbowMoonAmount;
+      }
+    }
+  }
+  return radiance;
+}

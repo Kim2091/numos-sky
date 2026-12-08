@@ -42,7 +42,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 235 + 7 * kMaxMoons);
+  CHECK(infos.size() == 244 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -1092,6 +1092,27 @@ static bool sameLight(Vector3 a, Vector3 b, float ratio) {
       && std::fabs(a.z - b.z * ratio) <= 1e-5f * std::fabs(b.z * ratio);
 }
 
+// The aurora and the rainbow are off until the host asks: the defaults leave their args at zero (so
+// Fallout 4 RTX and New Vegas RTX look unchanged), and the host's strength and rain turn them on.
+static void testAuroraRainbowDefaults() {
+  const Settings defaults;
+  const FrameOutputs base = nightFrame(defaults);
+  CHECK(base.args.auroraStrength == 0.0f);
+  CHECK(base.args.rainbowSunAmount == 0.0f && base.args.rainbowMoonAmount == 0.0f);
+  Settings s = defaults;
+  s.auroraEnable = true;
+  CHECK(nightFrame(s).args.auroraStrength == 0.0f);
+  s.auroraStrength = 1.0f;
+  CHECK(nightFrame(s).args.auroraStrength > 0.0f);
+  // By day (no night glow) the aurora stays off.
+  CHECK(nightFrame(s, 30.0f).args.auroraStrength == 0.0f);
+  s = defaults;
+  s.rainbowRain = 1.0f;
+  CHECK(nightFrame(s, 20.0f).args.rainbowSunAmount > 0.0f);
+  s.rainbowEnable = false;
+  CHECK(nightFrame(s, 20.0f).args.rainbowSunAmount == 0.0f);
+}
+
 // The night sky is lit by the reference sun: the default sun, whatever the sun's settings.
 static void testMoonReferenceSun() {
   const Settings defaults;
@@ -1396,6 +1417,7 @@ int main(int argc, char** argv) {
   testNightGain();
   testNightGains();
   testMoonReferenceSun();
+  testAuroraRainbowDefaults();
   testNightBrightness();
   if (argc > 1) {
     testConfigFile(argv[1]);

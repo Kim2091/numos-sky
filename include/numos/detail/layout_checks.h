@@ -196,11 +196,11 @@ static_assert(offsetof(AtmosphereArgs, apDebugRadianceScale) == 1428, "Atmospher
 static_assert(offsetof(AtmosphereArgs, apSkyHistoryWeightMin) == 1432, "AtmosphereArgs::apSkyHistoryWeightMin offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apSkyFilterRadius) == 1436, "AtmosphereArgs::apSkyFilterRadius offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, nightSkyIlluminance) == 1440, "AtmosphereArgs::nightSkyIlluminance offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padNightSky0) == 1452, "AtmosphereArgs::padNightSky0 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, auroraStrength) == 1452, "AtmosphereArgs::auroraStrength offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apLocalLightTileMaxCount) == 1456, "AtmosphereArgs::apLocalLightTileMaxCount offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apUpsampleDepthTolerance) == 1460, "AtmosphereArgs::apUpsampleDepthTolerance offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudTemporalInCloudMinFrames) == 1464, "AtmosphereArgs::cloudTemporalInCloudMinFrames offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padAp2) == 1468, "AtmosphereArgs::padAp2 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, auroraTimeSeconds) == 1468, "AtmosphereArgs::auroraTimeSeconds offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusEnable) == 1472, "AtmosphereArgs::cloudCirrusEnable offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusAltitude) == 1476, "AtmosphereArgs::cloudCirrusAltitude offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusCoverageMean) == 1480, "AtmosphereArgs::cloudCirrusCoverageMean offset differs from the shader");
@@ -219,8 +219,8 @@ static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowDirZ) == 1528, "Atmosphe
 static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowCenterX) == 1532, "AtmosphereArgs::cloudCirrusShadowCenterX offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowCenterZ) == 1536, "AtmosphereArgs::cloudCirrusShadowCenterZ offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusHaloStrength) == 1540, "AtmosphereArgs::cloudCirrusHaloStrength offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padCirrus1) == 1544, "AtmosphereArgs::padCirrus1 offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padCirrus2) == 1548, "AtmosphereArgs::padCirrus2 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, rainbowSunAmount) == 1544, "AtmosphereArgs::rainbowSunAmount offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, rainbowMoonAmount) == 1548, "AtmosphereArgs::rainbowMoonAmount offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintR) == 1552, "AtmosphereArgs::fogTintR offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintG) == 1556, "AtmosphereArgs::fogTintG offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintB) == 1560, "AtmosphereArgs::fogTintB offset differs from the shader");

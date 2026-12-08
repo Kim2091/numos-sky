@@ -60,6 +60,24 @@ of the disk's illuminance (sunlit part plus earthshine for a moon). It is spread
 
 **Limits.** Aerosol haze gets no separate peak: aerosols are ~0.1-1 um, so their diffraction is tens of degrees wide, which the air's Mie phase (Cornette-Shanks, in the sky-view LUT, around every disk) already holds. A real droplet size distribution washes the corona's rings out; the kernel has no rings, only the red outer edge.
 
+## Aurora and rainbow
+
+Two phenomena a host turns on with its own signals (`lib/sky_extras.slangh`). Both are off or neutral by default, so a host that sets nothing sees no change.
+
+**Aurora.** Thin curtains hanging along the magnetic field, north of the observer (+Z of the sky's frame), folded by slow waves and striped by field-aligned rays.
+- Geometry: each of four curtains is a vertical sheet along a wavy east-west arc. A ray finds its crossing with a few Newton steps (no march, so nothing aliases), and the path through the sheet, 1 / |n.d| capped at 10, brightens curtains seen edge-on. A broad diffuse band glows beneath them.
+- Emission by height: the green oxygen line (557.7 nm) from a lower border near 100 km, the red line (630 nm) above ~180 km peaking near 230 km, and a thin purple lower border in bright curtains (Chamberlain 1961; Omholt 1971).
+- Brightness: in kilorayleighs (1 kR of the green line is 231 S10): curtains of 1.5 to 6 kR face on, a moderate display. It is lit like the airglow (reference sun, Night Gain).
+- Where: the sky-view bake adds it beyond the air, only while the night glow is on (`nightSkyFlags` bit 3). Everything that reads the sky-view LUT carries it: the sky, reflections, the clouds' and the ground's sky light. Clouds in front hide it; twilight and moonlight wash it out on their own.
+- Host: set `auroraEnable` and drive `auroraStrength` (0..1) from your own idea of where and when it is active (a cold region, a weather state, a story beat). NUMOS applies no fades of its own beyond the dark gate.
+- While it animates the sky view re-bakes about 15 times a second (its clock is quantised to 1/15 s in the LUT cache key, and the strength to 1/32 stop). Aurora Speed 0 holds it still.
+
+**Rainbow.** The light falling drops send toward each angle from the antisolar point, from a table built by `tools/build_sky_extras.py` (`sky_extras_table.slangh`): geometric optics through a water drop with the dispersion of water, Fresnel for both polarisations, the sun's disc and a 0.3 deg blur for the drop sizes, integrated over a 5778 K spectrum to linear sRGB.
+- It gives the primary near 42 deg (red outside), the secondary near 51 deg (reversed, ~7x fainter), Alexander's dark band between them, and the brighter sky inside the primary.
+- Lit by the sun as its light reaches the eye through the air, and by each enabled moon (moonbows), times the rain's lit opacity: `0.5 x rainbowRain x rainbowBrightness`, less under a closed cloud deck. So it only shows with the light source low and behind the viewer.
+- Where: drawn in the rain, in front of the clouds: `evalSkyRadiance` adds it after the dome clouds (reflections, and camera rays without the RT cloud render), and `numosApplyCloudComposite` after the screen clouds on camera rays. It is never baked into a LUT. It is not drawn over terrain.
+- Host: set `rainbowRain` (0..1) from your own precipitation, ideally held for a few minutes after the rain stops so a bow shows as the shower moves off. NUMOS has no rain of its own.
+
 ## Customising the night sky per game
 
 - **Game moons.** `rtx.atmosphere.moon<N>.*` places extra moons (four slots in all, the real moon taking one) by elevation and rotation, with a drawn size and an albedo tint. Phase, brightness and the light they cast follow from the sun geometry, exactly as for the real moon. Turn off `realMoonEnabled` for a game that has its own single moon. A game whose moon keeps its own phase calendar (rather than its place relative to the sun; a moon overhead at every midnight would otherwise always be full) sets `moon<N>.phase` (0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter): the light, earthshine and the lit limb (west while waxing) then follow that phase, with no eclipse. Negative (the default) keeps the geometric phase.
@@ -93,6 +111,13 @@ of the disk's illuminance (sunlit part plus earthshine for a moon). It is spread
 | `rtx.atmosphere.starGainStops` | 0 | the stars and Milky Way and their light, in stops on top of Night Gain |
 | `rtx.atmosphere.moonlightGainStops` | 0 | the moons' light, discs and the sky they light, in stops on top of Night Gain |
 | `rtx.atmosphere.moonDiscGainStops` | 0 | the drawn moon discs only, in stops on top of the moonlight |
+| `rtx.atmosphere.auroraEnable` | false | draw the aurora where `auroraStrength` says it is active |
+| `rtx.atmosphere.auroraStrength` | 0 | host signal: how active the aurora is now (0..1); not in seeds |
+| `rtx.atmosphere.auroraBrightness` | 1 | multiplier on its physical brightness (1 = a moderate display) |
+| `rtx.atmosphere.auroraSpeed` | 1 | how fast the curtains fold and the rays drift; 0 holds it still |
+| `rtx.atmosphere.rainbowEnable` | true | draw rainbows and moonbows where `rainbowRain` says there is rain |
+| `rtx.atmosphere.rainbowRain` | 0 | host signal: sunlit rain in the air (0..1); not in seeds |
+| `rtx.atmosphere.rainbowBrightness` | 1 | multiplier on the bow's physical brightness |
 
 With a hand-placed sun (no time cycle), the sky turns rigidly around it: the frame puts the sun's catalogue position for the date exactly on the drawn sun (`celestial::alignedFrame`). The moon's place and phase therefore always agree with the sun on screen.
 
@@ -106,6 +131,8 @@ The old `moonNeeStrength`, `moonAtmosphericCouplingStrength`, `nightSkyBrightnes
 
 - **Sky-view bake.** At night it adds one transmittance tap per sample, plus the airglow and zodiacal terms per texel. It re-bakes only when the sun, the moons or the celestial frame move a quantisation step.
 - **Per sky pixel.** Stars cost one cube-map cell (a few candidates on average) and the Milky Way four texel loads. A moon costs eight texel loads, and only inside its disk.
+- **Aurora.** In the sky-view bake only: four curtains of three Newton steps and a few noise taps per texel, while it is on and at night. Estimated under 0.01 ms per bake; the bake runs about 15 times a second while it animates.
+- **Rainbow.** One table lookup and one transmittance tap per sky pixel (per enabled moon too), only while `rainbowRain` > 0. Estimated under 0.01 ms at 1080p.
 - **Clouds.** They are lit by the moon through the sun's own path: `getCloudArgs` swaps the key light once the sun can no longer reach any visible cloud. That costs nothing extra.
 
 Not measured yet on a free GPU; the whole of NUMOS has a 2 ms target at 1080p.
@@ -116,3 +143,4 @@ Not measured yet on a free GPU; the whole of NUMOS has a 2 ms target at 1080p.
 - The moon's relief tilts its shading normal; it does not cast shadows near the terminator.
 - The night glow on the air uses one isotropic, hemisphere-averaged source with about two air masses of extinction, and no multiple scattering of its own.
 - Starlight scattered toward the eye comes from the same average; individual bright stars do not light the air.
+- The aurora follows the camera like the rest of the sky, has a fixed set of curtain shapes, and its clock wraps hourly (a jump once an hour). The rainbow assumes rain fills the view out to the sky; it is not drawn on terrain or in front of near geometry.
