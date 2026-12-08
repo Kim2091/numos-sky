@@ -1,3 +1,4 @@
+#define STRIPE_TEST 5
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
@@ -1168,6 +1169,7 @@ bool integrateCloudSample(float tSampleKm,
                                                             samplePos, hf, args);
       tauAbove = vertical.x * args.cloudDensity;
       tauBelow = vertical.y * args.cloudDensity;
+      if (STRIPE_TEST == 5) { tauAbove = 2.0f; tauBelow = 2.0f; }
     } else
 #endif
     if (!slab.primary) {
@@ -1212,7 +1214,9 @@ bool integrateCloudSample(float tSampleKm,
         dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, 0, kCloudSunDetailKm,
                                            kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
-        const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, kCloudSunDetailKm, args);
+        vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, kCloudSunDetailKm, args);
+        if (STRIPE_TEST == 3) { far = vec2(0.0f); }
+        if (STRIPE_TEST == 4) { dSun = 0.0f; dSunSoft = 0.0f; }
         dSun += far.x;
         dSunSoft += far.y;
       }
@@ -1245,6 +1249,8 @@ bool integrateCloudSample(float tSampleKm,
                                                          typeLocal, coverageLocal, ctx, slab, args, softUnused);
       tauSunward = (nearSun + max(cNearSun - cFarSun, 0.0f)) * args.cloudDensity;
       tauAntiSunward = (nearAnti + max(cFarAnti - cNearAnti, 0.0f)) * args.cloudDensity;
+      if (STRIPE_TEST == 1) { tauSunward = nearSun * args.cloudDensity; tauAntiSunward = nearAnti * args.cloudDensity; }
+      if (STRIPE_TEST == 2) { tauSunward = 0.0f; tauAntiSunward = 0.0f; }
     } else
 #endif
     {
