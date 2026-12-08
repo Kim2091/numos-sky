@@ -9,7 +9,7 @@
 //   numos_viewer [--conf rtx.conf] [--sun-elevation deg] [--sun-azimuth deg] [--yaw deg] [--pitch deg]
 //                [--eye-height m] [--width w] [--height h] [--frames n] [--exposure e]
 //                [--set key=value]... [--fov-y DEG] [--accumulate n] [--secondary-sky] [--timings] [--out file.ppm]
-//                [--night-sky dir] [--no-ground] [--sky-ambient-check n]
+//                [--night-sky dir] [--no-ground] [--markers] [--sky-ambient-check n]
 //                [--light x,y,z,r,g,b,radius]...   (sphere light in metres, radiance in viewer units)
 //                [--weather Preset] [--lightning-at frame]... [--lightning-pos x,y,z]  (strike there, metres)
 //                [--sequence-dir dir] [--sequence-every n]  (also write every nth frame as dir/fNNNNN.ppm)
@@ -367,6 +367,8 @@ int main(int argc, char** argv) try {
       const FrameOutputs& outs0 = renderer.outputs();
       ViewerFrameParams vp;
       vp.noGround = opt.noGround;
+      vp.markers = opt.markers;
+      vp.markerYawDeg = opt.yaw;
       vp.exposure = opt.exposure;
       vp.frameIdx = frame;
       vp.width = opt.width;

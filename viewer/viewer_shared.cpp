@@ -102,6 +102,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--night-sky") o.nightSky = next();
     else if (a == "--validate") o.validate = true;
     else if (a == "--no-ground") o.noGround = true;
+    else if (a == "--markers") o.markers = true;
     else if (a == "--weather") o.weather = next();
     else if (a == "--weather-to") o.weatherTo = next();
     else if (a == "--weather-seconds") o.weatherSeconds = std::stof(next());
@@ -220,6 +221,8 @@ ViewerArgs makeViewerArgs(const FrameOutputs& outs0, const ViewerFrameParams& p)
   va.groundAlbedo = p.groundAlbedo;
   // No ground lifts the plane out of reach above the camera, so the depth pass misses everywhere.
   va.groundHeight = p.noGround ? 1e30f : 0.0f;
+  va.markers = p.markers ? 1u : 0u;
+  va.markerYaw = p.markerYawDeg * 0.017453293f;
   va.sunRadiance = outs0.lights[FrameOutputs::kSunLight].radiance;
   va.missLinearViewZ = kMissLinearViewZ;
   va.sunDirection = outs0.lights[FrameOutputs::kSunLight].direction;

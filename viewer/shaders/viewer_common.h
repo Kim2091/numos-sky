@@ -27,11 +27,11 @@ struct ViewerArgs {
   vec3  moonRadiance;       // the brightest active moon light, FrameOutputs::lights[kFirstMoonLight + i]
   uint  skyAmbientCheck;   // --sky-ambient-check: 0 off; 1-3 write a diagnostic (viewer_composite)
   vec3  moonDirection;      // its propagation direction
-  float pad2;
+  float markerYaw;          // --markers: the start yaw in radians (viewer_scene.h)
   vec3  flashPosition;      // FrameOutputs::lights[kLightningLight], a sphere light (render space)
   float flashRadius;
   vec3  flashRadiance;      // 0 while there is no flash
-  float pad3;
+  uint  markers;            // 1: distance-marker pillars (viewer_scene.h)
 };
 
 NUMOS_SHARED_END

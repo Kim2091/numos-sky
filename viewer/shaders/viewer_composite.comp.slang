@@ -7,7 +7,7 @@
 //   ground         -> sun * cloud ground shadow + sky irradiance (evalSkyRadiance over the upper
 //                     hemisphere, clouds from the secondary dome LUT)
 //   both           -> cloud composite, then aerial perspective, then a simple tonemap into RGBA8.
-#include "viewer_common.h"
+#include "viewer_scene.h"
 
 // ---- NUMOS host-API globals (names fixed by numos_host.slangh) ----
 layout(binding = VIEWER_TRANSMITTANCE_LUT)       Texture2D AtmosphereTransmittanceLut;
@@ -179,7 +179,12 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
   {
     viewDistance = viewZ / max(abs(ray.viewDirection.z), 1e-6f);
     const vec3 position = origin + ray.worldDirection * viewDistance;
-    const vec3 normal = groundNormal;
+    // The surface the depth pass hit: the ground or a distance marker.
+    const ViewerHit hit = viewerTraceScene(viewer, origin, ray.worldDirection);
+    const vec3 normal = hit.normal;
+    const vec3 albedo = hit.albedo;
+    // The sky irradiance is gathered for the ground; a wall sees half the sky (and no ground bounce here).
+    const float skyView = 0.5f + 0.5f * dot(normal, groundNormal);
     const vec3 toSun = -viewer.sunDirection;
 
     // Sun and moon, shadowed by the clouds as a host does for lights NUMOS marks cloudShadowed.
@@ -199,7 +204,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
                       + viewer.moonRadiance * kPi * saturate(dot(normal, toMoon)) * moonCloudT;
 
     // Lambertian: radiance = albedo / pi * (sun irradiance + sky irradiance).
-    radiance = viewer.groundAlbedo * (direct + skyIrradiance) / kPi;
+    radiance = albedo * (direct + skyIrradiance * skyView) / kPi;
 
     // The lightning flash: NUMOS's sphere light, unshadowed (it is not cloudShadowed). Irradiance
     // pi L r^2 cos / d^2.
@@ -209,7 +214,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
       const float r2 = viewer.flashRadius * viewer.flashRadius;
       const float d2 = max(dot(toFlash, toFlash), r2);
       const float cosine = saturate(dot(normal, toFlash) * rsqrt(d2));
-      radiance += viewer.groundAlbedo * viewer.flashRadiance * (r2 / d2 * cosine);
+      radiance += albedo * viewer.flashRadiance * (r2 / d2 * cosine);
     }
   }
 
