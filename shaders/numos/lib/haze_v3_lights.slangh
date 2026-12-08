@@ -337,7 +337,7 @@ vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<
       HazeMedium m = hazeMedium(p, args);
       const float forward = t * forwardPerDistance;
       // The froxels' band limit, so the glow and the froxels it hands over to see the same fog.
-      const float roll = hazeRollFactor(p, hazeFroxelWidthAt(t, args), forward, args);
+      const float roll = hazeRollFactor(p, m.fogAltitudeKm, hazeFroxelWidthAt(t, args), forward, args);
       m.fogScattering *= roll;
       const float tKm = numosWorldToAirKm(t, args);
       const float dsKm = numosWorldToAirKm(hh / (cosTheta * cosTheta) * dTheta, args);

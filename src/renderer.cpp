@@ -1404,7 +1404,15 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // Rolling fog: the wind's displacement (advanceHazeRolling) and a fade over the last fifth of the range.
     args.hazeRollTurbulence = std::clamp(m_settings.hazeRollTurbulence, 0.0f, 1.0f);
     args.hazeRollPatchiness = std::clamp(m_settings.hazeRollPatchiness, 0.0f, 1.0f);
-    args.hazeRollFeatureKm = std::max(m_settings.hazeRollFeatureMeters, 1.0f) * 0.001f;
+    // The feature size: the user's, or sized from the fog so a bank (8x and 4x the feature) spans two thirds
+    // and one third of the visibility, and no more than the same share of the froxel range.
+    if (m_settings.hazeRollFeatureMeters > 0.0f) {
+      args.hazeRollFeatureKm = std::max(m_settings.hazeRollFeatureMeters, 1.0f) * 0.001f;
+    } else {
+      const float rangeKm = std::max(m_settings.aerialPerspectiveFroxelRangeMeters, 1.0f) * 0.001f;
+      const float visibilityKm = args.fogExtinctionPerKm > 0.0f ? 3.912f / args.fogExtinctionPerKm : rangeKm;
+      args.hazeRollFeatureKm = std::clamp(visibilityKm / 12.0f, 0.002f, std::max(rangeKm / 12.0f, 0.002f));
+    }
     args.hazeRollFadeStart = 0.8f * args.apFroxelRange;
     args.hazeRollOffsetX = static_cast<float>(m_hazeRollOffsetKm[0]);
     args.hazeRollOffsetY = static_cast<float>(m_hazeRollOffsetKm[1]);
