@@ -467,7 +467,7 @@ vec3 evalAtmosphereRadiance(
 
   t0 = max(0.0f, t0);
   // A ray that reaches the planet stops at its surface: this is the air in front of the ground.
-  // evalSkyRadiance adds the lit ground itself (evalSkyGroundRadiance), seen through that air.
+  // The clouds' aerial perspective reads it. evalSkyRadiance shows the horizon in its place.
   const bool entersGround = hitsPlanet && tPlanet1 > 0.0f
     && dot(rayDir, rayOrigin - planetCenter) < 0.0f;
   if (entersGround) {
@@ -847,22 +847,78 @@ vec3 sampleSkyAmbientForVolume(vec3 dirYUp,
   return skyRadiance * lerp(1.0f, cloud.a, strength) + cloud.rgb * strength;
 }
 
+// The sky-view LUT's texture coordinate for a Y-up direction: azimuth in U, and elevation encoded
+// as sqrt(|el| / (pi / 2)) in V, which puts most texels near the horizon where the colour changes
+// fastest (sky_view_lut.comp.slang bakes the inverse).
+vec2 skyViewLutUv(vec3 dirYUp) {
+  const float elevation = asin(clamp(dirYUp.y, -1.0f, 1.0f));
+  float azimuth = atan2(dirYUp.z, dirYUp.x);
+  if (azimuth < 0.0f) {
+    azimuth += 2.0f * kPi;
+  }
+  const float elevV = sign(elevation) * sqrt(abs(elevation) / (kPi * 0.5f)) * 0.5f + 0.5f;
+  return vec2(azimuth / (2.0f * kPi), elevV);
+}
+
 // The clear sky's radiance for a ray that missed the scene, from the full-sphere sky-view LUT
 // (sky_view_lut.comp.slang). Unlike sampleSkyAmbientForVolume it covers the lower hemisphere too
 // and has no clouds. dirYUp must be normalized and Y-up.
 vec3 sampleSkyViewLutForRay(vec3 dirYUp,
                             Texture2D<float4> skyViewLut,
                             SamplerState lutSampler) {
-  // The bake's parameterization: azimuth in U, and elevation encoded as sqrt(|el| / (pi / 2)),
-  // which puts most texels near the horizon where the colour changes fastest.
-  float elevation = asin(clamp(dirYUp.y, -1.0f, 1.0f));
-  float azimuth = atan2(dirYUp.z, dirYUp.x);
-  if (azimuth < 0.0f) azimuth += 2.0f * kPi;
-  float elevSign = sign(elevation);
-  float elevV = elevSign * sqrt(abs(elevation) / (kPi * 0.5f)) * 0.5f + 0.5f;
-  vec2 uv = vec2(azimuth / (2.0f * kPi), elevV);
+  return sampleAzimuthWrappedLut(skyViewLut, lutSampler, skyViewLutUv(dirYUp), 0.0f).rgb;
+}
 
-  return sampleAzimuthWrappedLut(skyViewLut, lutSampler, uv, 0.0f).rgb;
+// The cosine of the eye's horizon below the local horizontal: the edge of the planet seen from
+// args.cameraAltitudeKm. It is 0 at the ground and falls as the eye rises.
+float skyHorizonMu(AtmosphereArgs args) {
+  const float eyeRadius = args.planetRadius + max(args.cameraAltitudeKm, 0.0f);
+  return -sqrt(max(1.0f - (args.planetRadius / eyeRadius) * (args.planetRadius / eyeRadius), 0.0f));
+}
+
+// How far below the eye's horizon, in radians, the continued horizon takes to fade from its own
+// azimuth's colour to the horizon's average colour.
+static const float kSkyBelowHorizonFade = 0.2f;
+
+// sampleSkyViewLutForRay for the visible sky.
+// A direction below the eye's horizon (horizonMu, from skyHorizonMu) gets the horizon's colour,
+// because the LUT's rows below the horizon hold only the dark air in front of a ground NUMOS does not
+// draw. A ray that passes the edge of a game's terrain then meets the horizon haze.
+// Just below the horizon the colour is that of the horizon at the ray's own azimuth, so the two meet
+// without a seam. Further down it fades to the average over all azimuths, or the sun's glow on the
+// horizon would hang down below it as a vertical band.
+// The taps stay on the first row whose texel centre lies above the horizon, so the bilinear filter
+// never blends in the rows below it.
+vec3 sampleSkyViewLutAboveHorizon(vec3 dirYUp,
+                                  float horizonMu,
+                                  Texture2D<float4> skyViewLut,
+                                  SamplerState lutSampler) {
+  uint width, height, levels;
+  skyViewLut.GetDimensions(0u, width, height, levels);
+  const float rows = float(max(height, 1u));
+  const float horizonV = skyViewLutUv(vec3(sqrt(max(1.0f - horizonMu * horizonMu, 0.0f)), horizonMu, 0.0f)).y;
+  const float firstRowAbove = floor(horizonV * rows - 0.5f) + 1.0f;
+
+  const float horizonRowV = (firstRowAbove + 0.5f) / rows;
+
+  vec2 uv = skyViewLutUv(dirYUp);
+  if (uv.y >= horizonRowV) {
+    return sampleAzimuthWrappedLut(skyViewLut, lutSampler, uv, 0.0f).rgb;
+  }
+  uv.y = horizonRowV;
+  const vec3 ownAzimuth = sampleAzimuthWrappedLut(skyViewLut, lutSampler, uv, 0.0f).rgb;
+
+  const float depthBelow = asin(clamp(horizonMu, -1.0f, 1.0f)) - asin(clamp(dirYUp.y, -1.0f, 1.0f));
+  const float fade = smoothstep(0.0f, kSkyBelowHorizonFade, depthBelow);
+  if (fade <= 0.0f) {
+    return ownAzimuth;
+  }
+  vec3 average = vec3(0.0f);
+  [unroll]
+  for (int i = 0; i < 16; ++i) {
+    average += sampleAzimuthWrappedLut(skyViewLut, lutSampler, vec2((float(i) + 0.5f) / 16.0f, horizonRowV), 0.0f).rgb;
+  }
+  return lerp(ownAzimuth, average * (1.0f / 16.0f), fade);
 }
 
 // 1. Analytical Ground Reflection (Replaces LUT-based version)
