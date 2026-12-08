@@ -72,7 +72,7 @@ Two phenomena a host turns on with its own signals (`lib/sky_extras.slangh`). Bo
 - Host: set `auroraEnable` and drive `auroraStrength` (0..1) from your own idea of where and when it is active (a cold region, a weather state, a story beat). NUMOS applies no fades of its own beyond the dark gate.
 - While it animates the sky view re-bakes about 15 times a second (its clock is quantised to 1/15 s in the LUT cache key, and the strength to 1/32 stop). Aurora Speed 0 holds it still.
 
-**Rainbow.** The light falling drops send toward each angle from the antisolar point, from a table built by `tools/build_sky_extras.py` (`sky_extras_table.slangh`): geometric optics through a water drop with the dispersion of water, Fresnel for both polarisations, the sun's disc and a 0.3 deg blur for the drop sizes, integrated over a 5778 K spectrum to linear sRGB.
+**Rainbow.** The light falling drops send toward each angle from the antisolar point, from a table built by `tools/build_sky_extras.py` (`sky_extras_table.slangh`): geometric optics through a water drop with the dispersion of water, Fresnel for both polarisations, the sun's disc and a 0.3 deg blur for the drop sizes, integrated over a 5778 K spectrum to linear sRGB. The shader evaluates a fit to that table, nine split Gaussians per channel (largest error about 1 % of each channel's peak), not the table itself: a runtime-indexed constant array would sit in per-thread local memory on NVIDIA and slow every shader that includes it.
 - It gives the primary near 42 deg (red outside), the secondary near 51 deg (reversed, ~7x fainter), Alexander's dark band between them, and the brighter sky inside the primary.
 - Lit by the sun as its light reaches the eye through the air, and by each enabled moon (moonbows), times the rain's lit opacity: `0.5 x rainbowRain x rainbowBrightness`, less under a closed cloud deck. So it only shows with the light source low and behind the viewer.
 - Where: drawn in the rain, in front of the clouds: `evalSkyRadiance` adds it after the dome clouds (reflections, and camera rays without the RT cloud render), and `numosApplyCloudComposite` after the screen clouds on camera rays. It is never baked into a LUT. It is not drawn over terrain.
@@ -132,7 +132,7 @@ The old `moonNeeStrength`, `moonAtmosphericCouplingStrength`, `nightSkyBrightnes
 - **Sky-view bake.** At night it adds one transmittance tap per sample, plus the airglow and zodiacal terms per texel. It re-bakes only when the sun, the moons or the celestial frame move a quantisation step.
 - **Per sky pixel.** Stars cost one cube-map cell (a few candidates on average) and the Milky Way four texel loads. A moon costs eight texel loads, and only inside its disk.
 - **Aurora.** In the sky-view bake only: four curtains of twelve false-position steps and a few noise taps per texel, while it is on and at night. Estimated under 0.01 ms per bake; the bake runs about 15 times a second while it animates.
-- **Rainbow.** One table lookup and one transmittance tap per sky pixel (per enabled moon too), only while `rainbowRain` > 0. Estimated under 0.01 ms at 1080p.
+- **Rainbow.** Nine split Gaussians (27 exp2) and one transmittance tap per sky pixel (per enabled moon too), only while `rainbowRain` > 0. Estimated under 0.01 ms at 1080p.
 - **Clouds.** They are lit by the moon through the sun's own path: `getCloudArgs` swaps the key light once the sun can no longer reach any visible cloud. That costs nothing extra.
 
 Not measured yet on a free GPU; the whole of NUMOS has a 2 ms target at 1080p.

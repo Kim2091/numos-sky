@@ -28,7 +28,7 @@
 //
 // Rainbow (physics: Descartes' bow and Alexander's dark band from geometric optics; Nussenzveig,
 // "The Theory of the Rainbow", Sci. Am. 1977; Lee and Fraser, "The Rainbow Bridge", 2001). The
-// light falling rain drops send toward each angle from the antisolar point, from a table
+// light falling rain drops send toward each angle from the antisolar point, from a fit to a table
 // (sky_extras_table.slangh, built by tools/build_sky_extras.py from the dispersion of water): the
 // primary bow at about 42 degrees, the secondary at about 51, the dark band between and the
 // brighter sky inside the primary. It is lit by the sun (and the moons: moonbows) as their light
@@ -244,14 +244,15 @@ vec3 evalAuroraBeyondAir(vec3 dirYUp, float eyeRadius, AtmosphereArgs args) {
 // Rainbow
 // ============================================================================
 
-// The table toward the direction whose cosine to the antisolar point is `cosine`; zero past its end.
+// The dispersion toward the direction whose cosine to the antisolar point is `cosine`; zero past
+// the table's end. A fit, not a table lookup: a runtime-indexed constant array lands in per-thread
+// local memory on NVIDIA, which every shader that includes this file would pay for.
 vec3 rainbowTableAt(float cosine) {
-  const float x = degrees(acos(clamp(cosine, -1.0f, 1.0f))) / kRainbowTableStepDeg;
-  if (x >= float(kRainbowTableSize - 1u)) {
+  const float x = degrees(acos(clamp(cosine, -1.0f, 1.0f)));
+  if (x >= kRainbowMaxDeg) {
     return vec3(0.0f, 0.0f, 0.0f);
   }
-  const uint i = uint(x);
-  return lerp(kRainbowTable[i], kRainbowTable[i + 1u], x - float(i));
+  return rainbowDispersion(x);
 }
 
 bool rainbowActive(AtmosphereArgs args) {
