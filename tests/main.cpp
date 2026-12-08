@@ -42,7 +42,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 235 + 7 * kMaxMoons);
+  CHECK(infos.size() == 238 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -476,6 +476,7 @@ struct ScaledFrame {
 
 static ScaledFrame renderScaledScene(float k) {
   Settings s;
+  s.cloudRandomStart = false;  // both scales must see the same clouds
   s.unitsPerMeter = 10.0f;
   s.worldScale = k;
   s.hazeWorldScale = k;
