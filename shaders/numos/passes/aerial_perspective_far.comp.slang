@@ -10,12 +10,16 @@
 // sun transmittance, Psi_ms and the cloud-shadow hook. The scene, the fog and local lights belong
 // to the near field.
 //
+// Haze v3 also keeps, in the two alpha channels, the cloud shadow's running mean over the fog from the
+// camera, as the fog's diffused light and its beam weigh it (haze_v3.slangh, hazeFarFog). Legacy writes
+// what it always wrote there.
+//
 // One group per direction, its slices integrated front to back by a parallel scan
 // (aerial_perspective_scan.slangh) so slice k+1 is exactly slice k plus the segment between them; the
 // composite subtracts two slices of one column to get a segment, and that difference is only
 // meaningful if they come from one integration.
 
-#include "numos/lib/aerial_perspective.slangh"
+#include "numos/lib/haze_v3.slangh"
 #include "numos/lib/aerial_perspective_binding_indices.h"
 // 48 slices: one per lane.
 #define AP_SCAN_LANES 64u
@@ -82,6 +86,26 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
   vec3 localT[AP_SCAN_MAX_CHUNK];
   vec3 inScatter = vec3(0.0f);
   vec3 transmittance = vec3(1.0f);
+  // Haze v3: the cloud shadow summed over the fog's weight (hazeFarCloudShare; x: the beam's, y: the
+  // diffused light's), and that weight at the end of each slice.
+  const bool cloudMeans = args.apHazeMode != 0u;
+  const float beamRate = hazeFarBeamRate(dirYUp, args);
+  vec2 localCloud[AP_SCAN_MAX_CHUNK];
+  vec2 localShare[AP_SCAN_MAX_CHUNK];
+  vec2 cloudSum = vec2(0.0f);
+  float lastCloudT = 1.0f;
+  // The fog's shadow is read over the direction's whole texel, each step along the ray at the next of four
+  // points of it: a shaft of shadow is often narrower than a texel, and one ray per texel would turn the
+  // shafts into blotches.
+  static const vec2 kCloudTexelOffsets[4] = { vec2(-0.125f, -0.375f), vec2(0.375f, -0.125f),
+                                              vec2(-0.375f, 0.125f), vec2(0.125f, 0.375f) };
+  vec3 cloudDirWorld[4];
+  [unroll]
+  for (uint k = 0u; k < 4u; ++k) {
+    const vec2 texelUv = (vec2(threadId) + 0.5f + kCloudTexelOffsets[k]) / vec2(args.apFarSizeX, args.apFarSizeY);
+    cloudDirWorld[k] = normalize(atmosphereYUpToWorld(apFarUvToDirection(texelUv, args), args.isZUp != 0u,
+                                                      args.flipUpAxis != 0u));
+  }
   [unroll]
   for (uint c = 0u; c < AP_SCAN_MAX_CHUNK; ++c) {
     const uint slice = lane * chunk + c;
@@ -92,6 +116,9 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
       // its long far slices take more steps.
       const uint steps = args.apHazeMode != 0u ? kStepsPerSliceV3 : kStepsPerSlice;
       const float stepKm = (min(endKm, exitKm) - startKm) / float(steps);
+      vec2 share = cloudMeans
+        ? hazeFarCloudShare(beamRate, hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, min(startKm, exitKm), args))
+        : vec2(0.0f);
       if (stepKm > 0.0f) {
         for (uint i = 0u; i < steps; ++i) {
           const float midKm = startKm + (float(i) + 0.5f) * stepKm;
@@ -101,22 +128,48 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
                              1.0f, 1.0f, cloudT, vec3(0.0f), args,
                              transmittanceLutInput, multiscatteringLutInput, lutSampler,
                              inScatter, transmittance);
+          if (cloudMeans) {
+            const vec2 next = hazeFarCloudShare(
+              beamRate, hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, startKm + float(i + 1u) * stepKm, args));
+            const float texelCloudT = apCloudSunTransmittance(
+              args.cameraPosition + cloudDirWorld[(slice * steps + i) & 3u] * numosAirKmToWorld(midKm, args), args,
+              cloudShadowMap, cloudSampler);
+            cloudSum += texelCloudT * max(next - share, vec2(0.0f));
+            share = next;
+            lastCloudT = texelCloudT;
+          }
         }
       }
+      localShare[c] = share;
+    } else {
+      localShare[c] = vec2(0.0f);
     }
     localI[c] = inScatter;
     localT[c] = transmittance;
+    localCloud[c] = cloudSum;
   }
 
   vec3 prefixI, prefixT;
   apScanExclusive(lane, inScatter, transmittance, prefixI, prefixT);
+  vec3 prefixCloud = vec3(0.0f);
+  if (cloudMeans) {  // uniform over the group
+    vec3 unused;
+    apScanExclusive(lane, vec3(cloudSum, 0.0f), vec3(1.0f), prefixCloud, unused);
+  }
   [unroll]
   for (uint c = 0u; c < AP_SCAN_MAX_CHUNK; ++c) {
     const uint slice = lane * chunk + c;
     if (c < chunk && slice < slices) {
       const vec3 t = prefixT * localT[c];
-      farScatterOutput[uint3(threadId, slice)] = vec4(prefixI + prefixT * localI[c], dot(t, vec3(1.0f / 3.0f)));
-      farTransmittanceOutput[uint3(threadId, slice)] = vec4(t, 1.0f);
+      vec2 extra = vec2(1.0f, dot(t, vec3(1.0f / 3.0f)));  // (transmittance alpha, scatter alpha)
+      if (cloudMeans) {
+        const vec2 sum = prefixCloud.xy + localCloud[c];
+        const vec2 share = localShare[c];
+        extra = vec2(share.x > 1e-30f ? saturate(sum.x / share.x) : lastCloudT,
+                     share.y > 1e-30f ? saturate(sum.y / share.y) : lastCloudT);
+      }
+      farScatterOutput[uint3(threadId, slice)] = vec4(prefixI + prefixT * localI[c], extra.y);
+      farTransmittanceOutput[uint3(threadId, slice)] = vec4(t, extra.x);
     }
   }
 }

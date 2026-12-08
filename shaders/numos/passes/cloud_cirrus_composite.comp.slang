@@ -95,7 +95,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   }
   // numosApplyCloudComposite lays the height fog over a cloud it has a depth for. Where only cirrus
   // shows it has none, so the fog in front is applied here, from the near field's edge likewise.
-  if (args.fogExtinctionPerKm > 0.0f && depth.y <= 0.0f && distanceKm > 0.0f) {
+  // Under the v3 haze (hazeV3Active) the host composite fogs such a pixel itself, with the v3 far fog.
+  const bool hazeV3 = args.apHazeMode != 0u && args.apFroxelSizeX != 0u;
+  if (!hazeV3 && args.fogExtinctionPerKm > 0.0f && depth.y <= 0.0f && distanceKm > 0.0f) {
     const float distanceWorld = numosKmToWorld(distanceKm, args);
     const float nearEdgeWorld = min(args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f), distanceWorld);
     const float fogT = exp(-apFogOpticalDepth(viewDirYUp, nearEdgeWorld, distanceWorld, args));
