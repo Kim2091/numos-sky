@@ -72,3 +72,6 @@ NUMOS_SHARED_END
 #define VIEWER_AP_LIGHTS                  28
 #define VIEWER_AP_LIGHT_CLUSTERS          29
 #define VIEWER_AP_TILE_DEPTH              30
+#define VIEWER_HAZE_REFERENCE             31
+#define VIEWER_HAZE_SHAPING_ATLAS         32
+#define VIEWER_HAZE_SHAPING_SAMPLER       33

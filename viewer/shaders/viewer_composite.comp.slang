@@ -41,6 +41,9 @@ layout(binding = VIEWER_AP_LIGHTS)            StructuredBuffer<AerialPerspective
 layout(binding = VIEWER_AP_LIGHT_CLUSTERS)    StructuredBuffer<uint> apLightClusters;
 layout(binding = VIEWER_AP_TILE_DEPTH)        Texture2D<float> apTileDepth;
 layout(binding = VIEWER_AP_SAMPLER)           SamplerState apSampler;
+layout(binding = VIEWER_HAZE_REFERENCE)       Texture2D<float4> hazeReference;
+layout(binding = VIEWER_HAZE_SHAPING_ATLAS)   Texture2DArray<float4> hazeShapingAtlas;
+layout(binding = VIEWER_HAZE_SHAPING_SAMPLER) SamplerState hazeShapingSampler;
 layout(binding = VIEWER_CLOUD_RENDER)    Texture2D<float4> cloudRender;
 layout(binding = VIEWER_CLOUD_DEPTH)     Texture2D<float4> cloudDepth;
 layout(binding = VIEWER_LINEAR_VIEW_Z)   Texture2D<float> linearViewZ;
@@ -223,6 +226,17 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
                            foreground, 0.0f, false, cloudOverPixel);
 
   // After the clouds: the near field (lamp glow, shadowed air) is in front of them.
+  // TEST ONLY: haze v3 and reference modes take the runtime's v3 composite (glow, reference image).
+  if (args.apHazeMode != 0u)
+  {
+    vec3 airInScatter;
+    vec3 airTransmittance;
+    vec3 v3NearInScatter;
+    numosApplyHaze(camera, args, false, apNearScatter, hazeReference, true, apFarScatter, apFarTransmittance, apSampler,
+                   apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, pixel, miss, viewDistance,
+                   vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance, airInScatter, airTransmittance, v3NearInScatter);
+  }
+  else
   numosApplyAerialPerspective(camera, args, false, apNearScatter, apTileDepth, apFarScatter, apFarTransmittance, apFroxelAux,
                               apLights, apLightClusters, apSampler,
                               pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
