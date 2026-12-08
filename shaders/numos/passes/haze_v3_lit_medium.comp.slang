@@ -91,7 +91,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const HazeMedium m = hazeMediumFull(worldPos, hazeFroxelWidthAt(z * length(rayVector), args), z, hazeVolumes, args,
                                       excess);
   // Under a bank of rolling fog the light crosses a denser column.
-  const vec2 rollLight = hazeRollLight(worldPos, hazeFroxelWidthAt(z * length(rayVector), args), z, args);
+  const vec2 rollLight = hazeRollLight(worldPos, m.fogAltitudeKm, hazeFroxelWidthAt(z * length(rayVector), args), z, args);
   s_hazeSunColumnScale = rollLight.x;
   s_hazeLayerColumnScale = rollLight.y;
   const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);

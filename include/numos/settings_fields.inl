@@ -156,9 +156,9 @@ NUMOS_SETTING(float, hazeInteriorAmbient, 0.0f, "rtx.atmosphere.hazeInteriorAmbi
 NUMOS_SETTING(float, hazeRollTurbulence, 0.0f, "rtx.atmosphere.hazeRollTurbulence", 0.0f, 1.0f, 0,
   "v3 haze: rolling fog. How strongly the fog breaks into wisps that drift with the wind. The fog's mean density stays the same. 0 is an even fog.")
 NUMOS_SETTING(float, hazeRollPatchiness, 0.0f, "rtx.atmosphere.hazeRollPatchiness", 0.0f, 1.0f, 0,
-  "v3 haze: rolling fog. How strongly the fog gathers into banks with thinner air between them. The banks are eight times the wisps' size.")
-NUMOS_SETTING(float, hazeRollFeatureMeters, 40.0f, "rtx.atmosphere.hazeRollFeatureMeters", 1.0f, NUMOS_NO_MAX, 0,
-  "v3 haze: rolling fog. The size of the largest wisps, in meters. Detail smaller than the haze grid resolves near the camera fades out with distance instead of flickering.")
+  "v3 haze: rolling fog. How far the fog breaks into banks with clear air between them, and how much the banks' tops rise and fall. At 1 the gaps are clear and the banks twice as dense, so the fog's mean density at the ground stays the same while the view inside a bank is half the fog's visibility. The banks are eight times the wisps' size.")
+NUMOS_SETTING(float, hazeRollFeatureMeters, 0.0f, "rtx.atmosphere.hazeRollFeatureMeters", 0.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. The size of the largest wisps, in meters. 0 (the default) sizes them from the fog: a twelfth of its visibility, so a bank spans a third to two thirds of the visible range, and at most a twelfth of the haze grid's range. Any other value overrides that. Detail smaller than the haze grid resolves near the camera fades out with distance instead of flickering.")
 NUMOS_SETTING(float, hazeRollWindSpeed, 2.0f, "rtx.atmosphere.hazeRollWindSpeed", 0.0f, NUMOS_NO_MAX, 0,
   "v3 haze: rolling fog. How fast the wisps drift, in meters per second.")
 NUMOS_SETTING(float, hazeRollWindDirection, 45.0f, "rtx.atmosphere.hazeRollWindDirection", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
