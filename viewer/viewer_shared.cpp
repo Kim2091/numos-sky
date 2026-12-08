@@ -153,7 +153,8 @@ Settings startSettings(const Options& opt, SeedContents& seed) {
     const size_t n = applyConfig(settings, ss.str(), &explicitlySet);
     std::printf("loaded %zu NUMOS settings from %s\n", n, opt.conf.c_str());
   }
-  std::string overrides;
+  // Renders repeat exactly: the same clouds on every run unless --set turns the random start back on.
+  std::string overrides = "rtx.atmosphere.cloudRandomStart = False\n";
   if (!opt.seed.empty()) {
     std::string error;
     if (!decodeSeed(opt.seed, seed, &error)) {
@@ -163,7 +164,7 @@ Settings startSettings(const Options& opt, SeedContents& seed) {
     std::printf("seed: %s%s, %u unknown entries skipped\n", seed.hasWeather ? "weather, " : "",
                 seed.hasSimulation ? "clocks" : "no clocks", seed.unknownEntries);
   } else {
-    overrides = "rtx.atmosphere.timeCycleEnable = False\n";
+    overrides += "rtx.atmosphere.timeCycleEnable = False\n";
     overrides += "rtx.atmosphere.sunElevation = " + std::to_string(opt.sunElevation) + "\n";
     overrides += "rtx.atmosphere.sunRotation = " + std::to_string(opt.sunAzimuth) + "\n";
   }
