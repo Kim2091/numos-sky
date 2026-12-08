@@ -5,8 +5,15 @@
 #include "renderer_impl.h"
 
 #include <cstring>
+#include <random>
 
 namespace numos {
+
+namespace {
+
+constexpr float kCloudRandomStartRangeKm = 200.0f;
+
+}  // namespace
 
 Renderer::Renderer() : m_impl(std::make_unique<Impl>()) {}
 Renderer::~Renderer() = default;
@@ -44,6 +51,7 @@ SimulationState Renderer::simulationState() const {
 void Renderer::setSimulationState(const SimulationState& s) {
   m_impl->m_cloudAdvectOffset = Vector2(s.cloudAdvectOffset[0], s.cloudAdvectOffset[1]);
   m_impl->m_cloudEvolutionOffset = Vector3(s.cloudEvolutionOffset[0], s.cloudEvolutionOffset[1], 0.0f);
+  m_impl->m_cloudStartSettled = true;
   m_impl->m_timeOfDayHours = s.timeOfDayHours;
   // Mark the authored time as seen, or the next frame re-seeds the clock from it (advanceTimeCycle).
   m_impl->m_lastAuthoredTimeOfDayHours = m_impl->m_baseSettings.timeOfDayHours;
@@ -58,12 +66,30 @@ void Renderer::Impl::beginFrame(IGpu& gpu, const FrameInputs& inputs) {
     applyWeather(*inputs.weather, m_settings);
   }
   applyQualityLevel();
+  settleCloudStart();
   PassRecorder rec(gpu);
   updateFrame(rec, inputs.deltaSeconds);
   publishOutputs();
   m_outputs.skyViewSampler = sampler(gpu, Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   m_outputs.cloudNoiseSampler = sampler(gpu, Filter::Linear, Filter::Linear, AddressMode::Repeat, SamplerDesc::kLodClampNone);
   m_outputs.linearClampSampler = m_outputs.skyViewSampler;
+}
+
+// The drift and evolution clocks start anywhere in a range wide enough that two sessions share no clouds:
+// the cloud field repeats at a tile of about 12 km, broken up by hex tiles over a few tens of kilometres.
+// Positions stay within a few hundred kilometres, where a float still resolves a few centimetres.
+void Renderer::Impl::settleCloudStart() {
+  if (m_cloudStartSettled) {
+    return;
+  }
+  m_cloudStartSettled = true;
+  if (!m_settings.cloudRandomStart) {
+    return;
+  }
+  std::mt19937 rng(std::random_device {}());
+  std::uniform_real_distribution<float> place(-kCloudRandomStartRangeKm, kCloudRandomStartRangeKm);
+  m_cloudAdvectOffset = Vector2(place(rng), place(rng));
+  m_cloudEvolutionOffset = Vector3(place(rng), place(rng), 0.0f);
 }
 
 void Renderer::Impl::releaseGpuResources(IGpu& gpu) {
@@ -86,6 +112,10 @@ void Renderer::Impl::releaseGpuResources(IGpu& gpu) {
   // So does the measured ground (CPU-side and world-anchored); its probes in flight do not.
   fresh.m_groundField = std::move(m_groundField);
   fresh.m_groundClockSeconds = m_groundClockSeconds;
+  // The clouds keep their place: a device reset must not move or re-roll the sky.
+  fresh.m_cloudAdvectOffset = m_cloudAdvectOffset;
+  fresh.m_cloudEvolutionOffset = m_cloudEvolutionOffset;
+  fresh.m_cloudStartSettled = m_cloudStartSettled;
   *this = std::move(fresh);
 }
 

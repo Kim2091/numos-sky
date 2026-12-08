@@ -143,6 +143,7 @@ struct Renderer::Impl {
 
   AtmosphereArgs getAtmosphereArgs() const;
   void advanceCloudMotion(float dt);
+  void settleCloudStart();
   void advanceTimeCycle(float dt);
   void computeTimeCycleSunAngles(float timeOfDayHours, float& outElevationDeg, float& outAzimuthDeg) const;
   void resolveSunAngles(float& outElevationDeg, float& outAzimuthDeg) const;
@@ -539,6 +540,8 @@ struct Renderer::Impl {
   Vector2  m_cloudAdvectOffset     { 0.0f, 0.0f };
   Vector2  m_cloudAdvectStep       { 0.0f, 0.0f };  // this frame's advection, for reprojection
   Vector3  m_cloudEvolutionOffset  { 0.0f, 0.0f, 0.0f };
+  // Whether the clouds' starting place is settled: by Settings::cloudRandomStart on the first frame, or by a seed.
+  bool     m_cloudStartSettled     { false };
   float    m_cloudBoilPhase        { 0.0f };
 
   Vector3  m_lightningStrikePosKm       { 0.0f, 0.0f, 0.0f };

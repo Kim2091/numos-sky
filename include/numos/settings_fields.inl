@@ -257,6 +257,8 @@ NUMOS_SETTING(float, cloudWindSpeed, 0.02f, "rtx.atmosphere.cloudWindSpeed", NUM
   "How fast the clouds drift, in kilometers per second.")
 NUMOS_SETTING(float, cloudWindDirection, 45.0f, "rtx.atmosphere.cloudWindDirection", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The direction the clouds drift toward, in degrees (0 = +X, 90 = +Z).")
+NUMOS_SETTING(bool, cloudRandomStart, true, "rtx.atmosphere.cloudRandomStart", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Starts the clouds at a random place in their drift and evolution when the renderer starts, so each session opens on a different sky. Turn it off for identical clouds on every start, for example to compare captures. A seed with clocks sets the clouds' place either way.")
 NUMOS_SETTING(float, nubis3JitterAnimateKm, 1.0e9f, "rtx.atmosphere.nubis3JitterAnimateKm", 0.0f, NUMOS_NO_MAX, 0,
   "The distance, in kilometers, beyond which the cloud sampling noise stops changing every frame. By default it never stops. Lower values make distant cloud noise hold still on screen instead of shimmering.")
 NUMOS_SETTING(float, cloudEvolutionSpeed, 0.002f, "rtx.atmosphere.cloudEvolutionSpeed", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
