@@ -62,6 +62,7 @@ struct Options {
   std::string weatherTo;  // --weather-to Preset: blend toward it over --weather-seconds from frame 1
   float weatherSeconds = 1.0f;
   bool noGround = false;  // no ground plane: every ray misses, as a skybox with no terrain below it
+  bool markers = false;   // distance-marker pillars from 25 m to 3200 m (viewer_scene.h)
   uint32_t skyAmbientCheck = 0;  // --sky-ambient-check n: diagnostic output (viewer_composite.comp.slang)
   std::vector<uint32_t> lightningAt;  // --lightning-at f: force a strike at frame f (automatic strikes off)
   bool lightningAtPosition = false;   // --lightning-pos x,y,z: ... there (metres, render space)
@@ -116,6 +117,8 @@ constexpr float kMissLinearViewZ = 1e9f;
 
 struct ViewerFrameParams {
   bool     noGround = false;
+  bool     markers = false;      // ViewerArgs::markers
+  float    markerYawDeg = 0.0f;  // the start yaw the markers spread around
   float    exposure = 0.12f;      // physical exposure; the radiance scale is divided out here
   uint32_t frameIdx = 0;
   uint32_t width = 0, height = 0;
