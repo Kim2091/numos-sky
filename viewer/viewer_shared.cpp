@@ -95,6 +95,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--exposure") o.exposure = std::stof(next());
     else if (a == "--accumulate") o.accumulate = uint32_t(std::stoul(next()));
     else if (a == "--secondary-sky") o.secondarySky = true;
+    else if (a == "--interior") o.interior = true;
     else if (a == "--timings") o.timings = true;
     else if (a == "--out") o.out = next();
     else if (a == "--hdr-out") o.hdrOut = next();

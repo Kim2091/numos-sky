@@ -49,6 +49,7 @@ struct Options {
   uint32_t width = 1280, height = 720, frames = 48;
   float exposure = 0.12f;
   uint32_t accumulate = 0;  // average the last n frames in linear light (still-camera denoise)
+  bool interior = false;      // TEST ONLY: FrameInputs::interior
   bool secondarySky = false;  // sky through the secondary-ray path (reflection dome LUT)
   bool timings = false;  // print per-zone GPU times of the last frame
   std::vector<LocalLight> lights;

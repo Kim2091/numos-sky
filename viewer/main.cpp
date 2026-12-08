@@ -326,6 +326,7 @@ int main(int argc, char** argv) try {
       std::memcpy(in.viewToWorld, viewToWorld.m, sizeof(in.viewToWorld));
       std::memcpy(in.projectionToView, projectionToView.m, sizeof(in.projectionToView));
       in.zUp = false;
+      in.interior = opt.interior;
       in.hostUnitsPerMeter = 1.0f;  // viewer world units are metres
       blender.update(frame > 1 ? 1.0f / 60.0f : 0.0f);
       in.weather = useWeather ? &blender.current() : nullptr;
