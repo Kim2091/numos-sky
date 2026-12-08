@@ -196,6 +196,16 @@ vec3 apFogAlbedo(AtmosphereArgs args) {
   return args.fogAlbedo * vec3(args.fogTintR, args.fogTintG, args.fogTintB);
 }
 
+// fogNightFloor: the least radiance the fog gives off per unit of its opacity, in the fog tint, as a
+// share of the reference sun on a white surface. It stands in for the light a game's fog color shows
+// with no sun or moon (an emissive floor, not scattered light): the fog's source is the larger of its
+// lit source and this, so a lit fog brighter than the floor is unchanged. nightSkyIlluminance is the
+// reference sun x radianceScale whatever the hour, and unlike sunIlluminance it is never the moon.
+vec3 apFogFloorRadiance(AtmosphereArgs args) {
+  return args.fogNightFloor * vec3(args.fogTintR, args.fogTintG, args.fogTintB)
+       * (dot(args.nightSkyIlluminance, vec3(1.0f / 3.0f)) / kPi);
+}
+
 float apFogExtinctionAt(float altitudePhysKm, AtmosphereArgs args) {
   if (!(args.fogExtinctionPerKm > 0.0f)) {
     return 0.0f;
@@ -326,7 +336,8 @@ void apIntegrateSegment(vec3 worldPos, vec3 viewDirYUp, float lengthWorld, bool 
   const vec3 atmosphereSource = args.sunIlluminance
     * (sunLight * (m.atmosphere.rayleighScattering * phase.rayleigh + m.atmosphere.mieScattering * phase.mie)
        + multiScatter * m.atmosphere.scattering);
-  const vec3 fogSource = args.sunIlluminance * m.fogScattering * (sunLight * phase.fog + multiScatter);
+  const vec3 fogSource = max(args.sunIlluminance * m.fogScattering * (sunLight * phase.fog + multiScatter),
+                             m.fogExtinction * apFogFloorRadiance(args));
   const vec3 localSource = (m.atmosphere.scattering + m.fogScattering) * localRadiance;
 
   const float lengthKm = numosWorldToAirKm(lengthWorld, args);
@@ -426,8 +437,9 @@ vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> tr
                       * (apCloudShadowMean(args) * sunVisibility);
   const vec3 multiScatter = sampleMultiscatteringLut(multiscatteringLut, lutSampler, altitude, sunDir.y, args)
                           * (cloudDeckSkyKeepAt(altitude, args) * skyVisibility);
-  return apFogAlbedo(args) * args.sunIlluminance
-       * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + multiScatter);
+  return max(apFogAlbedo(args) * args.sunIlluminance
+             * (sunLight * hgPhase(dot(viewDirYUp, sunDir), args.fogAnisotropy) + multiScatter),
+             apFogFloorRadiance(args));
 }
 
 vec3 apFarFogRadiance(vec3 viewDirYUp, AtmosphereArgs args, Texture2D<float4> transmittanceLut,

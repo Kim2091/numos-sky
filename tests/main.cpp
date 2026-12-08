@@ -42,7 +42,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 235 + 7 * kMaxMoons);
+  CHECK(infos.size() == 238 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -1325,10 +1325,10 @@ static void testWeather() {
   CHECK(blender.current().cloudCoverageMean == weatherPreset(WeatherPreset::Overcast, base).cloudCoverageMean);
 
   // Every field names a float Settings field or a colour component (the X-lists would not compile
-  // otherwise) and is listed once: 28 scalars, then air and aerosol tint RGB.
+  // otherwise) and is listed once: 33 scalars, then air, aerosol and fog tint RGB.
   size_t n = 0;
   const WeatherFieldInfo* f = weatherFields(n);
-  CHECK(n == 38 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[37].member == &WeatherSnapshot::aerosolTintB);
+  CHECK(n == 42 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[41].member == &WeatherSnapshot::fogTintB);
 }
 
 // Seeds: a configuration, weather and simulation state survive the trip; damage is rejected.

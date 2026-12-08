@@ -1302,6 +1302,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.fogTintR = std::min(std::max(m_settings.fogTint.x, 0.0f), 1.0f);
     args.fogTintG = std::min(std::max(m_settings.fogTint.y, 0.0f), 1.0f);
     args.fogTintB = std::min(std::max(m_settings.fogTint.z, 0.0f), 1.0f);
+    args.fogNightFloor = std::min(std::max(m_settings.fogNightFloor, 0.0f), 1.0f);
     args.apFarCarryVisibility = m_settings.aerialPerspectiveFarCarryVisibility && m_settings.aerialPerspectiveSceneShadow ? 1u : 0u;
 
     // Local lights. The count is the single gate on the whole path; buildAerialPerspectiveLights

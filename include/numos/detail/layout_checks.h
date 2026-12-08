@@ -219,7 +219,7 @@ static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowDirZ) == 1528, "Atmosphe
 static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowCenterX) == 1532, "AtmosphereArgs::cloudCirrusShadowCenterX offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowCenterZ) == 1536, "AtmosphereArgs::cloudCirrusShadowCenterZ offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusHaloStrength) == 1540, "AtmosphereArgs::cloudCirrusHaloStrength offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padCirrus1) == 1544, "AtmosphereArgs::padCirrus1 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, fogNightFloor) == 1544, "AtmosphereArgs::fogNightFloor offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, padCirrus2) == 1548, "AtmosphereArgs::padCirrus2 offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintR) == 1552, "AtmosphereArgs::fogTintR offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintG) == 1556, "AtmosphereArgs::fogTintG offset differs from the shader");

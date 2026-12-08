@@ -60,6 +60,7 @@ namespace numos {
   X(fogHeightFalloffMeters,    WeatherFieldKind::Scalar,     "Fog height falloff (m)")       \
   X(fogBaseHeightMeters,       WeatherFieldKind::Scalar,     "Fog base (m)")                 \
   X(fogAlbedo,                 WeatherFieldKind::Scalar,     "Fog albedo")                   \
+  X(fogNightFloor,             WeatherFieldKind::Scalar,     "Fog night floor")              \
   X(lightningStrikesPerMinute, WeatherFieldKind::Scalar,     "Lightning (strikes/min)")        X(nubis3ErosionStrength,     WeatherFieldKind::Scalar,     "Detail erosion")                 X(cloudBodyBillowSizeKm,     WeatherFieldKind::Scalar,     "Billow size (km)")               X(cloudBodyBillowGain,       WeatherFieldKind::Scalar,     "Billow gain")                    X(cloudCurlStrengthKm,       WeatherFieldKind::Scalar,     "Detail curl (km)")               X(cloudDiffuseSunStrength,   WeatherFieldKind::Scalar,     "Diffuse sunlight")
 
   // Colour settings blend per channel: one scalar weather field per component (name, setting, component).

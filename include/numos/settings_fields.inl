@@ -125,6 +125,8 @@ NUMOS_SETTING(float, fogAlbedo, 0.9f, "rtx.atmosphere.fogAlbedo", 0.0f, 1.0f, 0,
   "The share of the height fog's dimming that is scattered light rather than absorbed light. Lower values give a darker, smokier fog.")
 NUMOS_SETTING(Vector3, fogTint, Vector3(1.0f, 1.0f, 1.0f), "rtx.atmosphere.fogTint", 0.0f, 1.0f, 0,
   "The height fog's color, as a tint on Fog Albedo per channel: the share of each color the fog scatters rather than absorbs. White is neutral fog. A tint toward a color keeps the fog's density and lets it scatter more of that color, for dust, smog or tinted mist. Each channel is from 0 to 1.")
+NUMOS_SETTING(float, fogNightFloor, 0.0f, "rtx.atmosphere.fogNightFloor", 0.0f, 1.0f, 0,
+  "The least light the height fog gives off, in the color of Fog Tint, as a share of a white surface's brightness under the full sun. The fog shows at least this bright however dark it gets, so a colored fog keeps its color at night, as a game's own fog color does. In daylight the fog is brighter than a small floor and it changes nothing. Try 0.0005 to 0.005. 0: off, the fog is lit only by the sun, moon and sky.")
 NUMOS_SETTING(float, fogAnisotropy, 0.3f, "rtx.atmosphere.fogAnisotropy", -0.95f, 0.95f, 0,
   "How strongly the height fog scatters light forward, from -0.95 to 0.95. Positive values brighten the fog toward the sun and around lamps. Water-droplet fog scatters strongly forward, smoke much less.")
 NUMOS_SETTING(float, aerialPerspectiveDepthRangeMeters, 32000.0f, "rtx.atmosphere.aerialPerspectiveDepthRangeMeters", 100.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,

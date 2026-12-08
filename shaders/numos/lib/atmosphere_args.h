@@ -427,7 +427,9 @@ struct AtmosphereArgs {
 
   float cloudCirrusShadowCenterZ;
   float cloudCirrusHaloStrength;   // the 22 degree halo; 0: none
-  float padCirrus1;
+  // rtx.atmosphere.fogNightFloor: the fog's least source radiance per unit of its extinction, in the
+  // fog tint, as a share of the reference sun on a white surface (nightSkyIlluminance / pi). Former padCirrus1.
+  float fogNightFloor;
   float padCirrus2;
 
   // Height fog colour: the fog's single-scattering albedo per channel is fogAlbedo times this tint.
