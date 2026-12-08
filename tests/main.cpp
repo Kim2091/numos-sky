@@ -1315,23 +1315,23 @@ static void testWeather() {
   CHECK(std::fabs(blendWeather(a, b, 0.5f).fogVisibilityMeters - 600.0f) < 1e-2f);
   CHECK(blendWeather(a, b, 0.0f).fogVisibilityMeters == 0.0f);
 
-  // Layer 2 fades in where Fog puts it: on through the transition, coverage from 0, and the fog
-  // bank's own height and depth from the first frame (not sweeping down from the settings' deck).
+  // Layer 2 fades in where Altostratus puts it: on through the transition, coverage from 0, and the
+  // sheet's own height and depth from the first frame (not sweeping down from the settings' deck).
   {
     const WeatherSnapshot fair = weatherPreset(WeatherPreset::Fair, base);
-    const WeatherSnapshot fog = weatherPreset(WeatherPreset::Fog, base);
-    CHECK(fair.cloudLayer2Enable == 0.0f && fog.cloudLayer2Enable == 1.0f && fog.cloudLayer2CoverageMean > 0.5f);
-    const WeatherSnapshot q = blendWeather(fair, fog, 0.25f);
+    const WeatherSnapshot deck = weatherPreset(WeatherPreset::Altostratus, base);
+    CHECK(fair.cloudLayer2Enable == 0.0f && deck.cloudLayer2Enable == 1.0f && deck.cloudLayer2CoverageMean > 0.5f);
+    const WeatherSnapshot q = blendWeather(fair, deck, 0.25f);
     CHECK(q.cloudLayer2Enable == 1.0f);
-    CHECK(std::fabs(q.cloudLayer2CoverageMean - 0.25f * fog.cloudLayer2CoverageMean) < 1e-6f);
-    CHECK(q.cloudLayer2BaseHeightMeters == fog.cloudLayer2BaseHeightMeters
-          && q.cloudLayer2DepthMeters == fog.cloudLayer2DepthMeters);
-    const WeatherSnapshot back = blendWeather(fog, fair, 0.75f);
-    CHECK(back.cloudLayer2Enable == 1.0f && back.cloudLayer2BaseHeightMeters == fog.cloudLayer2BaseHeightMeters);
-    CHECK(blendWeather(fog, fair, 1.0f).cloudLayer2Enable == 0.0f);
+    CHECK(std::fabs(q.cloudLayer2CoverageMean - 0.25f * deck.cloudLayer2CoverageMean) < 1e-6f);
+    CHECK(q.cloudLayer2BaseHeightMeters == deck.cloudLayer2BaseHeightMeters
+          && q.cloudLayer2DepthMeters == deck.cloudLayer2DepthMeters);
+    const WeatherSnapshot back = blendWeather(deck, fair, 0.75f);
+    CHECK(back.cloudLayer2Enable == 1.0f && back.cloudLayer2BaseHeightMeters == deck.cloudLayer2BaseHeightMeters);
+    CHECK(blendWeather(deck, fair, 1.0f).cloudLayer2Enable == 0.0f);
     Settings s = base;
-    applyWeather(fog, s);
-    CHECK(s.cloudLayer2Enable && s.cloudLayer2DepthMeters == fog.cloudLayer2DepthMeters);
+    applyWeather(deck, s);
+    CHECK(s.cloudLayer2Enable && s.cloudLayer2DepthMeters == deck.cloudLayer2DepthMeters);
   }
 
   // Cirrus fades in where its preset puts it, and is off by default and in every other preset.
