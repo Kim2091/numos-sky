@@ -5,7 +5,7 @@
 // NUMOS_PASS_BINDING(slot, set, kind, dim, spirvImageFormat, "shader variable")
 
 #ifdef NUMOS_PASS
-NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0x1b2d4d61c2bb2043ull, 64, 1, 1, 0, 0, 8)
+NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0x37973073188ebb40ull, 64, 1, 1, 0, 0, 8)
 NUMOS_PASS(aerial_perspective_froxel_filter, "aerial_perspective_froxel_filter.comp.spv", 0x65d99ee17e5a0201ull, 8, 8, 1, 0, 8, 3)
 NUMOS_PASS(aerial_perspective_froxel_integrate, "aerial_perspective_froxel_integrate.comp.spv", 0x065de8479849209aull, 8, 8, 1, 0, 11, 12)
 NUMOS_PASS(aerial_perspective_froxel_lighting, "aerial_perspective_froxel_lighting.comp.spv", 0xe1c126d2afdf2dfeull, 8, 8, 1, 0, 23, 16)
@@ -13,7 +13,7 @@ NUMOS_PASS(aerial_perspective_froxel_lighting_traced, "aerial_perspective_froxel
 NUMOS_PASS(aerial_perspective_light_cull, "aerial_perspective_light_cull.comp.spv", 0x4be784c653773d7eull, 4, 4, 4, 0, 56, 4)
 NUMOS_PASS(aerial_perspective_tile_depth, "aerial_perspective_tile_depth.comp.spv", 0x86c209599afc2a8dull, 8, 8, 1, 0, 60, 4)
 NUMOS_PASS(aerial_perspective_tile_depth_dilate, "aerial_perspective_tile_depth_dilate.comp.spv", 0x646dd49f0552de01ull, 8, 8, 1, 0, 64, 4)
-NUMOS_PASS(cloud_cirrus_composite, "cloud_cirrus_composite.comp.spv", 0x2fee15b0425f142cull, 8, 8, 1, 4, 68, 12)
+NUMOS_PASS(cloud_cirrus_composite, "cloud_cirrus_composite.comp.spv", 0x5d693d2ffc290e55ull, 8, 8, 1, 4, 68, 12)
 NUMOS_PASS(cloud_cirrus_map, "cloud_cirrus_map.comp.spv", 0x2a7486b8037119cbull, 8, 8, 1, 0, 80, 2)
 NUMOS_PASS(cloud_cirrus_map_mip, "cloud_cirrus_map_mip.comp.spv", 0xae95554e32b839e8ull, 8, 8, 1, 0, 82, 3)
 NUMOS_PASS(cloud_cirrus_shadow, "cloud_cirrus_shadow.comp.spv", 0x66bcfd6e5f53b1e2ull, 8, 8, 1, 0, 85, 4)
@@ -44,7 +44,7 @@ NUMOS_PASS(cloud_vertical_od, "cloud_vertical_od.comp.spv", 0x667bc830346ce5e1ul
 NUMOS_PASS(generate_mipmap, "generate_mipmap.comp.spv", 0xa8b87428fdff3d52ull, 16, 16, 1, 16, 365, 2)
 NUMOS_PASS(ground_probe, "ground_probe.comp.spv", 0xae71333696069760ull, 64, 1, 1, 64, 367, 2)
 NUMOS_PASS(haze_v3_integrate, "haze_v3_integrate.comp.spv", 0xcb790e646af96b3cull, 8, 8, 1, 0, 369, 4)
-NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0x8b2e7510aea383a8ull, 8, 8, 1, 0, 373, 15)
+NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0xb8863cc961a4e056ull, 8, 8, 1, 0, 373, 15)
 NUMOS_PASS(haze_v3_reference, "haze_v3_reference.comp.spv", 0xe3dc7541359a4706ull, 8, 8, 1, 0, 388, 16)
 NUMOS_PASS(haze_v3_reference_traced, "haze_v3_reference_traced.comp.spv", 0xc201f654185c9279ull, 8, 8, 1, 0, 404, 17)
 NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0xb5606fc2ee23091aull, 8, 8, 1, 0, 421, 4)
