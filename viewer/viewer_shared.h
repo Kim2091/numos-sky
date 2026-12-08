@@ -60,6 +60,7 @@ struct Options {
   std::string weather;    // --weather Preset: render that weather preset over the settings
   std::string weatherTo;  // --weather-to Preset: blend toward it over --weather-seconds from frame 1
   float weatherSeconds = 1.0f;
+  uint32_t weatherToAt = 1;  // TEST ONLY: the frame the --weather-to blend starts
   bool noGround = false;  // no ground plane: every ray misses, as a skybox with no terrain below it
   uint32_t skyAmbientCheck = 0;  // --sky-ambient-check n: diagnostic output (viewer_composite.comp.slang)
   std::vector<uint32_t> lightningAt;  // --lightning-at f: force a strike at frame f (automatic strikes off)

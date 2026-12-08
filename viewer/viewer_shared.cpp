@@ -105,6 +105,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--weather") o.weather = next();
     else if (a == "--weather-to") o.weatherTo = next();
     else if (a == "--weather-seconds") o.weatherSeconds = std::stof(next());
+    else if (a == "--weather-to-at") o.weatherToAt = uint32_t(std::stoul(next()));
     else if (a == "--sky-ambient-check") o.skyAmbientCheck = uint32_t(std::stoul(next()));
     else if (a == "--lightning-at") o.lightningAt.push_back(uint32_t(std::stoul(next())));
     else if (a == "--sequence-dir") o.sequenceDir = next();

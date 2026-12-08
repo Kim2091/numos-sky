@@ -195,6 +195,7 @@ int main(int argc, char** argv) try {
       renderer.setSettings(settings);
     }
     WeatherBlender blender(useWeather ? weather : weatherFromSettings(settings));
+    WeatherSnapshot lateTarget {};
     if (!opt.weatherTo.empty()) {
       WeatherPreset preset;
       if (!weatherPresetFromName(opt.weatherTo.c_str(), preset)) {
@@ -204,7 +205,11 @@ int main(int argc, char** argv) try {
       if (!opt.lightningAt.empty()) {
         target.lightningStrikesPerMinute = 0.0f;
       }
-      blender.setTarget(target, opt.weatherSeconds);
+      if (opt.weatherToAt > 1) {
+        lateTarget = target;
+      } else {
+        blender.setTarget(target, opt.weatherSeconds);
+      }
       useWeather = true;
     }
     // The night sky's data, from the repository's assets (built by tools/build_nightsky_assets.py).
@@ -327,6 +332,9 @@ int main(int argc, char** argv) try {
       std::memcpy(in.projectionToView, projectionToView.m, sizeof(in.projectionToView));
       in.zUp = false;
       in.hostUnitsPerMeter = 1.0f;  // viewer world units are metres
+      if (opt.weatherToAt > 1 && frame == opt.weatherToAt) {
+        blender.setTarget(lateTarget, opt.weatherSeconds);
+      }
       blender.update(frame > 1 ? 1.0f / 60.0f : 0.0f);
       in.weather = useWeather ? &blender.current() : nullptr;
       in.renderWidth = opt.width;
