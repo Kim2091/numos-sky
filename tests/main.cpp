@@ -42,7 +42,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 235 + 7 * kMaxMoons);
+  CHECK(infos.size() == 270 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -553,12 +553,15 @@ static ScaledFrame renderScaledScene(float k) {
   lamps[1].position = camera + Vector3(-60.0f, 5.0f, 900.0f) * k;
   lamps[1].radiance = Vector3(2e4f, 2e4f, 2e4f);
   lamps[1].dimensions = Vector2(4.0f * k, 1.0f * k);
-  // Ground 120 units below the camera, with roofs 40 units above it on every fourth point. All inside
+  // Ground 300 units below the camera, with roofs 40 units above it on every fourth point. All inside
   // one ground cell (cells are 20000 units at k = 1), so no point can change cell under the scaling.
+  // The ground is never taken above the camera's feet, an eye height of 1.7 true metres (17 units here)
+  // that does not shrink with the world scale, so the camera stays more than that above the ground at
+  // every k tested (300 k = 18.75 units at k = 1/16).
   std::vector<Vector3> ground;
   for (int i = 0; i < 16; ++i) {
     const float lift = i % 4 == 3 ? 40.0f : 0.0f;
-    ground.push_back(Vector3(2000.0f + 150.0f * float(i), 180.0f + lift, 600.0f + 120.0f * float(i)) * k);
+    ground.push_back(Vector3(2000.0f + 150.0f * float(i), lift, 600.0f + 120.0f * float(i)) * k);
   }
 
   for (uint32_t frame = 1; frame <= 3; ++frame) {
@@ -620,12 +623,14 @@ static void testWorldScaleInvariance() {
     offsetof(AtmosphereArgs, cameraPosition), offsetof(AtmosphereArgs, cameraPosition) + 4,
     offsetof(AtmosphereArgs, cameraPosition) + 8,
     offsetof(AtmosphereArgs, apFroxelRange), offsetof(AtmosphereArgs, apFroxelLinearDepth),
-    offsetof(AtmosphereArgs, apStartDistance),
+    offsetof(AtmosphereArgs, apStartDistance), offsetof(AtmosphereArgs, hazeRollFadeStart),
   };
+  // Up to the last member: the bytes after it are the struct's tail padding, which holds no value.
+  const size_t end = offsetof(AtmosphereArgs, padHaze5) + sizeof(uint32_t);
   const uint8_t* a = reinterpret_cast<const uint8_t*>(&full.args);
   const uint8_t* b = reinterpret_cast<const uint8_t*>(&small.args);
   size_t mismatches = 0;
-  for (size_t offset = 0; offset + 4 <= sizeof(AtmosphereArgs); offset += 4) {
+  for (size_t offset = 0; offset + 4 <= end; offset += 4) {
     float fa, fb;
     std::memcpy(&fa, a + offset, 4);
     std::memcpy(&fb, b + offset, 4);
@@ -1374,10 +1379,10 @@ static void testWeather() {
   CHECK(blender.current().cloudCoverageMean == weatherPreset(WeatherPreset::Overcast, base).cloudCoverageMean);
 
   // Every field names a float Settings field or a colour component (the X-lists would not compile
-  // otherwise) and is listed once: 28 scalars, then air and aerosol tint RGB.
+  // otherwise) and is listed once: 32 scalars, then air, aerosol and fog tint RGB.
   size_t n = 0;
   const WeatherFieldInfo* f = weatherFields(n);
-  CHECK(n == 38 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[37].member == &WeatherSnapshot::aerosolTintB);
+  CHECK(n == 41 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[40].member == &WeatherSnapshot::fogTintB);
 }
 
 // Seeds: a configuration, weather and simulation state survive the trip; damage is rejected.
