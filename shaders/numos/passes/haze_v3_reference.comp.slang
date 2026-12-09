@@ -180,26 +180,60 @@ float hazeRefMajorant(float y0, float mu, float lengthKm, AtmosphereArgs args) {
   return apFogExtinctionAt(min(y0, y0 + mu * lengthKm), args);
 }
 
+// The radiance the ground at `worldPos` (fog height 0) reflects per unit of its albedo: the sun through the
+// fog, and one sky sample over the cosine lobe.
+vec3 hazeRefGroundDirect(vec3 worldPos, AtmosphereArgs args, inout uint rng) {
+  const HazeMedium m = hazeMedium(worldPos, args);
+  const vec3 sunDir = normalize(args.sunDirection);
+  vec3 result = vec3(0.0f);
+  if (sunDir.y > 0.0f && hazeRefVisible(worldPos, toWorld(sunDir, args))) {
+    const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
+    result += hazeSunAt(m, args, transmittanceLutInput, lutSampler, cloudT) * (sunDir.y / kPi);
+  }
+  if (args.hazeRefLights != kHazeLightsSun) {
+    const float u = hazeRandom(rng);
+    const float phi = 2.0f * kPi * hazeRandom(rng);
+    const vec3 skyDir = vec3(sqrt(u) * cos(phi), sqrt(max(1.0f - u, 1e-6f)), sqrt(u) * sin(phi));
+    if (hazeRefVisible(worldPos, toWorld(skyDir, args))) {
+      result += hazeSkyRadiance(skyDir, m.altitudeKm, args, skyViewLutInput, cloudSkyLutInput, lutSampler)
+              * hazeFogSkyTransmittance(m.fogAltitudeKm, skyDir, args);
+    }
+  }
+  return result;
+}
+
 // Radiance the fog scatters into `dirYUp` at worldPos from light scattered two or more times, per
-// unit of fog scattering at worldPos: a random walk through the fog along sampled directions.
+// unit of fog scattering at worldPos: a random walk through the fog along sampled directions, and off the
+// ground under it.
 vec3 hazeRefWalk(vec3 worldPos, vec3 viewDirYUp, AtmosphereArgs args, inout uint rng) {
   vec3 result = vec3(0.0f);
   vec3 throughput = vec3(1.0f);
   vec3 position = worldPos;
   vec3 axis = viewDirYUp;
+  bool fromGround = false;
+  const float groundAlbedo = hazeGroundAlbedo(args);
   const float worldPerKm = numosAirKmToWorld(1.0f, args);
   for (uint bounce = 1u; bounce < args.hazeRefMaxBounces; ++bounce) {
-    // HG importance sampling; the droplet fit's own phase over the HG lobe's density as the weight.
-    const float gSample = args.hazeDropletWeight >= 0.0f ? args.hazeDropletGHg : args.fogAnisotropy;
-    const vec3 dir = hazeSampleHg(axis, gSample, rng);
-    const float cosScatter = dot(dir, axis);
-    throughput *= hazeFogPhase(cosScatter, 1.0f, args) / max(hgPhase(cosScatter, gSample), 1e-12f);
+    vec3 dir;
+    if (fromGround) {
+      // Off the ground: Lambertian, the cosine lobe about the vertical.
+      const float u = hazeRandom(rng);
+      const float phi = 2.0f * kPi * hazeRandom(rng);
+      dir = vec3(sqrt(u) * cos(phi), sqrt(max(1.0f - u, 1e-6f)), sqrt(u) * sin(phi));
+    } else {
+      // HG importance sampling; the droplet fit's own phase over the HG lobe's density as the weight.
+      const float gSample = args.hazeDropletWeight >= 0.0f ? args.hazeDropletGHg : args.fogAnisotropy;
+      dir = hazeSampleHg(axis, gSample, rng);
+      const float cosScatter = dot(dir, axis);
+      throughput *= hazeFogPhase(cosScatter, 1.0f, args) / max(hgPhase(cosScatter, gSample), 1e-12f);
+    }
     const vec3 dirWorld = toWorld(dir, args);
     const HazeMedium start = hazeMedium(position, args);
     const float hitWorld = hazeRefFirstHit(position, dirWorld, kHazeRefMaxFlightKm * worldPerKm);
     float flightKm = hitWorld >= 0.0f ? hitWorld / worldPerKm : kHazeRefMaxFlightKm;
     float t = 0.0f;
     bool collided = false;
+    bool toGround = false;
     HazeMedium m;
     if (args.hazeTestMedium != kHazeTestOff) {
       // Delta tracking against the test medium's constant majorant: a tentative collision is real with
@@ -220,10 +254,13 @@ vec3 hazeRefWalk(vec3 worldPos, vec3 viewDirYUp, AtmosphereArgs args, inout uint
         }
       }
     } else {
-      // The ground (fog height 0) is black and ends the flight, as v3's layer has it. The exponential
-      // fog's column inverts in closed form, so the free flight is sampled exactly.
+      // The ground (fog height 0) ends the flight and reflects with Ground Albedo, as v3's layer has it
+      // (hazeGroundBounce). The exponential fog's column inverts in closed form, so the free flight is
+      // sampled exactly.
       if (dir.y < 0.0f) {
-        flightKm = min(flightKm, max(start.fogAltitudeKm, 0.0f) / -dir.y);
+        const float groundKm = max(start.fogAltitudeKm, 0.0f) / -dir.y;
+        toGround = groundKm <= flightKm && groundAlbedo > 0.0f;
+        flightKm = min(flightKm, groundKm);
       }
       const float tau = -log(max(1.0f - hazeRandom(rng), 1e-7f));
       t = hazeFogInvertColumn(tau, start.fogAltitudeKm, dir.y, flightKm, args);
@@ -232,14 +269,21 @@ vec3 hazeRefWalk(vec3 worldPos, vec3 viewDirYUp, AtmosphereArgs args, inout uint
         m = hazeMedium(position + dirWorld * (t * worldPerKm), args);
       }
     }
-    if (!collided) {
+    if (!collided && !toGround) {
       break;
     }
-    position += dirWorld * (t * worldPerKm);
-    // The real collision scatters with the fog's albedo. The direct estimate carries the fog's
-    // scattering coefficient, which the collision's probability already accounts for.
-    throughput *= apFogAlbedo(args);
-    result += throughput * hazeRefDirect(m, position, dir, true, args, rng) / max(m.fogScattering, vec3(1e-9f));
+    if (collided) {
+      position += dirWorld * (t * worldPerKm);
+      // The real collision scatters with the fog's albedo. The direct estimate carries the fog's
+      // scattering coefficient, which the collision's probability already accounts for.
+      throughput *= apFogAlbedo(args);
+      result += throughput * hazeRefDirect(m, position, dir, true, args, rng) / max(m.fogScattering, vec3(1e-9f));
+    } else {
+      position += dirWorld * (flightKm * worldPerKm);
+      throughput *= groundAlbedo;
+      result += throughput * hazeRefGroundDirect(position, args, rng);
+    }
+    fromGround = !collided;
     if (bounce >= kHazeRefRouletteFrom) {
       const float survive = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05f, 1.0f);
       if (hazeRandom(rng) >= survive) {

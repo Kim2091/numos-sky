@@ -523,8 +523,9 @@ float hazeFogMeanCosine(AtmosphereArgs args) {
 // Light the fog scatters diffuses through it. A flat exponential fog with one albedo and phase is a
 // homogeneous layer in optical depth, so the vertical columns above the point and down to the ground
 // define it exactly. Its diffuse field comes from the Eddington two-stream solution of the layer
-// (Meador and Weaver 1980), delta-scaled with a forward fraction g^2 (Joseph et al. 1976). The ground is
-// black, as in the reference. Checked against Monte Carlo in deploy/numos-plan/haze-redesign/p1/fogfit3.
+// (Meador and Weaver 1980), delta-scaled with a forward fraction g^2 (Joseph et al. 1976). The layer is
+// solved over a black ground; the ground's reflection is added as the diffuse flux it sends back up
+// (hazeGroundBounce). Checked against Monte Carlo in deploy/numos-plan/haze-redesign/p1/fogfit3.
 struct HazeFogLayer {
   float tauUp;    // vertical fog column above the point
   float tauDown;  // vertical fog column from the point down to the ground
@@ -618,6 +619,38 @@ float hazeFogDiffusionGain(float fogAltitudeKm, AtmosphereArgs args) {
   }
   const HazeFogLayer l = hazeFogLayerAt(fogAltitudeKm, args);
   return args.hazeFogDiffusion * (0.83f + 0.20f / max(l.tauUp + l.tauDown, 0.05f));
+}
+
+// The ground under the fog reflects: a Lambertian plane at fog height 0 with Ground Albedo, the ground the
+// sky's multiple scattering and the clouds already take. Over a black ground the fog reads too dark at every
+// sun elevation, by the share of its light that has been off the ground: 15 to 27 % at an albedo of 0.17 in
+// the Fog and Haze presets against a Monte Carlo (viewer-checks/fable/low-sun). None in a test medium, whose
+// closed forms have no ground, in an interior, or without the fog's diffusion.
+float hazeGroundAlbedo(AtmosphereArgs args) {
+  return args.hazeTestMedium == kHazeTestOff && hazeFogDiffuses(args) ? saturate(args.groundAlbedo) : 0.0f;
+}
+
+// The diffuse flux the ground sends up into the fog, x: per unit of sun irradiance (facing the sun) above
+// the fog, y: per unit of the sky's diffuse flux coming down at the fog's top. The ground's irradiance is the
+// layer's two-stream flux at its base, the direct beam included, and the light the fog sends back down onto
+// the ground is reflected again: the geometric series 1 / (1 - albedo x the layer's reflectance from below).
+// Against the Monte Carlo the irradiance is within 9 % at a sun 5 degrees up and 2 % at 30.
+vec2 hazeGroundBounce(HazeFogLayer l, AtmosphereArgs args) {
+  const float albedo = hazeGroundAlbedo(args);
+  if (!(albedo > 0.0f)) {
+    return vec2(0.0f);
+  }
+  const float tStar = l.scale * (l.tauUp + l.tauDown);
+  float sunDown = 0.0f;
+  const float mu0 = normalize(args.sunDirection).y;
+  if (mu0 > 0.0f) {
+    const float mu = max(mu0, 0.05f);
+    sunDown = hazeTwoStream(tStar, tStar, l.omegaScaled, l.gScaled, mu, 1.0f, 0.0f, 0.0f).y
+            + mu * exp(-min(tStar / mu, 80.0f));
+  }
+  const float skyDown = hazeTwoStream(tStar, tStar, l.omegaScaled, l.gScaled, 1.0f, 0.0f, 1.0f, 0.0f).y;
+  const float back = hazeTwoStream(tStar, tStar, l.omegaScaled, l.gScaled, 1.0f, 0.0f, 0.0f, 1.0f).y;
+  return albedo * max(vec2(sunDown, skyDown), vec2(0.0f)) / max(1.0f - albedo * saturate(back), 0.05f);
 }
 
 // The sun's light the fog has scattered at least once, per unit of sun irradiance, scattered toward a view
@@ -801,6 +834,27 @@ HazeSkyLight hazeSkyLightAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4>
   return sky;
 }
 
+// The sky light at a point with the ground's reflection added (hazeGroundBounce): the sun's share from
+// `sunDiffuse` (HazeSun::diffuse, so a cloud's shadow on the ground is the one the fog's diffused light
+// takes) and the sky's from its flux at the fog's top. The ground's light is Lambertian. It reaches the point
+// straight through the fog below it, 2 E2(tau) of its flux over the lobe E3 / E2, which joins the light from
+// below (HazeSkyLight::down), and it joins the flux the fog scatters (HazeSkyLight::fluxGround).
+HazeSkyLight hazeAddGroundLight(HazeSkyLight sky, HazeMedium m, vec3 sunDiffuse, AtmosphereArgs args) {
+  if (!(hazeGroundAlbedo(args) > 0.0f)) {
+    return sky;
+  }
+  const HazeFogLayer l = hazeFogLayerAt(m.fogAltitudeKm, args);
+  const vec2 bounce = hazeGroundBounce(l, args);
+  const vec3 flux = sunDiffuse * bounce.x + sky.fluxTop * bounce.y;
+  const float tau = min(l.tauDown, 80.0f);
+  const float e2 = hazeE2(tau);
+  HazeSkyLight lit = sky;
+  lit.lobeDown = e2 > 1e-30f ? hazeE3(tau) / e2 : 1.0f;
+  lit.down += 2.0f * e2 * flux;
+  lit.fluxGround += flux;
+  return lit;
+}
+
 // The sky's in-scatter per unit scattering for an isotropic scatterer (the air), with the fog's diffuse
 // sky light under Fog Diffusion.
 vec3 hazeSkyIsotropic(HazeMedium m, HazeSkyLight sky, AtmosphereArgs args) {
@@ -892,10 +946,11 @@ vec3 hazePhaseScattering(HazeMedium m, vec3 viewDirYUp, vec3 toLightYUp, Atmosph
 
 // Source J (radiance per km toward the eye) of the unshadowed medium: the sun (hazeSunLightAt, without
 // the fog column; sunFogTau the column) through the air's single scattering and the fog's scattering
-// orders and diffusion, the sky light (hazeSkyLightAt; hazeSkyIsotropic for the air, hazeFogSkyIn for the fog), ambient
-// light and emission.
-vec3 hazeSource(HazeMedium m, vec3 viewDirYUp, HazeSun sun, float sunFogTau, HazeSkyLight sky,
+// orders and diffusion, the sky light (hazeSkyLightAt; hazeSkyIsotropic for the air, hazeFogSkyIn for the fog) with
+// the ground's reflection (hazeAddGroundLight), ambient light and emission.
+vec3 hazeSource(HazeMedium m, vec3 viewDirYUp, HazeSun sun, float sunFogTau, HazeSkyLight skyAbove,
                 AtmosphereArgs args) {
+  const HazeSkyLight sky = hazeAddGroundLight(skyAbove, m, sun.diffuse, args);
   const vec3 sunDir = normalize(args.sunDirection);
   const float c = dot(viewDirYUp, sunDir);
   const vec3 scattering = m.rayleighScattering + m.mieScattering + m.fogScattering + m.volumeScattering;
@@ -1030,8 +1085,9 @@ float hazeFogOpticalDepth(vec3 dirYUp, float startWorld, float endWorld, Atmosph
 // the fog's multiple-scattering gain.
 
 // Fog source per unit fog extinction at a point (hazeSource's fog terms over sigma_fog).
-vec3 hazeFogSourcePerExtinction(HazeMedium m, vec3 viewDirYUp, HazeSun sun, float sunFogTau, HazeSkyLight sky,
+vec3 hazeFogSourcePerExtinction(HazeMedium m, vec3 viewDirYUp, HazeSun sun, float sunFogTau, HazeSkyLight skyAbove,
                                 AtmosphereArgs args) {
+  const HazeSkyLight sky = hazeAddGroundLight(skyAbove, m, sun.diffuse, args);
   const vec3 sunDir = normalize(args.sunDirection);
   const vec2 fogSun = hazeFogSunLight(m.fogAltitudeKm, dot(viewDirYUp, sunDir), viewDirYUp.y, sunFogTau, args);
   return apFogAlbedo(args)
