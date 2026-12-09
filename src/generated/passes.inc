@@ -5,7 +5,7 @@
 // NUMOS_PASS_BINDING(slot, set, kind, dim, spirvImageFormat, "shader variable")
 
 #ifdef NUMOS_PASS
-NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0x37973073188ebb40ull, 64, 1, 1, 0, 0, 8)
+NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0xc42685e9fea4213aull, 64, 1, 1, 0, 0, 8)
 NUMOS_PASS(aerial_perspective_froxel_filter, "aerial_perspective_froxel_filter.comp.spv", 0x65d99ee17e5a0201ull, 8, 8, 1, 0, 8, 3)
 NUMOS_PASS(aerial_perspective_froxel_integrate, "aerial_perspective_froxel_integrate.comp.spv", 0x065de8479849209aull, 8, 8, 1, 0, 11, 12)
 NUMOS_PASS(aerial_perspective_froxel_lighting, "aerial_perspective_froxel_lighting.comp.spv", 0xe1c126d2afdf2dfeull, 8, 8, 1, 0, 23, 16)
@@ -44,10 +44,10 @@ NUMOS_PASS(cloud_sky_transmittance_lut, "cloud_sky_transmittance_lut.comp.spv", 
 NUMOS_PASS(cloud_vertical_od, "cloud_vertical_od.comp.spv", 0x667bc830346ce5e1ull, 8, 8, 1, 0, 363, 3)
 NUMOS_PASS(generate_mipmap, "generate_mipmap.comp.spv", 0xa8b87428fdff3d52ull, 16, 16, 1, 16, 366, 2)
 NUMOS_PASS(ground_probe, "ground_probe.comp.spv", 0xae71333696069760ull, 64, 1, 1, 64, 368, 2)
-NUMOS_PASS(haze_v3_integrate, "haze_v3_integrate.comp.spv", 0xcb790e646af96b3cull, 8, 8, 1, 0, 370, 4)
-NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0x86daafc248ad36f7ull, 8, 8, 1, 0, 374, 16)
-NUMOS_PASS(haze_v3_reference, "haze_v3_reference.comp.spv", 0xcf52acfbd404de17ull, 8, 8, 1, 0, 390, 17)
-NUMOS_PASS(haze_v3_reference_traced, "haze_v3_reference_traced.comp.spv", 0x9f681dbdf5a4c175ull, 8, 8, 1, 0, 407, 18)
+NUMOS_PASS(haze_v3_integrate, "haze_v3_integrate.comp.spv", 0x5625ace43c60e1e8ull, 8, 8, 1, 0, 370, 4)
+NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0x90a1e057d799a78aull, 8, 8, 1, 0, 374, 16)
+NUMOS_PASS(haze_v3_reference, "haze_v3_reference.comp.spv", 0x171ecddd2e409233ull, 8, 8, 1, 0, 390, 17)
+NUMOS_PASS(haze_v3_reference_traced, "haze_v3_reference_traced.comp.spv", 0xbcee0b9419c90dd0ull, 8, 8, 1, 0, 407, 18)
 NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0xb5606fc2ee23091aull, 8, 8, 1, 0, 425, 4)
 NUMOS_PASS(sky_view_lut, "sky_view_lut.comp.spv", 0x754ff0b8e57a4959ull, 16, 16, 1, 0, 429, 6)
 NUMOS_PASS(transmittance_lut, "transmittance_lut.comp.spv", 0x8e6ab5d53be16777ull, 16, 16, 1, 0, 435, 2)
