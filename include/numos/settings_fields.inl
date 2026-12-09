@@ -426,7 +426,7 @@ NUMOS_SETTING(float, cloudSunOctaveC, 0.5f, "rtx.atmosphere.cloudSunOctaveC", 0.
 NUMOS_SETTING(float, fogNearFadeMeters, 40.0f, "rtx.atmosphere.fogNearFadeMeters", 0.0f, 1000.0f, 0,
   "A clear zone around the camera for ground-level fog. The height fog and cloud layer 2 fade in from nothing at the camera to full density at this distance, so the player's surroundings stay readable in thick fog. It is a readability aid, not physical. 0 turns it off.")
 NUMOS_SETTING(float, groundAlbedo, 0.3f, "rtx.atmosphere.groundAlbedo", 0.0f, 1.0f, 0,
-  "The share of light the ground reflects. Light bounced off the ground brightens the lower sky and lights cloud bases from below. Set it to the scene's typical ground: snow lights cloud bases more than forest or sea.")
+  "The share of light the ground reflects. Light bounced off the ground brightens the lower sky, lights cloud bases from below and, in the v3 haze, lights the fog from underneath. Set it to the scene's typical ground: snow lights cloud bases more than forest or sea.")
 NUMOS_SETTING(float, cloudGroundAlbedo, 0.2f, "rtx.atmosphere.cloudGroundAlbedo", 0.0f, 1.0f, NUMOS_SETTING_NO_SAVE,
   "Deprecated: replaced by rtx.atmosphere.groundAlbedo. An existing value is migrated automatically. Save the config again to stop the notice.")
 NUMOS_SETTING(bool, cloudSecondaryLutEnable, true, "rtx.atmosphere.cloudSecondaryLutEnable", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
