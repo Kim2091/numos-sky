@@ -4,7 +4,7 @@
 #pragma once
 
 // A synthetic host for the automatic ground datum (docs/DESIGN.md "Ground level"): a small world
-// with rolling land, a hill, a river trench, a town of box buildings, an elevated road and far
+// with rolling land, a hill, a river trench, a lake, a town of box buildings, an elevated road and far
 // mountains, and the "TLAS" a game would hand NUMOS for a frame of it: only what the camera's frustum
 // holds, less what other geometry hides (frustum and occlusion culling), with the land beyond the
 // loaded area replaced by a slightly sunk LOD and a sea bed far below everything. ground_host.h runs
@@ -48,7 +48,12 @@ struct HostModel {
   double loadedMeters = 350.0;  // the loaded area's radius around the camera
   double drawMeters = 4500.0;   // nothing exists beyond this distance from the world's centre
   double occlusionMeters = 1000.0; // objects further from the camera are not occlusion culled (a game's far LOD)
+  bool   water = true;          // the lake's surface is in the TLAS, under kWaterMask and not the opaque bit
 };
+
+// Instance mask bits of the host's TLAS (Remix's: opaque 0x08, translucent 0x01).
+constexpr uint32_t kOpaqueMask = 0x08u;
+constexpr uint32_t kWaterMask = 0x01u;
 
 class World {
 public:
@@ -61,6 +66,10 @@ public:
   static constexpr double kSeaBed = -160.0;
   static constexpr double kHillX = 700.0, kHillZ = 100.0, kHillHeight = 90.0, kHillSigma = 140.0;
   static constexpr double kTile = 100.0;
+  // A lake: a basin in the land, and a flat water surface as a game has it, a plane of tiles at the
+  // water's level over a square that also runs on under the land around the lake.
+  static constexpr double kLakeX = -2500.0, kLakeZ = -2500.0, kLakeRadius = 350.0, kLakeDepth = 30.0;
+  static constexpr double kLakeLevel = 6.0, kLakeWaterHalf = 800.0;
 
   static double hash(int a, int b) {
     uint32_t h = uint32_t(a) * 0x9E3779B1u ^ (uint32_t(b) * 0x85EBCA77u + 0x165667B1u);
@@ -79,8 +88,19 @@ public:
     const double hill = kHillHeight * std::exp(-(dx * dx + dz * dz) / (2.0 * kHillSigma * kHillSigma));
     const double river = -12.0 * std::exp(-std::pow((x + 520.0) / 45.0, 4.0));
     const double mountains = 350.0 * smooth(2600.0, 4200.0, x) * (0.6 + 0.4 * std::sin(z / 800.0));
+    const double lx = x - kLakeX, lz = z - kLakeZ, l2 = (lx * lx + lz * lz) / (kLakeRadius * kLakeRadius);
+    const double lake = l2 < 9.0 ? -kLakeDepth * std::exp(-l2 * l2) : 0.0;
     const double town = 1.0 - smooth(kTownHalf + 10.0, kTownHalf + 90.0, std::max(std::fabs(x), std::fabs(z)));
-    return (rolling + river + mountains) * (1.0 - town) + kTownLevel * town + hill;
+    return (rolling + river + mountains + lake) * (1.0 - town) + kTownLevel * town + hill;
+  }
+  // Whether the water plane covers (x, z) (over the lake and under the land around it).
+  static bool waterPlaneAt(double x, double z) {
+    return std::fabs(x - kLakeX) <= kLakeWaterHalf && std::fabs(z - kLakeZ) <= kLakeWaterHalf;
+  }
+  // What a swimmer or walker's eye is above: the land, or the water where it covers the land.
+  static double landOrWater(double x, double z) {
+    const double land = terrain(x, z);
+    return waterPlaneAt(x, z) ? std::max(land, kLakeLevel) : land;
   }
   // The building on the lot at (x, z): its id (>= 0) and roof height, or -1.
   static int buildingAt(double x, double z, double& top) {
@@ -139,11 +159,13 @@ public:
   }
   const View& view() const { return m_view; }
 
-  // Object ids: buildings 0..143, deck segments 1000..1015, land tiles 1 << 20 and up.
+  // Object ids: buildings 0..143, deck segments 1000..1015, land tiles 1 << 20 and up, water tiles
+  // (the land tile's id + (1 << 21)) 3 << 20 and up.
   static int tileId(double x, double z) {
     const int ix = int(std::floor(x / World::kTile)) + 512, iz = int(std::floor(z / World::kTile)) + 512;
     return (1 << 20) + ix * 1024 + iz;
   }
+  static int waterId(double x, double z) { return tileId(x, z) + (1 << 21); }
   static int deckId(double x) { return 1000 + int(std::floor((x + World::kDeckHalfLength) / 100.0)); }
 
   bool isLod(double x, double z) const {
@@ -158,10 +180,20 @@ public:
     return x * x + z * z < model.drawMeters * model.drawMeters;
   }
 
-  // The first surface a ray straight down meets in the frame's TLAS at (x, z); false for a miss.
-  bool probeDown(double x, double z, double& height) {
+  // The water surface of the frame's TLAS over (x, z), if `mask` holds its bit.
+  bool waterAt(double x, double z, uint32_t mask) {
+    return (mask & kWaterMask) != 0u && model.water && World::waterPlaneAt(x, z) && present(waterId(x, z));
+  }
+
+  // The first surface a ray straight down meets in the frame's TLAS at (x, z) among the instances
+  // under `mask`; false for a miss.
+  bool probeDown(double x, double z, double& height, uint32_t mask = kOpaqueMask) {
     bool hit = false;
     height = -1e30;
+    if (waterAt(x, z, mask)) {
+      height = World::kLakeLevel;
+      hit = true;
+    }
     double top = 0.0;
     const int building = World::buildingAt(x, z, top);
     if (building >= 0 && present(building)) {
@@ -200,6 +232,12 @@ private:
   struct Box { V3 lo, hi; };
 
   bool objectBox(int id, Box& box) const {
+    if (id >= (3 << 20)) {
+      const int tile = id - (3 << 20);
+      const double x0 = (tile / 1024 - 512) * World::kTile, z0 = (tile % 1024 - 512) * World::kTile;
+      box = { { x0, World::kLakeLevel - 0.5, z0 }, { x0 + World::kTile, World::kLakeLevel, z0 + World::kTile } };
+      return World::waterPlaneAt(x0 + 0.5 * World::kTile, z0 + 0.5 * World::kTile);
+    }
     if (id >= (1 << 20)) {
       const int ix = ((id - (1 << 20)) / 1024) - 512, iz = ((id - (1 << 20)) % 1024) - 512;
       const double x0 = ix * World::kTile, z0 = iz * World::kTile;
@@ -330,7 +368,9 @@ private:
       for (int i = 0; i <= 2; ++i) {
         for (int k = 0; k <= (tile ? 0 : 2); ++k) {
           V3 p { box.lo.x + (box.hi.x - box.lo.x) * (0.02 + 0.48 * i), 0.0, box.lo.z + (box.hi.z - box.lo.z) * (0.02 + 0.48 * j) };
-          if (tile) {
+          if (id >= (3 << 20)) {
+            p.y = World::kLakeLevel + 0.5;
+          } else if (tile) {
             p.y = land(p.x, p.z) + 0.5;
           } else {
             p.y = box.lo.y + 1.0 + (box.hi.y + 0.2 - box.lo.y - 1.0) * 0.5 * k;

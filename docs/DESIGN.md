@@ -147,8 +147,18 @@ fog and the deck stay where they were and the player rises out of them.
   of 3 sigma around the camera that the view covers (the sector between the frustum's corners; the whole
   disc when the camera looks steeply up or down), with a density falling as 1 / r. Hosts that know their
   terrain can add `FrameInputs::groundPoints` (or use them alone, without a TLAS).
+- *What counts as ground* is an instance mask: the opaque bit (0x08, as every NUMOS ray against the
+  TLAS), and the bits the host names in `FrameInputs::groundSurfaceMask`, in the first place its water
+  surfaces where those are instances under another bit (Remix: translucent materials, 0x01; FO4's
+  water is one). A probe comes from above and stops at the first of them, so the level by a lake or the
+  sea is the water's and the bed is never reached. Whatever shares the bit counts too (Remix's glass);
+  it lies above the ground, like a roof, and the low statistics below take the low of what is seen. A
+  water plane that runs on under the land (FO4's cell planes do) is not a leak: a probe reaches it only
+  where the land over it is culled, and then, as the next point has it, it is not seen. Default 0:
+  opaque instances only, and a host with another mask convention is not affected.
 - *Only what the camera sees*: a probe hit counts only inside the view frustum (less a tenth at each
-  edge) with nothing in the TLAS between the camera and the hit (a second ray). A host's TLAS holds what
+  edge) with nothing opaque in the TLAS between the camera and the hit (a second ray; water and glass
+  do not hide what lies behind them). A host's TLAS holds what
   its frame drew: outside the frustum, or behind other geometry, the street or roof above may be culled,
   and the probe falls to the terrain or river bed below, which a low statistic takes for the ground and
   which changed with every turn of the camera (haze redesign PT-22). The frustum itself, not a cone
@@ -217,9 +227,11 @@ lower land around the town in view, it sinks to that land's level, once (9 m ove
 the test world, tests/ground_world.h), and stays there back in the street. It is a region being learnt,
 not a level that follows the view: nothing learnt is forgotten until the world changes. A host that
 knows its terrain (the heights of its loaded land) can push them as `groundPoints` and skip the
-learning. Water is
-not in an opaque TLAS, so by a river or the sea the probes measure the bed; a host that knows its water
-level should push `groundPoints` on the surface there. A host whose TLAS has holes the camera can see
+learning. Water
+counts only where the host says which instances are water (`groundSurfaceMask`, above); a host whose
+TLAS holds no water surface at all should push `groundPoints` on the surface instead, or the level by a
+river or the sea is the bed's. A camera swimming at the surface holds the level 1.4 m under the water
+(its feet), and a dive takes it down with the camera at the creep rate, and back. A host whose TLAS has holes the camera can see
 through (objects culled while partly in view) is measured wrong: the probes cannot tell such a hole from
 a pit. A host that renders through a free camera while it culls for another gives the probes the wrong
 frustum.

@@ -3739,6 +3739,7 @@ namespace {
   constexpr float  kGroundVisibilitySlack = 0.02f; // a probe hit is hidden if a blocker lies in front of its last 2 %
   constexpr float  kGroundFrustumMargin = 0.9f;    // a probe hit counts inside this fraction of the frustum's extent
   constexpr uint32_t kGroundEvaluateEvery = 4u;    // frames between evaluations of the field under the camera
+  constexpr uint32_t kGroundOpaqueMask = 0x08u;    // the instance mask of NUMOS's rays against opaqueTlas (OBJECT_MASK_OPAQUE)
 
   // An engine-space vector into the atmosphere's Y-up frame (unscaled), as getAtmosphereArgs does.
   Vector3 engineToYUp(const Vector3& v, bool zUp, bool flip) {
@@ -3947,6 +3948,8 @@ void Renderer::Impl::dispatchGroundProbes(PassRecorder& rec, const Vector3& rend
   // host culled a frame ago or against a jittered projection.
   a.validate = 1u;
   a.visibilitySlack = kGroundVisibilitySlack;
+  // What a probe may land on: the opaque instances, and what the host adds as ground (its water).
+  a.groundMask = kGroundOpaqueMask | (m_inputs.groundSurfaceMask & 0xFFu);
   const float* v = m_inputs.viewToWorld;
   const Vector3 forward = m_inputs.cameraForward;
   Vector3 right(v[0], v[1], v[2]), up(v[4], v[5], v[6]);

@@ -198,6 +198,14 @@ struct FrameInputs {
   // join NUMOS's own probes against opaqueTlas, or stand in for them without a TLAS.
   const Vector3* groundPoints = nullptr;
   uint32_t groundPointCount = 0;
+  // Optional, for the ground probes against opaqueTlas: the instance mask bits, in the host's own
+  // convention, of surfaces that are ground although they are not in the opaque bit (0x08, the mask of
+  // every NUMOS ray against opaqueTlas). A host whose water surfaces are instances under another bit
+  // names that bit here, and the measured level by a lake or the sea is the water's and not the bed's.
+  // Whatever else shares the bit (glass, say) then counts as well, as a roof does: it lies above the
+  // ground and the measurement takes the low of what it sees. Do not name bits that hold particles,
+  // decals or anything that can lie under the ground. 0 = opaque instances only.
+  uint32_t groundSurfaceMask = 0;
   bool     hostSkyOverride = false; // a host sky (dome light) replaces the atmosphere: aerial perspective off
   float    volumetricsHandoffWorldUnits = 0.0f; // host froxel volumetrics range; aerial perspective starts here (0 = none)
   // The host writes FrameOutputs::apLightInjection each frame (its own local-light sampling, e.g.
