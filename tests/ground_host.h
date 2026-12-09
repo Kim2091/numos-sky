@@ -33,6 +33,9 @@ public:
   uint32_t latency = 2;
   // Counters over the run.
   uint64_t probes = 0, hits = 0, accepted = 0, acceptedSeaBed = 0;
+  // Accepted on the lake's bed although the probes may land on water, and on the water plane where
+  // it runs under the land.
+  uint64_t acceptedLakeBed = 0, acceptedWaterUnderLand = 0;
 
   numos::GpuHandle createTexture(const numos::TextureDesc&) override { return m_next++; }
   numos::GpuHandle createBuffer(const numos::BufferDesc&) override { return m_next++; }
@@ -75,7 +78,7 @@ public:
       const int upIndex = zUp ? 2 : 1, acrossIndex = zUp ? 1 : 2;
       out[0] = float(x * u);
       out[acrossIndex] = float(z * u);
-      if (!scene.probeDown(x, z, height) || height > startY || height < startY - double(a.lengthWorld) / u) {
+      if (!scene.probeDown(x, z, height, a.groundMask) || height > startY || height < startY - double(a.lengthWorld) / u) {
         out[upIndex] = float(startY * u);
         out[3] = 0.0f;
         continue;
@@ -99,6 +102,10 @@ public:
       if (w > 0.5f) {
         ++accepted;
         acceptedSeaBed += height == World::kSeaBed;
+        if ((a.groundMask & kWaterMask) != 0u && World::waterPlaneAt(x, z)) {
+          acceptedLakeBed += height < World::kLakeLevel - 0.01 && height > World::kSeaBed;
+          acceptedWaterUnderLand += height == World::kLakeLevel && scene.land(x, z) > World::kLakeLevel + 0.01;
+        }
       }
       out[3] = w;
     }
@@ -129,7 +136,7 @@ private:
 struct Trace {
   std::vector<double> time, datum, cameraY;  // true metres
   std::vector<uint8_t> measured;
-  uint64_t probes = 0, hits = 0, accepted = 0, acceptedSeaBed = 0;
+  uint64_t probes = 0, hits = 0, accepted = 0, acceptedSeaBed = 0, acceptedLakeBed = 0, acceptedWaterUnderLand = 0;
   double cpuSecondsPerFrame = 0.0;           // beginFrame's share is in there with everything else
 };
 
@@ -137,7 +144,7 @@ struct Trace {
 // `zUp`: the host's up axis is Z (the same world, its y and z swapped at the boundary).
 template <typename Path>
 Trace simulate(const HostModel& model, double unitsPerMeter, numos::Settings settings, double seconds, Path&& path,
-               bool zUp = false) {
+               bool zUp = false, uint32_t groundSurfaceMask = 0u) {
   using namespace numos;
   settings.unitsPerMeter = float(unitsPerMeter);
   Renderer renderer;
@@ -193,6 +200,7 @@ Trace simulate(const HostModel& model, double unitsPerMeter, numos::Settings set
     in.renderHeight = 36;
     in.zUp = zUp;
     in.opaqueTlas = pose.tlas ? 999 : 0;
+    in.groundSurfaceMask = groundSurfaceMask;
     renderer.beginFrame(gpu, in);
     renderer.dispatchPostDepth(gpu, 0, 1e9f);
     const FrameOutputs& o = renderer.outputs();
@@ -205,6 +213,8 @@ Trace simulate(const HostModel& model, double unitsPerMeter, numos::Settings set
   trace.hits = gpu.hits;
   trace.accepted = gpu.accepted;
   trace.acceptedSeaBed = gpu.acceptedSeaBed;
+  trace.acceptedLakeBed = gpu.acceptedLakeBed;
+  trace.acceptedWaterUnderLand = gpu.acceptedWaterUnderLand;
   return trace;
 }
 

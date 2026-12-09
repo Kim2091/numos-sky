@@ -124,4 +124,35 @@ inline Script riverScript() {
   return s;
 }
 
+// The lake: arrive on its shore, turn, walk along it, wade in, swim across, look around, dive and come
+// up. The eye is 1.7 m over the land, or 0.3 m over the water where that is higher.
+inline double eyeOnLandOrWater(double x, double z) {
+  return std::max(World::terrain(x, z) + kEye, World::kLakeLevel + 0.3);
+}
+inline Script lakeScript() {
+  const double cx = World::kLakeX, cz = World::kLakeZ, pi = 3.14159265358979323846;
+  double shore = 0.0;
+  while (World::terrain(cx + shore, cz) < World::kLakeLevel + 1.5 && shore < 700.0) {
+    shore += 1.0;
+  }
+  const double r = shore + 10.0, surface = World::kLakeLevel + 0.3;
+  Script s;
+  s.add("shore arrive", 15, [=](double) { return poseAt(cx + r, eyeOnLandOrWater(cx + r, cz), cz, 270); });
+  s.add("shore turn", 12, [=](double u) { return poseAt(cx + r, eyeOnLandOrWater(cx + r, cz), cz, 270 + 360 * u); });
+  s.add("along shore", 60, [=](double u) {
+    const double a = u * pi / 3.0, x = cx + r * std::cos(a), z = cz + r * std::sin(a);
+    return poseAt(x, eyeOnLandOrWater(x, z), z, -a * 180.0 / pi);
+  });
+  s.add("back along shore", 60, [=](double u) {
+    const double a = (1.0 - u) * pi / 3.0, x = cx + r * std::cos(a), z = cz + r * std::sin(a);
+    return poseAt(x, eyeOnLandOrWater(x, z), z, 180.0 - a * 180.0 / pi);
+  });
+  s.add("wade in", 30, [=](double u) { const double x = cx + r - 150.0 * u; return poseAt(x, eyeOnLandOrWater(x, cz), cz, 270); });
+  s.add("swim", 80, [=](double u) { const double x = cx + r - 150.0 - (r - 150.0) * u; return poseAt(x, eyeOnLandOrWater(x, cz), cz, 270); });
+  s.add("swim turn", 12, [=](double u) { return poseAt(cx, surface, cz, 270 + 360 * u); });
+  s.add("dive", 12, [=](double u) { return poseAt(cx, surface - 8.0 * std::sin(pi * u), cz, 270, -30); });
+  s.add("swim still", 15, [=](double) { return poseAt(cx, surface, cz, 270); });
+  return s;
+}
+
 } // namespace groundworld

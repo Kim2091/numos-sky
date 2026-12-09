@@ -374,9 +374,9 @@ static_assert(offsetof(GroundProbeArgs, tanHalfX) == 76, "GroundProbeArgs::tanHa
 static_assert(offsetof(GroundProbeArgs, upWorld) == 80, "GroundProbeArgs::upWorld offset differs from the shader");
 static_assert(offsetof(GroundProbeArgs, tanHalfY) == 92, "GroundProbeArgs::tanHalfY offset differs from the shader");
 static_assert(offsetof(GroundProbeArgs, azimuthHalfSpan) == 96, "GroundProbeArgs::azimuthHalfSpan offset differs from the shader");
-static_assert(offsetof(GroundProbeArgs, pad0) == 100, "GroundProbeArgs::pad0 offset differs from the shader");
-static_assert(offsetof(GroundProbeArgs, pad1) == 104, "GroundProbeArgs::pad1 offset differs from the shader");
-static_assert(offsetof(GroundProbeArgs, pad2) == 108, "GroundProbeArgs::pad2 offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, groundMask) == 100, "GroundProbeArgs::groundMask offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, pad0) == 104, "GroundProbeArgs::pad0 offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, pad1) == 108, "GroundProbeArgs::pad1 offset differs from the shader");
 static_assert(sizeof(GroundProbeArgs) >= 112, "GroundProbeArgs is smaller than the shader layout");
 
 // GenerateMipmapArgs: 3 members, 16 bytes in the shader layout

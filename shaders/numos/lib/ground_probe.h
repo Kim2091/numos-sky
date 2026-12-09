@@ -39,9 +39,9 @@ struct GroundProbeArgs {
   vec3  upWorld;          // the camera's up (render space, normalized; either sign)
   float tanHalfY;         // ... and |up . d| <= tanHalfY * (forward . d): the frustum, less a margin
   float azimuthHalfSpan;  // ... of this half-width in radians (pi: the whole disc)
+  uint  groundMask;       // instance mask of what a probe may land on (FrameInputs::groundSurfaceMask, resolved)
   float pad0;
   float pad1;
-  float pad2;
 };
 
 NUMOS_SHARED_END

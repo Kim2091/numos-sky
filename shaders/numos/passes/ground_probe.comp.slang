@@ -7,12 +7,18 @@
 // sector of a disc around the camera that the view covers (the whole disc when the camera looks
 // steeply up or down) with a density falling as 1 / r (radius linear in the sequence), so the ground
 // near the camera is measured densely and the rest sparsely. Its ray starts startAboveWorld above
-// the camera and runs straight down for lengthWorld against the opaque scene. It records the first
-// hit, whatever it is: roofs and canopies are rejected later by the CPU's low per-cell statistic.
-// A miss (nothing loaded there, or the start point is inside a mountain) writes w = 0.
+// the camera and runs straight down for lengthWorld. It records the first hit, whatever it is: roofs
+// and canopies are rejected later by the CPU's low per-cell statistic. A miss (nothing loaded there, or
+// the start point is inside a mountain) writes w = 0.
+//
+// What a probe may land on is groundMask, the host's (FrameInputs::groundSurfaceMask): the opaque
+// instances, and whatever the host adds as ground that is not opaque, its water in the first place, so
+// the level by a lake is the water's and not the bed's. The surface is the first thing the ray from
+// above meets, so the bed under it is never reached. Sight lines (below) are blocked by opaque
+// instances only: a point seen through a window or from under the water is seen.
 //
 // With `validate`, a hit counts only where the camera sees it: inside the view frustum (less a margin)
-// and with nothing in the TLAS between the camera and the hit. The host's TLAS holds what the frame
+// and with nothing opaque in the TLAS between the camera and the hit. The host's TLAS holds what the frame
 // drew: geometry outside the frustum or hidden behind other geometry may be missing (frustum and
 // occlusion culling), and a probe there falls through to whatever lies below (terrain under a street,
 // a river bed), which the low quantile then takes for the ground and which changed with every turn of
@@ -63,7 +69,7 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   ray.TMax = probeArgs.lengthWorld;
   static const uint kRayFlags = RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
   RayQuery<kRayFlags> query;
-  query.TraceRayInline(sceneTlas, kRayFlags, OBJECT_MASK_OPAQUE, ray);
+  query.TraceRayInline(sceneTlas, kRayFlags, probeArgs.groundMask, ray);
   query.Proceed();
   const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
   if (!hit) {

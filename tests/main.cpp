@@ -1019,14 +1019,14 @@ static void testGroundWorld(bool report) {
   struct Run { const char* name; gw::Script script; };
   const Run runs[] = { { "town", gw::townScript() }, { "hillwalk", gw::hillWalkScript() }, { "hill", gw::hillScript() },
                        { "teleport", gw::teleportScript() }, { "fly", gw::flyScript() }, { "deck", gw::deckScript() },
-                       { "river", gw::riverScript() } };
+                       { "river", gw::riverScript() }, { "lake", gw::lakeScript() }, { "lakebed", gw::lakeScript() } };
   const char* traceDir = std::getenv("NUMOS_GROUND_TRACE");
   const char* only = std::getenv("NUMOS_GROUND_ONLY");
   for (const Scale& scale : scales) {
     for (const Host& host : hosts) {
       for (const Run& run : runs) {
         const std::string id = std::string(scale.name) + "-" + host.name + "-" + run.name;
-        const bool plain = &scale == &scales[0] && &host == &hosts[1] && (&run == &runs[0] || &run == &runs[1] || &run == &runs[3]);
+        const bool plain = &scale == &scales[0] && &host == &hosts[1] && (&run == &runs[0] || &run == &runs[1] || &run == &runs[3] || &run == &runs[7]);
         if (only != nullptr ? id.find(only) == std::string::npos : !report && !plain) {
           continue;
         }
@@ -1034,15 +1034,21 @@ static void testGroundWorld(bool report) {
         s.worldScale = scale.worldScale;
         s.groundLevelWorldUnits = float(-500.0 * scale.unitsPerMeter);
         const auto t0 = std::chrono::steady_clock::now();
-        const gw::Trace trace = gw::simulate(host.model, scale.unitsPerMeter, s, run.script.seconds(), run.script);
+        // The host names its water's mask bit as ground (FrameInputs::groundSurfaceMask), except in
+        // "lakebed": the lake again without that, where the probes fall through the water to the bed.
+        const bool waterIsGround = &run != &runs[8];
+        const gw::Trace trace = gw::simulate(host.model, scale.unitsPerMeter, s, run.script.seconds(), run.script, false,
+                                             waterIsGround ? gw::kWaterMask : 0u);
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (report) {
-          std::printf("== %s / %s / %s: %zu frames in %.1f s; probes %llu, hits %.1f %%, accepted %.2f %% (%.1f a frame), sea bed accepted %llu\n",
+          std::printf("== %s / %s / %s: %zu frames in %.1f s; probes %llu, hits %.1f %%, accepted %.2f %% (%.1f a frame), sea bed accepted %llu,"
+                      " lake bed %llu, water under land %llu\n",
                       scale.name, host.name, run.name, trace.time.size(), wall, (unsigned long long)trace.probes,
                       100.0 * double(trace.hits) / double(std::max<uint64_t>(trace.probes, 1)),
                       100.0 * double(trace.accepted) / double(std::max<uint64_t>(trace.probes, 1)),
                       64.0 * double(trace.accepted) / double(std::max<uint64_t>(trace.probes, 1)),
-                      (unsigned long long)trace.acceptedSeaBed);
+                      (unsigned long long)trace.acceptedSeaBed, (unsigned long long)trace.acceptedLakeBed,
+                      (unsigned long long)trace.acceptedWaterUnderLand);
           for (const gw::Script::Segment& seg : run.script.segments()) {
             const gw::Span sp = gw::span(trace, seg.start, seg.end);
             const gw::Pose end = seg.at(1.0);
@@ -1067,6 +1073,8 @@ static void testGroundWorld(bool report) {
         // two seconds are over the level never moves faster than a walk warrants.
         const bool sound = &host != &hosts[3] && &host != &hosts[4];  // no hole the camera can see through, ever
         CHECK(!sound || trace.acceptedSeaBed == 0);
+        // With the water named as ground, nothing under it is, nor the water plane where it runs under the land.
+        CHECK(!sound || (trace.acceptedLakeBed == 0 && trace.acceptedWaterUnderLand == 0));
         if (&host == &hosts[4]) {
           continue;  // a TLAS with holes in view is outside what the probes can be asked to survive: reported only
         }
@@ -1114,6 +1122,16 @@ static void testGroundWorld(bool report) {
             }
           }
           CHECK(gw::eyeOnLand(gw::World::kHillX, gw::World::kHillZ) - gw::datumAt(trace, 2.1) > 90.0);
+        } else if (&run == &runs[7]) {
+          // The lake, its water named as ground: on the shore the level is the water's. Swimming, it is the
+          // camera's feet (1.4 m under the surface), and a dive of 8 m takes it down by the creep rate only.
+          const gw::Span shore = gw::span(trace, 2.1, 147.0), all = gw::span(trace, 2.1, run.script.seconds());
+          CHECK(std::fabs(shore.lo - gw::World::kLakeLevel) < 0.5 && std::fabs(shore.hi - gw::World::kLakeLevel) < 0.5);
+          CHECK(all.hi <= gw::World::kLakeLevel + 0.01 && all.lo > gw::World::kLakeLevel - 4.5);
+        } else if (&run == &runs[8]) {
+          // The same lake with the water not named: the probes fall through it and the level is the bed's
+          // (this is what a host sees that leaves FrameInputs::groundSurfaceMask at 0 over water).
+          CHECK(gw::span(trace, 2.1, run.script.seconds()).hi < gw::World::kLakeLevel - 5.0);
         }
       }
     }
