@@ -634,9 +634,18 @@ vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereAr
 #endif
 }
 
+// How far along a camera ray that reaches the sky the near field is read: the froxel range, or the point
+// where a ray below the horizon comes down to the fog's ground level, if that is nearer (hazeGroundLevelKm).
+float numosHazeSkyNearDistance(vec3 dirYUp, float rangeDistance, AtmosphereArgs args)
+{
+  return min(rangeDistance, numosAirKmToWorld(hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args), args));
+}
+
 // numosHazeFarFog from startWorld to the end of the fog, for a ray that reaches the sky. The cloud composite
 // and the haze composite both ask for it at a sky pixel with thin cloud, so the last answer is kept for the
 // shader invocation and returned when the same ray asks again.
+// A ray below the horizon is followed to the fog's ground level and from there along the ground
+// (hazeGroundLevelFog), as the sky continues the horizon below it.
 static bool s_numosHazeSkyFogValid = false;
 static vec4 s_numosHazeSkyFogKey = vec4(0.0f);   // direction, start
 static vec4 s_numosHazeSkyFog = vec4(0.0f);      // in-scatter, transmittance
@@ -648,7 +657,24 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
   if (!s_numosHazeSkyFogValid || any(key != s_numosHazeSkyFogKey))
   {
     float t;
-    const vec3 fog = numosHazeFarFog(dirYUp, startWorld, 1e30f, args, apFarScatter, apFarTransmittance, apSampler, t);
+    vec3 fog;
+    const float groundKm = hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args);
+    if (groundKm < kHazeInfiniteKm)
+    {
+      fog = numosHazeFarFog(dirYUp, startWorld, numosAirKmToWorld(groundKm, args), args, apFarScatter, apFarTransmittance,
+                            apSampler, t);
+      float levelT = exp(-min(apFogExtinctionAt(0.0f, args) * kHazeInfiniteKm, 80.0f));
+#ifdef ATMOSPHERE_AVAILABLE
+      fog += t * hazeGroundLevelFogFar(dirYUp, groundKm, args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut,
+                                       AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler, apFarScatter,
+                                       apFarTransmittance, apSampler, levelT);
+#endif
+      t *= levelT;
+    }
+    else
+    {
+      fog = numosHazeFarFog(dirYUp, startWorld, 1e30f, args, apFarScatter, apFarTransmittance, apSampler, t);
+    }
     s_numosHazeSkyFog = vec4(fog, t);
     s_numosHazeSkyFogKey = key;
     s_numosHazeSkyFogValid = true;
@@ -746,7 +772,9 @@ NumosAirComposite numosEvaluateHaze(
   const float rangeDistance = args.apFroxelRange / forwardPerDistance;
   // An interior cell has no far field: its air ends with the froxel range.
   const bool inside = args.hazeInterior != 0u || (!primaryMiss && viewDistance * forwardPerDistance <= args.apFroxelRange);
-  const float nearDistance = !primaryMiss ? min(viewDistance, rangeDistance) : rangeDistance;
+  // A ray that reaches the sky below the horizon is read to the fog's ground level only (numosHazeSkyFog).
+  const float nearDistance = !primaryMiss ? min(viewDistance, rangeDistance)
+                                          : numosHazeSkyNearDistance(dirYUp, rangeDistance, args);
 
   const HazeNear near = hazeNearLookup(hazeIntegrated, apSampler, args, screenUV, dirYUp, forwardPerDistance,
                                        nearDistance);
@@ -778,8 +806,9 @@ NumosAirComposite numosEvaluateHaze(
   }
 
   c.mode = primaryMiss ? kNumosAirMiss : kNumosAirBeyond;
+  // What the near field replaces of the sky's air: its first `range`, or as far as the near field was read.
   vec3 farTRange;
-  c.farSRange = hazeEvalFar(dirYUp, numosWorldToAirKm(rangeDistance, args), args,
+  c.farSRange = hazeEvalFar(dirYUp, numosWorldToAirKm(primaryMiss ? nearDistance : rangeDistance, args), args,
                                          apFarScatter, apFarTransmittance, apSampler, farTRange);
   c.invFarTRange = 1.0f / max(farTRange, vec3(1e-4f));
   if (!primaryMiss)
@@ -794,7 +823,7 @@ NumosAirComposite numosEvaluateHaze(
   }
   else
   {
-    c.fogS = numosHazeSkyFog(dirYUp, rangeDistance, args, apFarScatter, apFarTransmittance, apSampler, c.fogT);
+    c.fogS = numosHazeSkyFog(dirYUp, nearDistance, args, apFarScatter, apFarTransmittance, apSampler, c.fogT);
   }
   if (!primaryMiss)
   {
@@ -919,10 +948,10 @@ float numosHazeGateError(
   vec3 unused;
   const NumosAirComposite sky = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, false, apFarScatter,
                                                   apFarTransmittance, apSampler, pixelCoordinate, true, 0.0f, unused);
-  // Just inside the range, so the surface takes the near-field branch.
+  // Just inside the range (or where the sky's near field ends), so the surface takes the near-field branch.
   const NumosAirComposite surface = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, false,
                                                       apFarScatter, apFarTransmittance, apSampler, pixelCoordinate,
-                                                      false, rangeDistance * (1.0f - 1e-5f), unused);
+                                                      false, numosHazeSkyNearDistance(sky.dirYUp, rangeDistance, args) * (1.0f - 1e-5f), unused);
   const vec3 weight = volumeAttenuation * radianceThroughput;
   const float cloudOpacity = saturate(cloudOverPixel.a);
   const vec3 cloudBeyond = max(cloudOverPixel.rgb - cloudOpacity * sky.farSRange * radianceThroughput, vec3(0.0f))

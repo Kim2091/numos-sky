@@ -291,7 +291,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 
   const float surface = apSurfaceForward(sceneLinearViewZ, surfaceArgs, screenUv);
   const bool sky = surface >= kApNoSurface;
-  const float endForward = min(surface, args.apFroxelRange);
+  // A ray that reaches the sky below the horizon ends at the fog's ground level, as the composite reads the
+  // near field (numosHazeSkyNearDistance).
+  const float skyEndForward = sky
+    ? numosAirKmToWorld(hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args), args) * forwardPerDistance : surface;
+  const float endForward = min(min(surface, skyEndForward), args.apFroxelRange);
   const float endWorld = endForward / forwardPerDistance;
   const float kmPerWorld = numosWorldToAirKm(1.0f, args);
   const float endKm = endWorld * kmPerWorld;
