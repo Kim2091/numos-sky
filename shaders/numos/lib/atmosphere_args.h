@@ -478,13 +478,13 @@ struct AtmosphereArgs {
   float hazeRollPatchiness;          // rolling fog: the banks' amplitude
   float hazeRollFeatureKm;           // rolling fog: the wisps' largest wavelength, haze km (banks: 8x)
   float hazeRollFadeStart;           // rolling fog: forward distance (world units) where it starts fading out
-  float hazeRollOffsetX;             // rolling fog: the wind's displacement of the noise, haze km, Y-up
+  float hazeRollOffsetX;             // rolling fog: the wind's displacement of the noise, Y-up, in bank cells (8 features), wrapped to [0, HAZE_ROLL_PERIOD_CELLS)
   float hazeRollOffsetY;
   float hazeRollOffsetZ;
   uint  hazeVolumeCount;             // local fog volumes in the volume buffer (HazeFogVolume)
   float hazeFogDiffusion;            // gain on the fog's diffuse sun and sky light (0: the orders' octaves only)
   uint  hazeRefLights;               // which lights the haze takes, in v3 and the reference (kHazeLights*)
-  uint  padHaze3;
+  float hazeRollWispGaps;            // rolling fog: how far the wisps break into separate wisps with clear gaps (0-1)
   uint  padHaze4;
   uint  padHaze5;
 

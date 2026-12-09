@@ -29,6 +29,7 @@
 #include "numos/weather.h"
 
 #include "../src/ground_field.h"
+#include "../src/haze_roll.h"
 #include "ground_host.h"
 #include "ground_scenarios.h"
 #include "../src/night_gain.h"
@@ -46,7 +47,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 270 + 7 * kMaxMoons);
+  CHECK(infos.size() == 271 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -489,6 +490,99 @@ static void testHazeNoTlas() {
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
+}
+
+// The rolling fog's wind offset (src/haze_roll.h): wrapped to the noise's period, it must stand for the same
+// fog as the unwrapped distance in every octave, and still move every frame after days of wind.
+static void testHazeRollWind() {
+  const double period = double(HAZE_ROLL_PERIOD_CELLS);
+  CHECK((HAZE_ROLL_PERIOD_CELLS & (HAZE_ROLL_PERIOD_CELLS - 1u)) == 0u);  // the shader wraps the lattice with a mask
+  for (double drift : kHazeRollOctaveDrift) {
+    CHECK(drift == std::floor(drift) && drift >= 1.0);  // whole periods of each octave per wrap
+  }
+  CHECK(hazeRollWrap(0.0) == 0.0 && hazeRollWrap(period) == 0.0 && hazeRollWrap(-period) == 0.0);
+  CHECK(hazeRollWrap(-1e-300) == 0.0);  // not the period itself
+  CHECK(std::fabs(hazeRollWrap(period + 1.25) - 1.25) < 1e-12 && std::fabs(hazeRollWrap(-1.25) - (period - 1.25)) < 1e-12);
+
+  // Two days of a 4 m/s wind over 2 m features at 60 fps: 345 600 m, 84 wraps of the offset.
+  const double speed = 4.0, direction = 0.7, feature = 2.0, dt = 1.0 / 60.0;
+  const double step = speed * dt / (kHazeRollBankFeatures * feature);
+  double offset[3] = { 0.0, 0.0, 0.0 };
+  double worst = 0.0;       // an octave's lattice position against the unwrapped distance, in its cells
+  double worstStep = 0.0;   // the frame's move as the shader's float against the true one, relative
+  bool inRange = true;
+  const long frames = 2L * 24L * 3600L * 60L;
+  float previous = 0.0f;
+  for (long frame = 1; frame <= frames; ++frame) {
+    hazeRollAdvance(offset, speed, direction, feature, dt);
+    inRange = inRange && offset[0] >= 0.0 && offset[0] < period && offset[1] >= 0.0 && offset[1] < period
+                      && offset[2] >= 0.0 && offset[2] < period;
+    const float sent = static_cast<float>(offset[0]);
+    if (frame % 9973 == 0 || frame > frames - 600) {
+      const double unwrapped[3] = { std::cos(direction) * step * double(frame), 0.15 * step * double(frame),
+                                    std::sin(direction) * step * double(frame) };
+      for (int axis = 0; axis < 3; ++axis) {
+        for (double drift : kHazeRollOctaveDrift) {
+          const double d = drift * (double(static_cast<float>(offset[axis])) - unwrapped[axis]);
+          worst = std::max(worst, std::fabs(d - period * std::round(d / period)));
+        }
+      }
+      // The move since the last frame, as the shader sees it (not across a wrap).
+      const double moved = double(sent) - double(previous);
+      if (frame > frames - 600 && moved > 0.0) {
+        worstStep = std::max(worstStep, std::fabs(moved / (std::cos(direction) * step) - 1.0));
+      }
+    }
+    previous = sent;
+  }
+  CHECK(inRange);
+  if (worst > 2e-3 || worstStep > 0.02) {
+    std::printf("FAILED haze roll wind: octave position off by %g cells, frame step off by %g\n", worst, worstStep);
+  }
+  CHECK(worst <= 2e-3);      // under a five-hundredth of the finest octave's cell
+  CHECK(worstStep <= 0.02);  // the fog still moves each frame by what the wind blew
+  // The distance itself as a float, as it was sent before: by then a frame's move is lost in its rounding.
+  const double distanceKm = speed * 0.001 * dt * double(frames) * std::cos(direction);
+  const float before = static_cast<float>(distanceKm), after = static_cast<float>(distanceKm + speed * 0.001 * dt * std::cos(direction));
+  CHECK(std::fabs(double(after - before) / (speed * 0.001 * dt * std::cos(direction)) - 1.0) > 0.1);
+
+  // The renderer sends the wrapped offset: a gale for a few frames wraps it many times.
+  LifetimeGpu gpu;
+  Renderer renderer;
+  Settings s;
+  s.hazeMode = 1;
+  s.hazeRollTurbulence = 1.0f;
+  s.hazeRollWindSpeed = 3.0e5f;
+  s.hazeRollFeatureMeters = 2.0f;
+  renderer.setSettings(s);
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  bool sentInRange = true, moved = false;
+  for (uint32_t frame = 1; frame <= 8; ++frame) {
+    FrameInputs in;
+    in.frameIndex = frame;
+    in.deltaSeconds = 0.5f;
+    in.cameraCut = frame == 1;
+    in.lastCameraCutFrame = 1;
+    in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+    in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+    in.cameraPositionGame = in.cameraPosition;
+    in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+    std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+    std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+    in.hostUnitsPerMeter = 1.0f;
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    renderer.beginFrame(gpu, in);
+    const AtmosphereArgs& a = renderer.outputs().args;
+    for (float v : { a.hazeRollOffsetX, a.hazeRollOffsetY, a.hazeRollOffsetZ }) {
+      sentInRange = sentInRange && v >= 0.0f && v < float(HAZE_ROLL_PERIOD_CELLS);
+    }
+    moved = moved || a.hazeRollOffsetX != 0.0f;
+    CHECK(a.hazeRollWispGaps == 1.0f && std::fabs(a.hazeRollFeatureKm - 0.002f) < 1e-6f);
+  }
+  CHECK(sentInRange && moved);
+  renderer.releaseGpuResources(gpu);
 }
 
 // World Scale is one similarity transform at the host boundary: a scene shrunk by k in game units,
@@ -1688,6 +1782,7 @@ int main(int argc, char** argv) {
   testSeed();
   testGpuLifetime();
   testHazeNoTlas();
+  testHazeRollWind();
   testWorldScaleInvariance();
   testGroundField();
   testGroundLevel();
