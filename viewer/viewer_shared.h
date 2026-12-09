@@ -61,6 +61,9 @@ struct Options {
   std::string weather;    // --weather Preset: render that weather preset over the settings
   std::string weatherTo;  // --weather-to Preset: blend toward it over --weather-seconds from frame 1
   float weatherSeconds = 1.0f;
+  float fogVisibility = 0.0f;  // --fog-visibility: over the weather preset's fog visibility, meters
+  float fogFalloff = 0.0f;     // --fog-falloff: over the weather preset's fog height falloff, meters
+  float groundAlbedo = 0.0f;   // --ground-albedo: the ground plane's albedo (grey) instead of the default
   bool noGround = false;  // no ground plane: every ray misses, as a skybox with no terrain below it
   bool markers = false;   // distance-marker pillars from 25 m to 3200 m (viewer_scene.h)
   // TEST ONLY: --world, the synthetic world of tests/ground_world.h (hills, a town, a river) drawn in place

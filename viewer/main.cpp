@@ -12,6 +12,7 @@
 //                [--night-sky dir] [--no-ground] [--markers] [--sky-ambient-check n]
 //                [--light x,y,z,r,g,b,radius]...   (sphere light in metres, radiance in viewer units)
 //                [--weather Preset] [--lightning-at frame]... [--lightning-pos x,y,z]  (strike there, metres)
+//                [--fog-visibility m] [--fog-falloff m]  (over the weather preset's fog)  [--ground-albedo a]
 //                [--sequence-dir dir] [--sequence-every n]  (also write every nth frame as dir/fNNNNN.ppm)
 //                [--seed NUMOS1-...] (the whole configuration from a seed; --set still applies over it)
 //                [--print-seed]      (print the seed of the configuration, weather and clocks at the end)
@@ -203,6 +204,12 @@ int main(int argc, char** argv) try {
         throw std::runtime_error("unknown weather preset " + opt.weather);
       }
       weather = weatherPreset(preset, settings);
+      if (opt.fogVisibility > 0.0f) {
+        weather.fogVisibilityMeters = opt.fogVisibility;
+      }
+      if (opt.fogFalloff > 0.0f) {
+        weather.fogHeightFalloffMeters = opt.fogFalloff;
+      }
       useWeather = true;
     } else if (seed.hasWeather) {
       weather = seed.weather;
@@ -467,6 +474,9 @@ int main(int argc, char** argv) try {
       ViewerFrameParams vp;
       vp.noGround = opt.noGround;
       vp.markers = opt.markers;
+      if (opt.groundAlbedo > 0.0f) {
+        vp.groundAlbedo = vec3(opt.groundAlbedo);
+      }
       vp.world = opt.world;
       vp.markerYawDeg = opt.yaw;
       vp.exposure = opt.exposure;
