@@ -4,8 +4,10 @@
 // NUMOS unit tests. No framework: each CHECK prints on failure and the exit code counts failures.
 // Optional argument: path to an rtx.conf to load (reports how many NUMOS keys it set).
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -27,6 +29,8 @@
 #include "numos/weather.h"
 
 #include "../src/ground_field.h"
+#include "ground_host.h"
+#include "ground_scenarios.h"
 #include "../src/night_gain.h"
 
 static int g_failures = 0;
@@ -667,55 +671,92 @@ static void testWorldScaleInvariance() {
   }
 }
 
-// The automatic ground level's field (src/ground_field.h): a low quantile sees past roofs, the
-// smoothing is a normalized Gaussian, unmeasured places fall back to the session mean, and the
-// field depends on where, not when.
+// The automatic ground level's field (src/ground_field.h): a low quantile sees past roofs and past a
+// hill, each bin has one vote, a bin never forgets, and the field depends on where, not when.
 static void testGroundField() {
   GroundField f;
   f.configure(100.0f, 200.0f);
-  // One cell of ground at 10 with a third of its samples on roofs at 25: the low quantile is ground.
+  // One bin of ground at 10 with a third of its samples on roofs at 25: the low quantile is ground.
   for (int i = 0; i < 60; ++i) {
-    f.addSample(30.0f + float(i % 7), 40.0f + float(i % 5), i % 3 == 0 ? 25.0f : 10.0f, 0.0, true);
+    f.beginBatch();
+    f.addSample(30.0f + float(i % 7), 40.0f + float(i % 5), i % 3 == 0 ? 25.0f : 10.0f);
   }
-  f.update(0.0, 0.0f, 0.0f, true);  // as in a camera cut's window: measurements apply at once
   float h = 0.0f;
-  CHECK(f.evaluate(50.0f, 50.0f, 0.0, h) && std::fabs(h - 10.0f) < 1e-3f);
+  CHECK(f.evaluate(50.0f, 50.0f, h) && std::fabs(h - 10.0f) < 1e-3f);
+  // It never forgets: a long look at the roofs alone (ten times the samples) leaves the ground where
+  // the street measured it, as long as a quarter of everything the bin has seen is ground.
+  for (int i = 0; i < 100; ++i) {
+    f.addSample(30.0f + float(i % 7), 40.0f + float(i % 5), 25.0f);
+  }
+  CHECK(f.evaluate(50.0f, 50.0f, h) && std::fabs(h - 10.0f) < 1e-3f);
 
-  // Two plateaus, 0 west of x = 0 and 100 east of it: halfway at the step, each value away from it.
+  // Two plateaus, 0 west of x = 0 and 100 east of it: the low one wins until the high one holds three
+  // quarters of the weight, so the level stays low well into the high side and is high far inside it.
   GroundField g;
   g.configure(100.0f, 200.0f);
   for (int iz = -10; iz < 10; ++iz) {
     for (int ix = -10; ix < 10; ++ix) {
       for (int s = 0; s < 8; ++s) {
-        g.addSample(100.0f * float(ix) + 50.0f, 100.0f * float(iz) + 50.0f, ix < 0 ? 0.0f : 100.0f, 0.0, true);
+        g.beginBatch();
+        g.addSample(100.0f * float(ix) + 50.0f, 100.0f * float(iz) + 50.0f, ix < 0 ? 0.0f : 100.0f);
       }
     }
   }
-  CHECK(g.evaluate(0.0f, 0.0f, 0.0, h) && std::fabs(h - 50.0f) < 1.0f);
-  CHECK(g.evaluate(-600.0f, 0.0f, 0.0, h) && h < 2.0f);
-  CHECK(g.evaluate(600.0f, 0.0f, 0.0, h) && h > 98.0f);
-  // Far from everything: the session mean (50).
-  CHECK(g.evaluate(1e5f, -3e4f, 0.0, h) && std::fabs(h - 50.0f) < 1e-2f);
+  CHECK(g.evaluate(0.0f, 0.0f, h) && h < 1.0f);
+  CHECK(g.evaluate(-600.0f, 0.0f, h) && h < 1.0f);
+  CHECK(g.evaluate(600.0f, 0.0f, h) && h > 99.0f);
+  // It only rises on the way across.
+  float previous = 0.0f;
+  CHECK(g.evaluate(0.0f, 0.0f, previous));
+  for (float x = 5.0f; x <= 600.0f; x += 5.0f) {
+    CHECK(g.evaluate(x, 0.0f, h) && h >= previous - 1e-3f);
+    previous = h;
+  }
+  // Out of reach of every bin: nothing to say.
+  CHECK(!g.evaluate(1e5f, -3e4f, h));
 
-  // A new cell fades in rather than appearing at once; after a cut it applies immediately.
+  // A hill on a plain: 9 bins of hill at 80 among 400 of plain at 0. On the hilltop the level is the plain.
+  GroundField hill;
+  hill.configure(100.0f, 400.0f);
+  for (int iz = -10; iz < 10; ++iz) {
+    for (int ix = -10; ix < 10; ++ix) {
+      const bool top = std::abs(ix) <= 1 && std::abs(iz) <= 1;
+      // The hilltop is probed far more densely than the plain: it is one vote a bin all the same.
+      for (int s = 0; s < (top ? 400 : 4); ++s) {
+        hill.beginBatch();
+        hill.addSample(100.0f * float(ix) + 50.0f, 100.0f * float(iz) + 50.0f, top ? 80.0f : 0.0f);
+      }
+    }
+  }
+  CHECK(hill.evaluate(50.0f, 50.0f, h) && std::fabs(h) < 1e-3f);
+
+  // One batch alone has no say (a bad frame); a second one confirms the bin. A quarter of a bin's
+  // samples may lie far too low (probes that fell through a hole) without moving it.
   GroundField n;
   n.configure(100.0f, 200.0f);
-  for (int i = 0; i < 8; ++i) {
-    n.addSample(50.0f, 50.0f, 7.0f, 10.0, false);
-  }
-  CHECK(!n.evaluate(50.0f, 50.0f, 10.0, h));
-  CHECK(n.evaluate(50.0f, 50.0f, 10.0 + GroundField::kFadeInSeconds, h) && std::fabs(h - 7.0f) < 1e-4f);
-  // A refined measurement moves the published value at the given rate, and all the way on a snap.
-  for (int i = 0; i < GroundField::kSamplesPerCell; ++i) {
-    n.addSample(50.0f, 50.0f, 27.0f, 20.0, false);
-  }
-  n.update(20.0, 1.0f, 5.0f, false);
-  CHECK(n.evaluate(50.0f, 50.0f, 20.0, h) && std::fabs(h - 12.0f) < 1e-3f);
-  n.update(20.0, 0.0f, 0.0f, true);
-  CHECK(n.evaluate(50.0f, 50.0f, 20.0, h) && std::fabs(h - 27.0f) < 1e-3f);
+  n.beginBatch();
+  n.addSample(50.0f, 50.0f, 27.0f);
+  n.addSample(50.0f, 50.0f, 27.0f);
+  CHECK(!n.evaluate(50.0f, 50.0f, h));
+  n.beginBatch();
+  n.addSample(50.0f, 50.0f, 27.0f);
+  CHECK(n.evaluate(50.0f, 50.0f, h) && std::fabs(h - 27.0f) < 1e-4f);
+  n.addSample(50.0f, 50.0f, -4000.0f);
+  CHECK(n.evaluate(50.0f, 50.0f, h) && std::fabs(h - 27.0f) < 1e-4f);
+  CHECK(GroundField::binRank(1) == 0 && GroundField::binRank(2) == 1 && GroundField::binRank(4) == 1
+        && GroundField::binRank(8) == 2 && GroundField::binRank(16) == 4);
   // A different grid is a different field.
   n.configure(50.0f, 200.0f);
-  CHECK(n.cellCount() == 0 && !n.evaluate(50.0f, 50.0f, 20.0, h));
+  CHECK(n.binCount() == 0 && !n.evaluate(50.0f, 50.0f, h));
+
+  // Full: the least recently measured bins go, the rest stay.
+  GroundField big;
+  big.configure(1.0f, 1e6f);
+  for (size_t i = 0; i < GroundField::kMaxBins + 100; ++i) {
+    big.beginBatch();
+    big.addSample(float(i % 1000) + 0.5f, float(i / 1000) + 0.5f, float(i));
+  }
+  CHECK(big.binCount() <= GroundField::kMaxBins && big.binCount() > GroundField::kMaxBins / 2);
 }
 
 // The ground level in the renderer: host ground points and readback probe hits both reach it, in the
@@ -954,6 +995,192 @@ static void testGroundReset() {
   // measured through the cut (no fallback to the configured -500) and still averages the plateau.
   run(Cut::CameraCutOnly, 40.0f, allNew, gap, level, measured);
   CHECK(allNew && !gap && measured && std::fabs(level - 40.0f) < 1e-2f);
+}
+
+// The automatic ground datum against a synthetic host (ground_world.h): a culled TLAS and scripted cameras
+// (ground_scenarios.h). The plain run checks the game-scale, frustum-culled host on three scripts.
+// NUMOS_GROUND_REPORT=1 runs every script against every host model at two scales and prints a table per
+// run, NUMOS_GROUND_ONLY=<part of "scale-host-script"> picks runs, NUMOS_GROUND_TRACE=<dir> writes each
+// run's datum as CSV.
+static void testGroundWorld(bool report) {
+  namespace gw = groundworld;
+  struct Host { const char* name; gw::HostModel model; };
+  gw::HostModel complete, frustum, culled, lagged, holes;
+  complete.frustumCull = complete.occlusionCull = false;
+  frustum.occlusionCull = false;
+  lagged.lagged = true;
+  holes.holes = true;
+  const Host hosts[] = { { "culled", culled }, { "frustum", frustum }, { "complete", complete }, { "lagged", lagged },
+                         { "holes", holes } };
+  struct Scale { const char* name; double unitsPerMeter; float worldScale; };
+  // "game": 70 units a metre and World Scale 0.25, so the default smoothing spans 1 km of ground.
+  // "unit": 1 unit a metre at World Scale 1, 4 km.
+  const Scale scales[] = { { "game", 70.0, 0.25f }, { "unit", 1.0, 1.0f } };
+  struct Run { const char* name; gw::Script script; };
+  const Run runs[] = { { "town", gw::townScript() }, { "hillwalk", gw::hillWalkScript() }, { "hill", gw::hillScript() },
+                       { "teleport", gw::teleportScript() }, { "fly", gw::flyScript() }, { "deck", gw::deckScript() },
+                       { "river", gw::riverScript() } };
+  const char* traceDir = std::getenv("NUMOS_GROUND_TRACE");
+  const char* only = std::getenv("NUMOS_GROUND_ONLY");
+  for (const Scale& scale : scales) {
+    for (const Host& host : hosts) {
+      for (const Run& run : runs) {
+        const std::string id = std::string(scale.name) + "-" + host.name + "-" + run.name;
+        const bool plain = &scale == &scales[0] && &host == &hosts[1] && (&run == &runs[0] || &run == &runs[1] || &run == &runs[3]);
+        if (only != nullptr ? id.find(only) == std::string::npos : !report && !plain) {
+          continue;
+        }
+        Settings s;
+        s.worldScale = scale.worldScale;
+        s.groundLevelWorldUnits = float(-500.0 * scale.unitsPerMeter);
+        const auto t0 = std::chrono::steady_clock::now();
+        const gw::Trace trace = gw::simulate(host.model, scale.unitsPerMeter, s, run.script.seconds(), run.script);
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (report) {
+          std::printf("== %s / %s / %s: %zu frames in %.1f s; probes %llu, hits %.1f %%, accepted %.2f %% (%.1f a frame), sea bed accepted %llu\n",
+                      scale.name, host.name, run.name, trace.time.size(), wall, (unsigned long long)trace.probes,
+                      100.0 * double(trace.hits) / double(std::max<uint64_t>(trace.probes, 1)),
+                      100.0 * double(trace.accepted) / double(std::max<uint64_t>(trace.probes, 1)),
+                      64.0 * double(trace.accepted) / double(std::max<uint64_t>(trace.probes, 1)),
+                      (unsigned long long)trace.acceptedSeaBed);
+          for (const gw::Script::Segment& seg : run.script.segments()) {
+            const gw::Span sp = gw::span(trace, seg.start, seg.end);
+            const gw::Pose end = seg.at(1.0);
+            std::printf("   %-16s %6.1f-%6.1f s  datum %8.2f .. %8.2f  (range %6.2f, end %8.2f, fastest %5.2f m/s)  camera above datum at end %7.2f%s\n",
+                        seg.name, seg.start, seg.end, sp.lo, sp.hi, sp.range(), sp.last, sp.fastest, end.position.y - sp.last,
+                        sp.allMeasured ? "" : "  [not measured at times]");
+          }
+        }
+        if (traceDir != nullptr) {
+          const std::string path = std::string(traceDir) + "/" + id + ".csv";
+          if (FILE* f = std::fopen(path.c_str(), "w")) {
+            std::fprintf(f, "t,datum,camera,measured\n");
+            for (size_t i = 0; i < trace.time.size(); i += 6) {
+              std::fprintf(f, "%.3f,%.3f,%.3f,%d\n", trace.time[i], trace.datum[i], trace.cameraY[i], int(trace.measured[i]));
+            }
+            std::fclose(f);
+          }
+        }
+        // What "usable" means, on every host model and at both scales. Nothing far under the land is ever
+        // taken for ground; measured within half a second of a cut (a few frames where the probes are dense,
+        // longer where the world is large against what the camera sees of it); and once a cut's first
+        // two seconds are over the level never moves faster than a walk warrants.
+        const bool sound = &host != &hosts[3] && &host != &hosts[4];  // no hole the camera can see through, ever
+        CHECK(!sound || trace.acceptedSeaBed == 0);
+        if (&host == &hosts[4]) {
+          continue;  // a TLAS with holes in view is outside what the probes can be asked to survive: reported only
+        }
+        for (size_t i = 0; i < trace.time.size(); ++i) {
+          bool afterCut = trace.time[i] < 0.5;
+          for (const gw::Script::Segment& seg : run.script.segments()) {
+            afterCut = afterCut || (std::strstr(seg.name, "arrive") && trace.time[i] >= seg.start && trace.time[i] < seg.start + 0.5);
+          }
+          CHECK(afterCut || trace.measured[i]);
+        }
+        for (const gw::Script::Segment& seg : run.script.segments()) {
+          const bool arrives = std::strstr(seg.name, "arrive") != nullptr || seg.start == 0.0;
+          const gw::Span sp = gw::span(trace, seg.start + (arrives ? 2.1 : 0.0), seg.end);
+          CHECK(sp.fastest <= (arrives ? 4.5 : 1.0));
+          // Standing, turning, looking down and jumping move it at the creep rate at most.
+          if (std::strstr(seg.name, "still") || std::strstr(seg.name, "turn") || std::strstr(seg.name, "jump")
+              || std::strstr(seg.name, "look") || std::strstr(seg.name, "again")) {
+            CHECK(arrives || sp.fastest <= 0.26);
+          }
+        }
+        if (&scale != &scales[0]) {
+          continue;  // the places below are judged at the game's scale (a region of 1 km)
+        }
+        if (&run == &runs[0]) {
+          // The town: in the streets, where the houses hide everything else, the level is the street's
+          // (standing, turning, walking). From the roof the land around the town comes into view, lower than
+          // the town, and the level sinks to the region's low ground, once and slowly; back in the street
+          // it stays there.
+          const gw::Span streets = gw::span(trace, 2.1, 127.0), all = gw::span(trace, 2.1, run.script.seconds());
+          const gw::Span back = gw::span(trace, 184.0, run.script.seconds());
+          CHECK(streets.range() < 1.0 && std::fabs(streets.last - gw::World::kTownLevel) < 1.0);
+          CHECK(all.range() < 12.0 && all.hi <= gw::World::kTownLevel + 0.01 && back.range() < 2.0);
+        } else if (&run == &runs[1]) {
+          // The hill, walked up from the valley: the level stays within a few metres of the valley's, so the
+          // top is 90 m and more above the fog's ground.
+          const gw::Span climb = gw::span(trace, 2.1, 160.0), top = gw::span(trace, 160.0, run.script.seconds());
+          CHECK(climb.range() < 8.0 && top.range() < 12.0);
+          CHECK(gw::eyeOnLand(gw::World::kHillX, gw::World::kHillZ - 20.0) - top.hi > 90.0);
+        } else if (&run == &runs[3]) {
+          // Arrivals: two seconds after each load the level is within a few metres of where it is half a
+          // minute later, and on the hilltop that is 90 m and more below the camera.
+          for (const gw::Script::Segment& seg : run.script.segments()) {
+            if (std::strstr(seg.name, "arrive")) {
+              CHECK(std::fabs(gw::datumAt(trace, seg.start + 2.1) - gw::datumAt(trace, seg.end - 0.1)) < 6.0);
+            }
+          }
+          CHECK(gw::eyeOnLand(gw::World::kHillX, gw::World::kHillZ) - gw::datumAt(trace, 2.1) > 90.0);
+        }
+      }
+    }
+  }
+
+  // A Z-up host measures the same world the same.
+  {
+    Settings s;
+    s.worldScale = 0.25f;
+    const gw::Script script = gw::teleportScript();
+    const gw::Trace yUp = gw::simulate(frustum, 70.0, s, 32.0, script, false);
+    const gw::Trace zUp = gw::simulate(frustum, 70.0, s, 32.0, script, true);
+    double worst = 0.0;
+    for (size_t i = 0; i < yUp.datum.size(); ++i) {
+      worst = std::max(worst, std::fabs(yUp.datum[i] - zUp.datum[i]));
+    }
+    CHECK(zUp.accepted > 1000 && worst < 0.05);
+  }
+  // No TLAS, and a TLAS with nothing in reach: nothing measured, the configured level.
+  {
+    Settings s;
+    s.worldScale = 0.25f;
+    s.groundLevelWorldUnits = -35000.0f;
+    const gw::Trace none = gw::simulate(frustum, 70.0, s, 3.0, [](double) {
+      gw::Pose p = gw::poseAt(0, gw::World::kTownLevel + gw::kEye, -100, 0);
+      p.tlas = false;
+      return p;
+    });
+    gw::HostModel empty = frustum;
+    empty.seaBed = false;
+    const gw::Trace far = gw::simulate(empty, 70.0, s, 3.0, [](double) { return gw::poseAt(60000, 50, 0, 0, -20); });
+    for (size_t i = 0; i < none.datum.size(); ++i) {
+      CHECK(!none.measured[i] && std::fabs(none.datum[i] + 500.0) < 1e-3);
+      CHECK(!far.measured[i] && std::fabs(far.datum[i] + 500.0) < 1e-3);
+    }
+  }
+
+  if (report) {
+    // The field's cost on the CPU: a full field (every bin within the kernel), one evaluation and one
+    // batch of 64 samples a frame.
+    GroundField field;
+    field.configure(1.0f, 16.0f);
+    uint32_t n = 0;
+    for (int iz = -64; iz < 64; ++iz) {
+      for (int ix = -64; ix < 64; ++ix) {
+        for (int k = 0; k < 4; ++k) {
+          field.beginBatch();
+          field.addSample(float(ix) + 0.5f, float(iz) + 0.5f, float((n++ * 2654435761u) >> 20) * 0.01f);
+        }
+      }
+    }
+    const int rounds = 2000;
+    float h = 0.0f, sum = 0.0f;
+    auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < rounds; ++i) {
+      field.evaluate(float(i % 7), float(i % 5), h);
+      sum += h;
+    }
+    const double evaluate = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / rounds;
+    t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < rounds * 64; ++i) {
+      field.addSample(float((i * 37) % 128) - 63.5f, float((i * 91) % 128) - 63.5f, float(i % 100));
+    }
+    const double add = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / rounds;
+    std::printf("ground field cost: %zu bins; evaluate %.1f us, 64 samples %.1f us (checksum %g)\n", field.binCount(),
+                evaluate * 1e6, add * 1e6, double(sum));
+  }
 }
 
 // The screen march rate: the deprecated switches migrate to fixed rates, Auto follows the resolutions.
@@ -1447,6 +1674,7 @@ int main(int argc, char** argv) {
   testGroundField();
   testGroundLevel();
   testGroundReset();
+  testGroundWorld(std::getenv("NUMOS_GROUND_REPORT") != nullptr);
   testMarchRate();
   testNightGain();
   testNightGains();

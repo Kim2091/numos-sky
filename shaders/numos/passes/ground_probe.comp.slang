@@ -3,19 +3,24 @@
 
 // Ground probes for the automatic ground datum (docs/DESIGN.md "Ground level"; lib/ground_probe.h).
 //
-// One thread per probe. Probe n of the session takes point n of the R2 sequence, spread over a disc
-// around the camera with a density falling as 1 / r (radius linear in the sequence), so the ground
+// One thread per probe. Probe n of the session takes point n of the R2 sequence, spread over the
+// sector of a disc around the camera that the view covers (the whole disc when the camera looks
+// steeply up or down) with a density falling as 1 / r (radius linear in the sequence), so the ground
 // near the camera is measured densely and the rest sparsely. Its ray starts startAboveWorld above
 // the camera and runs straight down for lengthWorld against the opaque scene. It records the first
 // hit, whatever it is: roofs and canopies are rejected later by the CPU's low per-cell statistic.
 // A miss (nothing loaded there, or the start point is inside a mountain) writes w = 0.
 //
-// With `validate`, a hit counts only where the camera sees it, inside the cone around its forward that
-// holds the frustum and with nothing in the TLAS between the camera and the hit. The host's TLAS holds
-// what the frame drew: geometry outside the frustum or hidden behind other geometry may be missing
-// (frustum and occlusion culling), and a probe there falls through to whatever lies below (terrain
-// under a street, a river bed), which the low quantile then takes for the ground and which changed
-// with every turn of the camera. Rejected hits write w = 0.25 (counted as misses).
+// With `validate`, a hit counts only where the camera sees it: inside the view frustum (less a margin)
+// and with nothing in the TLAS between the camera and the hit. The host's TLAS holds what the frame
+// drew: geometry outside the frustum or hidden behind other geometry may be missing (frustum and
+// occlusion culling), and a probe there falls through to whatever lies below (terrain under a street,
+// a river bed), which the low quantile then takes for the ground and which changed with every turn of
+// the camera. The frustum itself, not a cone around it: the frustum is convex, so the whole sight
+// line to a hit inside it lies inside it, where nothing is frustum culled. A cone that holds the
+// frustum also holds directions below and above the picture; the ground at the camera's feet is
+// culled there, the sight line passes through where it was, and a hit far under the land counts as
+// seen. Rejected hits write w = 0.25 (counted as misses).
 //
 // Dispatched only with a host TLAS (FrameInputs::opaqueTlas).
 
@@ -44,7 +49,7 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   const uint n = probeArgs.sequenceBase + i;
   const vec2 u = vec2(float((n * 3242174889u) >> 8u), float((n * 2447445413u) >> 8u)) * (1.0f / 16777216.0f);
   const float r = probeArgs.radiusWorld * u.x;
-  const float phi = 2.0f * kPi * u.y;
+  const float phi = probeArgs.azimuthCentre + (2.0f * u.y - 1.0f) * probeArgs.azimuthHalfSpan;
   const bool isZUp = probeArgs.isZUp != 0u;
   const bool flip = probeArgs.flipUpAxis != 0u;
   const vec3 origin = probeArgs.originWorld
@@ -70,7 +75,10 @@ void main(uint3 threadId : SV_DispatchThreadID) {
     const vec3 toPoint = point - probeArgs.originWorld;
     const float distance = length(toPoint);
     const vec3 direction = toPoint / max(distance, 1e-6f);
-    bool seen = dot(direction, probeArgs.forwardWorld) >= probeArgs.cosViewCone;
+    const float ahead = dot(direction, probeArgs.forwardWorld);
+    bool seen = ahead > 0.0f
+             && abs(dot(direction, probeArgs.rightWorld)) <= probeArgs.tanHalfX * ahead
+             && abs(dot(direction, probeArgs.upWorld)) <= probeArgs.tanHalfY * ahead;
     if (seen) {
       RayDesc view;
       view.Origin = probeArgs.originWorld;

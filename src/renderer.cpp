@@ -1423,7 +1423,11 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeVolumeCount = args.apHazeMode != 0u ? m_hazeVolumeCount : 0u;
     if (args.apHazeMode != 0u) {
       args.aerialPerspectiveMieAnisotropyMax = 1.0f;
-      if (m_settings.hazeGroundFromCamera) {
+      // The height fog stands on the ground level. On the camera's own height less Haze Eye Height instead
+      // on request (Haze Ground From Camera), and while Ground Level: Auto has nothing measured (no TLAS, no
+      // ground points, the first frames after a load): the configured level is then a guess at best, and a
+      // fog whose base is far from the player is either gone or everywhere.
+      if (m_settings.hazeGroundFromCamera || (m_settings.groundLevelAuto && !m_groundLevelMeasured)) {
         args.apCameraAltitudeKm = std::max(m_settings.hazeEyeHeightWorldUnits, 0.0f) / std::max(args.apWorldUnitsPerKm, 1e-6f);
       }
     }
@@ -3714,22 +3718,27 @@ Vector3 Renderer::Impl::lightningRenderPosition() const {
 
 // ---- Ground level (docs/DESIGN.md "Ground level") ----
 // Altitude zero for the sky, the height fog and the cloud field. Manual: groundLevelWorldUnits.
-// Auto: the measured, world-anchored ground field (GroundField) evaluated under the resolved anchor,
-// so the deck sits its configured height above the local ground wherever the player goes; jumping or
-// climbing does not move it (the field is a function of horizontal position), and the field's
-// smoothing (groundSmoothingMeters, NUMOS metres) keeps it to the land's large-scale shape.
+// Auto: the measured, world-anchored ground field (GroundField) evaluated under the resolved anchor:
+// the level of the low ground of the region (groundSmoothingMeters, NUMOS metres), so the fog and the
+// deck keep their heights above the land wherever the player goes, while a jump, a roof or a hill the
+// player climbs does not move it (the field is a function of horizontal position, and a hill is above
+// the region's low ground).
 namespace {
   constexpr float  kGroundProbeAboveKm = 4.0f;     // probe rays start this far above the camera (NUMOS km)
   constexpr float  kGroundProbeBelowKm = 4.0f;     // ... and reach this far below it
-  constexpr float  kGroundRateKmPerSecond = 0.02f; // fastest a refined measurement moves the field
-  constexpr double kGroundCutWindowSeconds = 2.0;  // after a camera cut, new measurements apply at once
-  constexpr double kGroundSettleSeconds = 10.0;    // after a cut the level follows the field even standing still
-  constexpr float  kGroundHoldMoveMeters = 0.5f;   // the camera counts as moving once this far (true metres) from
-                                                   // where the level last followed the field
-  constexpr float  kGroundOutputMetersPerSecond = 4.0f; // fastest the level in force moves (true metres)
-  constexpr double kGroundMoveFollowSeconds = 1.0; // after each 0.5 m step the level keeps following this long
-  constexpr float  kGroundEyeHeightMeters = 1.7f;  // indoors: the floor is this far below the camera
+  constexpr float  kGroundBinsPerSigma = 16.0f;    // the field's bins are this fraction of the smoothing
+  constexpr double kGroundCutWindowSeconds = 2.0;  // after a camera cut the level is the field's, unfiltered
+  constexpr double kGroundSettleSeconds = 10.0;    // ... and until then it may still move at the settle rate
+  constexpr float  kGroundSettleMetersPerSecond = 4.0f;  // (true metres)
+  // Afterwards the level in force moves with the distance travelled and barely with time: this much per
+  // true metre the camera moves over the ground, plus a slow creep that lets a measurement still filling
+  // in arrive while the camera stands.
+  constexpr float  kGroundMetersPerMeterTravelled = 0.1f;
+  constexpr float  kGroundCreepMetersPerSecond = 0.25f;
+  constexpr float  kGroundEyeHeightMeters = 1.7f;  // the camera's feet (and an interior's floor) are this far below it
   constexpr float  kGroundVisibilitySlack = 0.02f; // a probe hit is hidden if a blocker lies in front of its last 2 %
+  constexpr float  kGroundFrustumMargin = 0.9f;    // a probe hit counts inside this fraction of the frustum's extent
+  constexpr uint32_t kGroundEvaluateEvery = 4u;    // frames between evaluations of the field under the camera
 
   // An engine-space vector into the atmosphere's Y-up frame (unscaled), as getAtmosphereArgs does.
   Vector3 engineToYUp(const Vector3& v, bool zUp, bool flip) {
@@ -3742,23 +3751,28 @@ namespace {
 }
 
 namespace {
-  // Cosine of the half-angle of the cone around the view axis that holds the frustum: the direction of
-  // the NDC corner (1, 1) through projectionToView (column-major), with a 10 % margin on the tangent.
-  // 0 (a hemisphere) if the matrix gives nothing usable.
-  float groundProbeViewConeCos(const float m[16]) {
-    float v[4];
-    for (int r = 0; r < 4; ++r) {
-      v[r] = m[0 * 4 + r] * 1.0f + m[1 * 4 + r] * 1.0f + m[2 * 4 + r] * 0.5f + m[3 * 4 + r] * 1.0f;
+  // The frustum's half-extents as tangents (horizontal, vertical): the smallest |x / z| and |y / z| of
+  // the four NDC corners through projectionToView (column-major), so an off-centre projection gives the
+  // symmetric frustum inside it. False if the matrix gives nothing usable.
+  bool groundProbeFrustumTangents(const float m[16], float& tanX, float& tanY) {
+    tanX = tanY = 1e30f;
+    for (int corner = 0; corner < 4; ++corner) {
+      const float nx = (corner & 1) ? 1.0f : -1.0f, ny = (corner & 2) ? 1.0f : -1.0f;
+      float v[4];
+      for (int r = 0; r < 4; ++r) {
+        v[r] = m[0 * 4 + r] * nx + m[1 * 4 + r] * ny + m[2 * 4 + r] * 0.5f + m[3 * 4 + r] * 1.0f;
+      }
+      if (!(std::fabs(v[3]) > 1e-12f)) {
+        return false;
+      }
+      const float x = std::fabs(v[0] / v[3]), y = std::fabs(v[1] / v[3]), z = std::fabs(v[2] / v[3]);
+      if (!(z > 1e-12f) || !std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+      }
+      tanX = std::min(tanX, x / z);
+      tanY = std::min(tanY, y / z);
     }
-    if (!(std::fabs(v[3]) > 1e-12f)) {
-      return 0.0f;
-    }
-    const float x = v[0] / v[3], y = v[1] / v[3], z = std::fabs(v[2] / v[3]);
-    if (!(z > 1e-12f) || !std::isfinite(x) || !std::isfinite(y)) {
-      return 0.0f;
-    }
-    const float tanHalf = 1.1f * std::sqrt(x * x + y * y) / z;
-    return std::max(1.0f / std::sqrt(1.0f + tanHalf * tanHalf), 0.0f);
+    return tanX > 1e-6f && tanY > 1e-6f;
   }
 }
 
@@ -3802,6 +3816,7 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
   m_groundInterior = false;
   if (worldChanged || leftInterior) {
     m_groundField.reset();
+    m_groundFieldValid = false;
     m_groundOutputValid = false;
     for (GroundProbeSlot& slot : m_groundProbeSlots) {
       slot.stale = slot.pending;
@@ -3819,17 +3834,18 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
   bool measured = false;
 
   if (m_settings.groundLevelAuto) {
-    // Cells half the smoothing sigma: the kernel spans a dozen of them, and each holds enough probe
-    // hits for its low quantile to see past the roofs.
     const float sigmaWorld = std::max(m_settings.groundSmoothingMeters, 100.0f) * 0.001f * unitsPerKm;
-    if (m_groundField.sigma() != sigmaWorld && m_groundField.cellCount() > 0u) {
+    if (m_groundField.sigma() != sigmaWorld && m_groundField.binCount() > 0u) {
       // configure() discards the field; the level in force glides to the new one (settle window).
       m_groundSettleUntil = now + kGroundSettleSeconds;
     }
-    m_groundField.configure(0.5f * sigmaWorld, sigmaWorld);
+    if (m_groundField.sigma() != sigmaWorld) {
+      m_groundFieldValid = false;
+    }
+    m_groundField.configure(sigmaWorld / kGroundBinsPerSigma, sigmaWorld);
     auto addWorldPoint = [&](const Vector3& world) {
       const Vector3 p = engineToYUp(world, zUp, flip);
-      m_groundField.addSample(p.x, p.z, p.y, now, fast);
+      m_groundField.addSample(p.x, p.z, p.y);
     };
     // Probe hits that have come back, in the world frame of the frame that cast them.
     for (GroundProbeSlot& slot : m_groundProbeSlots) {
@@ -3845,6 +3861,7 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
         slot.stale = false;
         continue;  // the old world's
       }
+      m_groundField.beginBatch();
       for (uint32_t i = 0; i < GROUND_PROBE_COUNT; ++i) {
         if (hits[i * 4 + 3] > 0.5f) {
           addWorldPoint(Vector3(hits[i * 4 + 0], hits[i * 4 + 1], hits[i * 4 + 2]) + slot.renderToWorld);
@@ -3852,43 +3869,39 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
       }
     }
     // Host ground points, this frame's.
+    m_groundField.beginBatch();
     for (uint32_t i = 0; m_inputs.groundPoints != nullptr && i < m_inputs.groundPointCount; ++i) {
       addWorldPoint(m_inputs.groundPoints[i] + renderToWorld);
     }
-    m_groundField.update(now, dt, kGroundRateKmPerSecond * unitsPerKm, fast);
-    float height = 0.0f;
-    if (m_groundField.evaluate(anchorYUp.x, anchorYUp.z, now, height)) {
-      // The level in force follows the field only while the camera moves (or settles after a cut), at a
-      // bounded rate, so it does not drift while the camera stands still and a re-measurement (a new
-      // smoothing, a field reset) glides instead of jumping.
+    // The field under the camera, every frame within a cut's window and every fourth otherwise: it moves
+    // far slower than that, and the evaluation is the dearest part of the frame's work here.
+    if (fast || !m_groundFieldValid || m_inputs.frameIndex % kGroundEvaluateEvery == 0u) {
+      m_groundFieldValid = m_groundField.evaluate(anchorYUp.x, anchorYUp.z, m_groundFieldYUp);
+    }
+    if (m_groundFieldValid) {
+      float height = m_groundFieldYUp;
+      // Never above the camera's feet: whatever the camera stands on is at or above the ground, and what
+      // the camera has seen so far can be the high ground alone (a slope it faces, the roofs around it).
+      height = std::min(height, anchorYUp.y - kGroundEyeHeightMeters * unitsPerMeter);
+      // The level in force follows that at a bounded rate (none within a cut's window): with the
+      // distance travelled, so a walk takes the level along as the land changes, and barely with time,
+      // so neither a measurement still filling in nor a jump pumps the fog while the camera stands.
       const float dx = anchorYUp.x - m_groundHoldAnchorYUp.x;
       const float dz = anchorYUp.z - m_groundHoldAnchorYUp.z;
-      const float holdMove = kGroundHoldMoveMeters * unitsPerMeter;
-      const bool moving = dx * dx + dz * dz > holdMove * holdMove;
       if (!m_groundOutputValid || fast) {
         m_groundOutputYUp = height;
-        m_groundHoldAnchorYUp = anchorYUp;
-      } else if (moving || now <= m_groundSettleUntil) {
-        const float step = kGroundOutputMetersPerSecond * unitsPerMeter * dt;
+      } else {
+        const float perSecond = now <= m_groundSettleUntil ? kGroundSettleMetersPerSecond : kGroundCreepMetersPerSecond;
+        const float step = perSecond * unitsPerMeter * dt + kGroundMetersPerMeterTravelled * std::sqrt(dx * dx + dz * dz);
         m_groundOutputYUp += std::min(std::max(height - m_groundOutputYUp, -step), step);
-        if (moving) {
-          // A walk moves 0.5 m in several frames: keep following for a second after each step.
-          m_groundHoldAnchorYUp = anchorYUp;
-          m_groundSettleUntil = std::max(m_groundSettleUntil, now + kGroundMoveFollowSeconds);
-        }
       }
+      m_groundHoldAnchorYUp = anchorYUp;
       m_groundOutputValid = true;
       groundYUp = m_groundOutputYUp;
       measured = true;
     } else if (m_groundOutputValid) {
       groundYUp = m_groundOutputYUp;  // re-measuring after a reset: hold, do not fall back to the configured level
       measured = true;
-    }
-    if (measured) {
-      // Never above the camera's feet: whatever the camera stands on is at or above the ground, and probes
-      // that only see roofs (a street hidden by the buildings around it) would otherwise lift the fog base
-      // over the camera.
-      groundYUp = std::min(groundYUp, anchorYUp.y - kGroundEyeHeightMeters * unitsPerMeter);
     }
     if (m_inputs.opaqueTlas != 0) {
       dispatchGroundProbes(rec, renderToWorld, sigmaWorld);
@@ -3930,12 +3943,53 @@ void Renderer::Impl::dispatchGroundProbes(PassRecorder& rec, const Vector3& rend
   a.sequenceBase = m_groundProbeSequence;
   a.isZUp = m_inputs.zUp ? 1u : 0u;
   a.flipUpAxis = m_settings.flipUpAxis ? 1u : 0u;
-  // Only hits the camera sees (ground_probe.comp.slang): inside the cone around forward that holds the
-  // frustum, its half-angle from the projection's corner.
+  // Only hits the camera sees (ground_probe.comp.slang): inside the frustum, less a margin for what the
+  // host culled a frame ago or against a jittered projection.
   a.validate = 1u;
   a.visibilitySlack = kGroundVisibilitySlack;
-  a.forwardWorld = m_inputs.cameraForward;
-  a.cosViewCone = groundProbeViewConeCos(m_inputs.projectionToView);
+  const float* v = m_inputs.viewToWorld;
+  const Vector3 forward = m_inputs.cameraForward;
+  Vector3 right(v[0], v[1], v[2]), up(v[4], v[5], v[6]);
+  const float rightLength = length(right), upLength = length(up);
+  float tanX = 0.0f, tanY = 0.0f;
+  const bool frustum = groundProbeFrustumTangents(m_inputs.projectionToView, tanX, tanY)
+                    && rightLength > 1e-6f && upLength > 1e-6f;
+  a.forwardWorld = forward;
+  if (frustum) {
+    right = right * (1.0f / rightLength);
+    up = up * (1.0f / upLength);
+    a.rightWorld = right;
+    a.upWorld = up;
+    a.tanHalfX = kGroundFrustumMargin * tanX;
+    a.tanHalfY = kGroundFrustumMargin * tanY;
+  } else {
+    // Nothing usable: everything ahead of the camera counts.
+    a.rightWorld = a.upWorld = Vector3(0.0f, 0.0f, 0.0f);
+    a.tanHalfX = a.tanHalfY = 1.0f;
+  }
+  // Probes go where the view can see them: the sector of the disc between the frustum's corners, or the
+  // whole disc when a corner looks steeply up or down (its footprint then wraps around the camera).
+  a.azimuthCentre = 0.0f;
+  a.azimuthHalfSpan = 3.14159265f;
+  const Vector3 forwardYUp = engineToYUp(forward, m_inputs.zUp, m_settings.flipUpAxis);
+  if (frustum && forwardYUp.x * forwardYUp.x + forwardYUp.z * forwardYUp.z > 0.25f * 0.25f) {
+    const float centre = std::atan2(forwardYUp.z, forwardYUp.x);
+    float halfSpan = 0.0f;
+    bool sector = true;
+    for (int corner = 0; corner < 4 && sector; ++corner) {
+      const Vector3 d = engineToYUp(forward + right * ((corner & 1) ? tanX : -tanX) + up * ((corner & 2) ? tanY : -tanY),
+                                    m_inputs.zUp, m_settings.flipUpAxis);
+      const float horizontal = std::sqrt(d.x * d.x + d.z * d.z);
+      sector = horizontal > 0.25f * length(d);
+      float delta = std::atan2(d.z, d.x) - centre;
+      delta -= 6.2831853f * std::floor(delta / 6.2831853f + 0.5f);
+      halfSpan = std::max(halfSpan, std::fabs(delta));
+    }
+    if (sector && halfSpan < 2.5f) {
+      a.azimuthCentre = centre;
+      a.azimuthHalfSpan = std::min(1.1f * halfSpan + 0.02f, 3.14159265f);
+    }
+  }
   m_groundProbeSequence += GROUND_PROBE_COUNT;
 
   // The previous batch's copy out of the hits buffer comes first (hosts that only honour barrier()).
