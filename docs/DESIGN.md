@@ -242,6 +242,30 @@ level (a hollow, a river bed) keeps the fog's density at the level (`hazeFogColu
 on, the fog's ground is the camera's height less `hazeEyeHeightWorldUnits` and follows the player
 everywhere.
 
+**Rolling fog** (`rtx.atmosphere.hazeRoll*`, v3 haze, off by default) is a factor on the height fog's
+density in the froxel grid's lit medium (`hazeRollFactor`, lib/haze_v3.slangh), world-anchored and blown
+along by its own wind. It has two parts, both of which keep the fog's mean density. Banks (Patchiness) are
+8 and 4 feature sizes across: fog with clear air between, and tops that rise and fall. Wisps (Turbulence)
+are 1, 1/2 and 1/4 of a feature size across; Wisp Gaps (default 1) thresholds them into separate wisps with
+clear gaps between, at 0 they are only a gentle unevenness. The feature size defaults to a twelfth of the
+fog's visibility, so the wisps stay in proportion to how far one sees, and can be set in meters.
+
+The wisps live in the froxel grid and nowhere else: there is no per-pixel pass for them. Near the camera a
+froxel is about 1.6% of its distance wide and 6.5% deep (0.1 m by 0.6 m at 7 m with the default 8 px and 96
+slices, at 16:9 and a 70 degree field of view),
+so the grid resolves a wisp of a few meters over the first tens of meters, which is as far as a fog dense
+enough to show such a wisp lets one see; a grid of 3 px and 256 slices gives the same picture to a third of
+an 8-bit level on average. Each octave fades out where the froxels no longer resolve it, so nothing
+shimmers. Every path that reads the camera's haze takes the wisps with it, lit as the fog around them: sky
+and surface pixels, what the host lays in front of them, the local lights' glow, and the reference mode.
+Secondary rays (`numosHazeSegment`) take the fog's mean, without rolling fog. What a wisp shows depends on
+the fog: it stands out by about its own optical depth, so wisps of 3 m are plain in a fog of 40 m
+visibility and faint in one of 300 m.
+
+The wind's offset is kept on the CPU in cells of the noise's coarsest octave and wrapped to the noise's
+period of 256 cells (src/haze_roll.h), so the float the shaders read never loses precision; every octave
+moves by a whole multiple of it, so the wrap does not show.
+
 The datum is the field evaluated under the resolved camera anchor, and everything that has an
 altitude hangs off that one value. That is what keeps the clouds, their shadows, the dome, layer 2,
 the height fog and lightning in agreement with each other: none of them reads the field separately.

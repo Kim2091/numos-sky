@@ -31,6 +31,7 @@
 #include "numos/lib/ground_probe.h"
 #include "celestial.h"
 #include "ground_field.h"
+#include "haze_roll.h"
 #include "night_gain.h"
 #include "pass_recorder.h"
 
@@ -190,6 +191,7 @@ struct Renderer::Impl {
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void buildHazeVolumes(PassRecorder& rec);
   void advanceHazeRolling(float dt);
+  float hazeRollFeatureKm() const;
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
@@ -347,10 +349,10 @@ struct Renderer::Impl {
   uint32_t m_hazeRefKeyRestarts = 0u;
   uint32_t m_hazeRefKeyWord = 0u;
   float    m_hazeRefView[16] = {};  // the camera the reference accumulates for (viewToWorld)
-  // Local fog volumes (buildHazeVolumes) and the rolling fog's wind displacement (haze km, Y-up).
+  // Local fog volumes (buildHazeVolumes) and the rolling fog's wind displacement (bank cells, Y-up, wrapped: haze_roll.h).
   Buffer   m_hazeVolumeBuffer;
   uint32_t m_hazeVolumeCount = 0u;
-  double   m_hazeRollOffsetKm[3] = { 0.0, 0.0, 0.0 };
+  double   m_hazeRollOffsetCells[3] = { 0.0, 0.0, 0.0 };
   bool     m_hazeTestVolumePlaced = false;
   Vector3  m_hazeTestVolumeCenter;
   Vector3  m_hazeTestVolumeOffsetPlaced;

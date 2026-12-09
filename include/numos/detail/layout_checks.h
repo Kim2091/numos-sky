@@ -266,7 +266,7 @@ static_assert(offsetof(AtmosphereArgs, hazeRollOffsetZ) == 1712, "AtmosphereArgs
 static_assert(offsetof(AtmosphereArgs, hazeVolumeCount) == 1716, "AtmosphereArgs::hazeVolumeCount offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeFogDiffusion) == 1720, "AtmosphereArgs::hazeFogDiffusion offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeRefLights) == 1724, "AtmosphereArgs::hazeRefLights offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padHaze3) == 1728, "AtmosphereArgs::padHaze3 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeRollWispGaps) == 1728, "AtmosphereArgs::hazeRollWispGaps offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, padHaze4) == 1732, "AtmosphereArgs::padHaze4 offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, padHaze5) == 1736, "AtmosphereArgs::padHaze5 offset differs from the shader");
 static_assert(sizeof(AtmosphereArgs) >= 1740, "AtmosphereArgs is smaller than the shader layout");

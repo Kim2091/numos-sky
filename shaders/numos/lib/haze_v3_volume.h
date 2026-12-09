@@ -27,6 +27,10 @@ struct HazeFogVolume {
   float padVolume;
 };
 
+// The rolling fog's noise repeats every this many lattice cells (a power of two; hazeHash3), and the wind's
+// offset wraps by it on the CPU (src/haze_roll.h).
+#define HAZE_ROLL_PERIOD_CELLS      256u
+
 #define HAZE_VOLUME_SHAPE_BOX       0u
 #define HAZE_VOLUME_SHAPE_ELLIPSOID 1u  // a sphere is an ellipsoid with equal axes
 
