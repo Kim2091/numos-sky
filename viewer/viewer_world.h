@@ -5,7 +5,8 @@
 
 // TEST ONLY (viewer --world): the synthetic world of tests/ground_world.h as a real Vulkan TLAS, rebuilt
 // every frame from what a game would have drawn for the frame's camera (frustum and occlusion culling,
-// sunk LOD land beyond the loaded area, a sea bed far below), so NUMOS's own ray passes (the ground
+// sunk LOD land beyond the loaded area, a sea bed far below, the lake's water surface under its own
+// instance mask bit), so NUMOS's own ray passes (the ground
 // probes, the haze's shadow rays) run on the GPU against a culled scene. The picture is drawn by
 // viewer_scene.h, which holds the same world as formulas and shows all of it.
 //
@@ -62,7 +63,8 @@ public:
     scene.setView(view);
     VkAccelerationStructureInstanceKHR* out = static_cast<VkAccelerationStructureInstanceKHR*>(m_instanceBuffers[frameSlot].mapped);
     uint32_t count = 0;
-    auto add = [&](VkDeviceAddress blas, float sx, float sy, float sz, float tx, float ty, float tz) {
+    auto add = [&](VkDeviceAddress blas, float sx, float sy, float sz, float tx, float ty, float tz,
+                   uint32_t mask = groundworld::kOpaqueMask) {
       VkAccelerationStructureInstanceKHR& i = out[count++];
       std::memset(&i, 0, sizeof(i));
       i.transform.matrix[0][0] = sx;
@@ -71,7 +73,7 @@ public:
       i.transform.matrix[0][3] = tx;
       i.transform.matrix[1][3] = ty;
       i.transform.matrix[2][3] = tz;
-      i.mask = 0xFF;
+      i.mask = mask;
       i.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
       i.accelerationStructureReference = blas;
     };
@@ -101,6 +103,15 @@ public:
     }
     if (scene.model.seaBed) {
       add(m_cubeAddress, 12000.0f, 1.0f, 12000.0f, -6000.0f, float(World::kSeaBed) - 1.0f, -6000.0f);
+    }
+    // The lake's water: a slab per tile whose top is the surface, not opaque (its own mask bit).
+    for (double z = World::kLakeZ - World::kLakeWaterHalf; scene.model.water && z < World::kLakeZ + World::kLakeWaterHalf; z += World::kTile) {
+      for (double x = World::kLakeX - World::kLakeWaterHalf; x < World::kLakeX + World::kLakeWaterHalf; x += World::kTile) {
+        if (scene.present(groundworld::Scene::waterId(x + 1.0, z + 1.0))) {
+          add(m_cubeAddress, float(World::kTile), 0.5f, float(World::kTile), float(x), float(World::kLakeLevel) - 0.5f, float(z),
+              groundworld::kWaterMask);
+        }
+      }
     }
     m_lastInstances = count;
 
@@ -309,7 +320,7 @@ private:
     }
 
     // The TLAS, sized for everything at once.
-    const uint32_t maxInstances = uint32_t(m_tiles.size()) + 144 + 16 + 1;
+    const uint32_t maxInstances = uint32_t(m_tiles.size()) + 144 + 16 + 1 + 256;
     for (uint32_t f = 0; f < framesInFlight; ++f) {
       m_instanceBuffers.push_back(makeBuffer(VkDeviceSize(maxInstances) * sizeof(VkAccelerationStructureInstanceKHR), inputUsage, true));
     }

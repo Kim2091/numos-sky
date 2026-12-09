@@ -70,6 +70,7 @@ struct Options {
   float worldX = 0.0f, worldZ = -100.0f;  // --world-at x,z: the camera stands there, --eye-height above what is there
   std::string worldScript;     // --world-script town|hillwalk|hill|teleport|fly|deck|river: play that camera script
   float worldScriptStart = 0.0f;  // --world-script-start s: from this time of it
+  bool        worldWaterGround = false;  // --world-water-ground: the host names its water's mask bit as ground
   std::string worldTrace;      // --world-trace file.csv: the ground level of every 6th frame
   uint32_t skyAmbientCheck = 0;  // --sky-ambient-check n: diagnostic output (viewer_composite.comp.slang)
   std::vector<uint32_t> lightningAt;  // --lightning-at f: force a strike at frame f (automatic strikes off)

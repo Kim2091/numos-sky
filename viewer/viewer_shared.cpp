@@ -109,6 +109,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--world-script") { o.world = true; o.worldScript = next(); }
     else if (a == "--world-script-start") o.worldScriptStart = std::stof(next());
     else if (a == "--world-trace") o.worldTrace = next();
+    else if (a == "--world-water-ground") { o.world = true; o.worldWaterGround = true; }
     else if (a == "--world-at") {
       o.world = true;
       if (std::sscanf(next().c_str(), "%f,%f", &o.worldX, &o.worldZ) != 2) {

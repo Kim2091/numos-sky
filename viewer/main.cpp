@@ -19,7 +19,8 @@
 //                [--lens MAG[,RADIUS]] (a magnifier on the view axis, eyepiece radius in metres)
 //                [--interactive]     (window, free camera and settings UI; needs NUMOS_BUILD_VIEWER_UI)
 //                TEST ONLY: [--world] [--world-at X,Z] [--world-host culled|lagged|holes|frustum|complete]
-//                [--world-script town|hillwalk|hill|teleport|fly|deck|river] [--world-script-start s] [--world-trace file.csv]
+//                [--world-script town|hillwalk|hill|teleport|fly|deck|river|lake] [--world-script-start s] [--world-trace file.csv]
+//                [--world-water-ground] (FrameInputs::groundSurfaceMask = the lake surface's instance mask bit)
 //                (the synthetic world of tests/ground_world.h, drawn and handed to NUMOS as a culled TLAS)
 
 #include <algorithm>
@@ -254,7 +255,6 @@ int main(int argc, char** argv) try {
     FILE* worldTrace = nullptr;
     if (opt.world) {
       groundworld::HostModel model;
-      model.drawMeters = 3300.0;
       if (opt.worldHost == "frustum") {
         model.occlusionCull = false;
       } else if (opt.worldHost == "lagged") {
@@ -272,7 +272,7 @@ int main(int argc, char** argv) try {
         worldScript = opt.worldScript == "town" ? townScript() : opt.worldScript == "hillwalk" ? hillWalkScript()
                     : opt.worldScript == "hill" ? hillScript() : opt.worldScript == "teleport" ? teleportScript()
                     : opt.worldScript == "fly" ? flyScript() : opt.worldScript == "deck" ? deckScript()
-                    : opt.worldScript == "river" ? riverScript() : throw std::runtime_error("unknown --world-script");
+                    : opt.worldScript == "river" ? riverScript() : opt.worldScript == "lake" ? lakeScript() : throw std::runtime_error("unknown --world-script");
       }
       if (!opt.worldTrace.empty()) {
         worldTrace = std::fopen(opt.worldTrace.c_str(), "w");
@@ -286,7 +286,8 @@ int main(int argc, char** argv) try {
         p = worldScript(double(opt.worldScriptStart) + double(f - 1) / 60.0);
         p.cut = p.cut || f == 1;
       } else {
-        p.position = { opt.worldX, groundworld::World::roofOrLand(opt.worldX, opt.worldZ) + opt.eyeHeight, opt.worldZ };
+        p.position = { opt.worldX, std::max(groundworld::World::roofOrLand(opt.worldX, opt.worldZ) + double(opt.eyeHeight),
+                                             groundworld::World::landOrWater(opt.worldX, opt.worldZ) + 0.3), opt.worldZ };
         p.yaw = yaw;
         p.pitch = pitch;
         p.cut = f == 1;
@@ -419,6 +420,7 @@ int main(int argc, char** argv) try {
       in.cameraPositionGame = eye;
       in.cameraForward = frameForward;
       in.opaqueTlas = world ? GpuHandle(world->tlas()) : 0;
+      in.groundSurfaceMask = opt.worldWaterGround ? groundworld::kWaterMask : 0u;
       std::memcpy(in.viewToWorld, viewToWorld.m, sizeof(in.viewToWorld));
       std::memcpy(in.projectionToView, projectionToView.m, sizeof(in.projectionToView));
       in.zUp = false;

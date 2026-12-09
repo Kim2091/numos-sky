@@ -61,8 +61,11 @@ float viewerWorldTerrain(vec2 p) {
   r *= r;
   const float river = -12.0f * exp(-r * r);
   const float mountains = 350.0f * viewerWorldSmooth(2600.0f, 4200.0f, p.x) * (0.6f + 0.4f * sin(p.y / 800.0f));
+  const vec2 dl = (p - vec2(-2500.0f, -2500.0f)) / 350.0f;
+  const float l2 = dot(dl, dl);
+  const float lake = l2 < 9.0f ? -30.0f * exp(-l2 * l2) : 0.0f;
   const float town = 1.0f - viewerWorldSmooth(kWorldTownHalf + 10.0f, kWorldTownHalf + 90.0f, max(abs(p.x), abs(p.y)));
-  return (rolling + river + mountains) * (1.0f - town) + kWorldTownLevel * town + hill;
+  return (rolling + river + mountains + lake) * (1.0f - town) + kWorldTownLevel * town + hill;
 }
 bool viewerWorldLot(int ix, int iz, out float top) {
   top = 0.0f;
@@ -142,6 +145,16 @@ ViewerHit viewerTraceWorld(vec3 o, vec3 d) {
     }
   }
   viewerWorldBox(o, inv, safe, vec3(-800.0f, 18.5f, -328.0f), vec3(800.0f, 20.0f, -312.0f), vec3(0.22f), hit);
+  // The lake's water (level 6 over a square around the basin; it also runs on under the land there).
+  const float tWater = (6.0f - o.y) / safe.y;
+  if (tWater > 0.0f && (hit.t < 0.0f || tWater < hit.t)) {
+    const vec2 w = abs((o + d * tWater).xz - vec2(-2500.0f, -2500.0f));
+    if (max(w.x, w.y) <= 800.0f) {
+      hit.t = tWater;
+      hit.normal = vec3(0.0f, -sign(safe.y), 0.0f);
+      hit.albedo = vec3(0.03f, 0.06f, 0.08f);
+    }
+  }
   return hit;
 }
 
