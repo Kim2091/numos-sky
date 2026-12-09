@@ -5,8 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iterator>
-#include <vector>
 
 namespace numos {
 
@@ -14,141 +12,161 @@ uint64_t GroundField::key(int32_t ix, int32_t iz) {
   return (uint64_t(uint32_t(ix)) << 32) | uint64_t(uint32_t(iz));
 }
 
-void GroundField::configure(float cellSize, float sigma) {
-  if (cellSize != m_cellSize || sigma != m_sigma) {
+void GroundField::configure(float binSize, float sigma) {
+  if (binSize != m_binSize || sigma != m_sigma) {
     reset();
-    m_cellSize = cellSize;
+    m_binSize = binSize;
     m_sigma = sigma;
   }
 }
 
 void GroundField::reset() {
-  m_cells.clear();
+  m_index.clear();
+  m_bins.clear();
+  m_reservoirs.clear();
 }
 
-void GroundField::addSample(float x, float z, float height, double nowSeconds, bool immediate) {
-  if (!(m_cellSize > 0.0f) || !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(height)) {
+void GroundField::addSample(float x, float z, float height) {
+  if (!(m_binSize > 0.0f) || !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(height)) {
     return;
   }
-  const double fx = std::floor(double(x) / m_cellSize);
-  const double fz = std::floor(double(z) / m_cellSize);
+  const double fx = std::floor(double(x) / m_binSize);
+  const double fz = std::floor(double(z) / m_binSize);
   if (std::fabs(fx) > 2e9 || std::fabs(fz) > 2e9) {
     return;
   }
   const uint64_t k = key(int32_t(fx), int32_t(fz));
-  auto it = m_cells.find(k);
-  if (it == m_cells.end()) {
-    if (m_cells.size() >= kMaxCells) {
+  auto it = m_index.find(k);
+  if (it == m_index.end()) {
+    if (m_bins.size() >= kMaxBins) {
       evictOldest();
     }
-    Cell cell;
-    cell.fadeStart = immediate ? -1e300 : nowSeconds;
-    it = m_cells.emplace(k, cell).first;
+    Bin bin;
+    bin.x = float((fx + 0.5) * m_binSize);
+    bin.z = float((fz + 0.5) * m_binSize);
+    Reservoir reservoir;
+    reservoir.key = k;
+    reservoir.firstBatch = m_batch;
+    it = m_index.emplace(k, uint32_t(m_bins.size())).first;
+    m_bins.push_back(bin);
+    m_reservoirs.push_back(reservoir);
   }
-  Cell& cell = it->second;
-  if (immediate) {
-    cell.fadeStart = -1e300;
+  Bin& bin = m_bins[it->second];
+  Reservoir& r = m_reservoirs[it->second];
+  // Reservoir sampling (Vitter's algorithm R): every sample ever offered is kept with the same
+  // probability, so the quantile is that of the bin's whole history.
+  uint32_t slot = r.count;
+  if (r.count >= uint32_t(kSamplesPerBin)) {
+    m_random = m_random * 1664525u + 1013904223u;
+    slot = uint32_t((uint64_t(m_random) * uint64_t(r.count + 1u)) >> 32);
   }
-  cell.samples[cell.count % kSamplesPerCell] = height;
-  ++cell.count;
-  cell.lastSample = nowSeconds;
-
-  // The low quantile of what the ring holds.
-  const uint32_t n = std::min<uint32_t>(cell.count, kSamplesPerCell);
-  std::array<float, kSamplesPerCell> sorted = cell.samples;
-  const uint32_t q = uint32_t(std::floor(kLowQuantile * float(n - 1u) + 0.5f));
-  std::nth_element(sorted.begin(), sorted.begin() + q, sorted.begin() + n);
-  cell.statistic = sorted[q];
-  if (!cell.hasPublished) {
-    cell.published = cell.statistic;
-    cell.hasPublished = true;
+  ++r.count;
+  bin.stamp = ++m_clock;
+  const uint32_t n = std::min<uint32_t>(r.count, kSamplesPerBin);
+  r.confirmed = r.confirmed || m_batch != r.firstBatch;
+  bin.weight = r.confirmed ? std::min(float(r.count) / float(kConfidentSamples), 1.0f) : 0.0f;
+  if (slot >= uint32_t(kSamplesPerBin)) {
+    return;  // not kept
   }
+  r.samples[slot] = height;
+  float sorted[kSamplesPerBin];
+  std::copy(r.samples, r.samples + n, sorted);
+  const uint32_t q = binRank(n);
+  std::nth_element(sorted, sorted + q, sorted + n);
+  bin.estimate = sorted[q];
 }
 
-void GroundField::update(double nowSeconds, float dtSeconds, float maxRate, bool snap) {
-  const float step = std::max(dtSeconds, 0.0f) * std::max(maxRate, 0.0f);
-  for (auto& [k, cell] : m_cells) {
-    (void)k;
-    if (snap) {
-      cell.published = cell.statistic;
-      cell.fadeStart = -1e300;
-    } else if (weight(cell, nowSeconds) < 1.0f) {
-      // Still fading in: the fade is what keeps the field smooth, so the value need not lag as well
-      // (a cell whose first hits were a roof would otherwise crawl down at the rate limit).
-      cell.published = cell.statistic;
+bool GroundField::evaluate(float x, float z, float& height) const {
+  if (m_bins.empty() || !(m_binSize > 0.0f) || !(m_sigma > 0.0f)) {
+    return false;
+  }
+  const float reach2 = (kKernelSigmas * m_sigma) * (kKernelSigmas * m_sigma);
+  const float inv2Sigma2 = 1.0f / (2.0f * m_sigma * m_sigma);
+  m_scratch.clear();
+  double total = 0.0;
+  for (size_t i = 0; i < m_bins.size(); ++i) {
+    const Bin& bin = m_bins[i];
+    const float dx = bin.x - x, dz = bin.z - z;
+    const float d2 = dx * dx + dz * dz;
+    if (d2 > reach2) {
+      continue;
+    }
+    const float w = bin.weight * std::exp(-d2 * inv2Sigma2);
+    if (!(w > 0.0f)) {
+      continue;  // not confirmed yet
+    }
+    m_scratch.emplace_back(bin.estimate, w);
+    total += w;
+  }
+  if (m_scratch.empty() || !(total > 0.0)) {
+    return false;
+  }
+  // The weighted quantile: the bins in order of height, the level where their cumulative weight passes
+  // the quantile's share, interpolated across the bin it passes in, so it moves continuously as the
+  // weights shift. Found by halving (nth_element) rather than by sorting everything: the crossing ends
+  // up in a short sorted run.
+  const double target = double(kFieldQuantile) * total;
+  size_t lo = 0, hi = m_scratch.size();
+  double below = 0.0;  // weight of everything under the run
+  while (hi - lo > 64) {
+    const size_t mid = lo + (hi - lo) / 2;
+    std::nth_element(m_scratch.begin() + lo, m_scratch.begin() + mid, m_scratch.begin() + hi);
+    double left = 0.0;
+    for (size_t i = lo; i < mid; ++i) {
+      left += double(m_scratch[i].second);
+    }
+    if (below + left >= target) {
+      hi = mid;
     } else {
-      cell.published += std::min(std::max(cell.statistic - cell.published, -step), step);
+      below += left;
+      lo = mid;
     }
   }
-}
-
-float GroundField::weight(const Cell& cell, double nowSeconds) const {
-  const float samples = std::min(float(cell.count) / float(kConfidentSamples), 1.0f);
-  const double age = nowSeconds - cell.fadeStart;
-  const float fade = float(std::min(std::max(age / kFadeInSeconds, 0.0), 1.0));
-  return samples * fade;
-}
-
-bool GroundField::evaluate(float x, float z, double nowSeconds, float& height) const {
-  if (m_cells.empty() || !(m_cellSize > 0.0f) || !(m_sigma > 0.0f)) {
-    return false;
+  std::sort(m_scratch.begin() + lo, m_scratch.begin() + hi);
+  // The run's neighbour below: the highest of what was set aside under it.
+  bool hasPrevious = lo > 0;
+  float previous = 0.0f;
+  for (size_t i = 0; i < lo; ++i) {
+    previous = i == 0 ? m_scratch[i].first : std::max(previous, m_scratch[i].first);
   }
-  // The session mean: what the field relaxes to far from every measurement.
-  double meanSum = 0.0, meanWeight = 0.0;
-  for (const auto& [k, cell] : m_cells) {
-    (void)k;
-    const float w = weight(cell, nowSeconds);
-    meanSum += double(w) * cell.published;
-    meanWeight += w;
-  }
-  if (!(meanWeight > 0.0)) {
-    return false;
-  }
-  const double mean = meanSum / meanWeight;
-
-  const float reach = kKernelSigmas * m_sigma;
-  const int32_t x0 = int32_t(std::floor((x - reach) / m_cellSize));
-  const int32_t x1 = int32_t(std::floor((x + reach) / m_cellSize));
-  const int32_t z0 = int32_t(std::floor((z - reach) / m_cellSize));
-  const int32_t z1 = int32_t(std::floor((z + reach) / m_cellSize));
-  const double inv2Sigma2 = 1.0 / (2.0 * double(m_sigma) * double(m_sigma));
-  double sum = kPriorWeight * mean;
-  double total = kPriorWeight;
-  for (int32_t iz = z0; iz <= z1; ++iz) {
-    for (int32_t ix = x0; ix <= x1; ++ix) {
-      const auto it = m_cells.find(key(ix, iz));
-      if (it == m_cells.end()) {
-        continue;
-      }
-      const double dx = (double(ix) + 0.5) * m_cellSize - x;
-      const double dz = (double(iz) + 0.5) * m_cellSize - z;
-      const double d2 = dx * dx + dz * dz;
-      if (d2 > double(reach) * double(reach)) {
-        continue;
-      }
-      const double w = std::exp(-d2 * inv2Sigma2) * weight(it->second, nowSeconds);
-      sum += w * it->second.published;
-      total += w;
+  for (size_t i = lo; i < hi; ++i) {
+    const double w = double(m_scratch[i].second);
+    if (below + w >= target) {
+      const double t = hasPrevious ? (target - below) / w : 1.0;
+      height = float(double(previous) + (double(m_scratch[i].first) - double(previous)) * std::min(std::max(t, 0.0), 1.0));
+      return true;
     }
+    below += w;
+    previous = m_scratch[i].first;
+    hasPrevious = true;
   }
-  height = float(sum / total);
+  height = m_scratch[hi - 1].first;  // rounding
   return true;
 }
 
 void GroundField::evictOldest() {
   // Forget the least recently measured quarter at once, so a full field does not scan per sample.
-  std::vector<double> times;
-  times.reserve(m_cells.size());
-  for (const auto& [k, cell] : m_cells) {
-    (void)k;
-    times.push_back(cell.lastSample);
+  std::vector<uint32_t> stamps;
+  stamps.reserve(m_bins.size());
+  for (const Bin& bin : m_bins) {
+    stamps.push_back(m_clock - bin.stamp);  // age; wraps correctly
   }
-  const size_t drop = std::max<size_t>(times.size() / 4, 1);
-  std::nth_element(times.begin(), times.begin() + (drop - 1), times.end());
-  const double cutoff = times[drop - 1];
-  for (auto it = m_cells.begin(); it != m_cells.end();) {
-    it = it->second.lastSample <= cutoff ? m_cells.erase(it) : std::next(it);
+  const size_t keep = stamps.size() - std::max<size_t>(stamps.size() / 4, 1);
+  std::nth_element(stamps.begin(), stamps.begin() + keep, stamps.end());
+  const uint32_t cutoff = stamps[keep];  // this age and older go
+  size_t out = 0;
+  m_index.clear();
+  for (size_t i = 0; i < m_bins.size(); ++i) {
+    if (m_clock - m_bins[i].stamp >= cutoff) {
+      continue;
+    }
+    m_bins[out] = m_bins[i];
+    m_reservoirs[out] = m_reservoirs[i];
+    m_index.emplace(m_reservoirs[out].key, uint32_t(out));
+    ++out;
   }
+  m_bins.resize(out);
+  m_reservoirs.resize(out);
 }
 
 } // namespace numos

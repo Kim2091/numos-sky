@@ -356,7 +356,7 @@ static_assert(offsetof(CloudNvdfJfaArgs, pad0) == 8, "CloudNvdfJfaArgs::pad0 off
 static_assert(offsetof(CloudNvdfJfaArgs, pad1) == 12, "CloudNvdfJfaArgs::pad1 offset differs from the shader");
 static_assert(sizeof(CloudNvdfJfaArgs) >= 16, "CloudNvdfJfaArgs is smaller than the shader layout");
 
-// GroundProbeArgs: 12 members, 64 bytes in the shader layout
+// GroundProbeArgs: 20 members, 112 bytes in the shader layout
 static_assert(offsetof(GroundProbeArgs, originWorld) == 0, "GroundProbeArgs::originWorld offset differs from the shader");
 static_assert(offsetof(GroundProbeArgs, probeCount) == 12, "GroundProbeArgs::probeCount offset differs from the shader");
 static_assert(offsetof(GroundProbeArgs, radiusWorld) == 16, "GroundProbeArgs::radiusWorld offset differs from the shader");
@@ -368,8 +368,16 @@ static_assert(offsetof(GroundProbeArgs, flipUpAxis) == 36, "GroundProbeArgs::fli
 static_assert(offsetof(GroundProbeArgs, validate) == 40, "GroundProbeArgs::validate offset differs from the shader");
 static_assert(offsetof(GroundProbeArgs, visibilitySlack) == 44, "GroundProbeArgs::visibilitySlack offset differs from the shader");
 static_assert(offsetof(GroundProbeArgs, forwardWorld) == 48, "GroundProbeArgs::forwardWorld offset differs from the shader");
-static_assert(offsetof(GroundProbeArgs, cosViewCone) == 60, "GroundProbeArgs::cosViewCone offset differs from the shader");
-static_assert(sizeof(GroundProbeArgs) >= 64, "GroundProbeArgs is smaller than the shader layout");
+static_assert(offsetof(GroundProbeArgs, azimuthCentre) == 60, "GroundProbeArgs::azimuthCentre offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, rightWorld) == 64, "GroundProbeArgs::rightWorld offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, tanHalfX) == 76, "GroundProbeArgs::tanHalfX offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, upWorld) == 80, "GroundProbeArgs::upWorld offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, tanHalfY) == 92, "GroundProbeArgs::tanHalfY offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, azimuthHalfSpan) == 96, "GroundProbeArgs::azimuthHalfSpan offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, pad0) == 100, "GroundProbeArgs::pad0 offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, pad1) == 104, "GroundProbeArgs::pad1 offset differs from the shader");
+static_assert(offsetof(GroundProbeArgs, pad2) == 108, "GroundProbeArgs::pad2 offset differs from the shader");
+static_assert(sizeof(GroundProbeArgs) >= 112, "GroundProbeArgs is smaller than the shader layout");
 
 // GenerateMipmapArgs: 3 members, 16 bytes in the shader layout
 static_assert(offsetof(GenerateMipmapArgs, resolution) == 0, "GenerateMipmapArgs::resolution offset differs from the shader");
