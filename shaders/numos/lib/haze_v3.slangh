@@ -70,6 +70,21 @@ vec3 hazeAmbient(AtmosphereArgs args) {
   return vec3(args.hazeAmbientR, args.hazeAmbientG, args.hazeAmbientB);
 }
 
+// The fog under its ground level (fog height 0) is the fog at the ground: the exponential profile stops
+// growing there. Fog is a layer under an inversion, about as dense at the bottom of a valley as on the plain
+// beside it; what the valley has more of is depth, and so column. The bare exponential gave ground 100 m
+// under the datum 7 times the density in a fog with a 50 m falloff, and the datum is the camera's own feet
+// while Haze Ground From Camera is on: from a hilltop the valley filled with an opaque, dark sea that thinned
+// as the player walked down into it. The closed forms below (hazeFogColumn, hazeFogInvertColumn) follow the
+// same profile. An interior's fog is even and is left as it is.
+float hazeFogHeight(float fogAltitudeKm, AtmosphereArgs args) {
+  return args.hazeInterior != 0u ? fogAltitudeKm : max(fogAltitudeKm, 0.0f);
+}
+
+float hazeFogExtinctionAt(float fogAltitudeKm, AtmosphereArgs args) {
+  return apFogExtinctionAt(hazeFogHeight(fogAltitudeKm, args), args);
+}
+
 HazeMedium hazeMediumAtRel(vec3 rel, AtmosphereArgs args) {
   HazeMedium m;
   m.hazePosition = rel;
@@ -95,7 +110,7 @@ HazeMedium hazeMediumAtRel(vec3 rel, AtmosphereArgs args) {
     return m;
   }
   m.altitudeKm = clamp(length(rel - getAirPlanetCenter(args)) - args.planetRadius, 0.0f, args.atmosphereThickness);
-  const float fog = apFogExtinctionAt(m.fogAltitudeKm, args);
+  const float fog = hazeFogExtinctionAt(m.fogAltitudeKm, args);
   m.fogScattering = fog * apFogAlbedo(args);
   m.extinction = vec3(fog);
   // An interior cell has no atmosphere; its fog (if any) is the interior's, set on the CPU.
@@ -305,7 +320,7 @@ HazeMedium hazeMediumFull(vec3 worldPos, float footprintWorld, float forwardWorl
     return m;
   }
   const vec3 fogMeanScattering = m.fogScattering;
-  const float fogMean = apFogExtinctionAt(m.fogAltitudeKm, args);
+  const float fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args);
   float fogFactor = hazeRollFactor(worldPos, m.fogAltitudeKm, footprintWorld, forwardWorld, args);
   vec3 volScattering = vec3(0.0f);
   float volExtinction = 0.0f;
@@ -365,7 +380,8 @@ float hazeSlabChord(float y0, float mu, float lengthKm, float bottom, float top)
 }
 
 // Fog optical depth of a straight segment that starts at fog height y0 (km above the fog datum)
-// and climbs mu per km, over lengthKm. Flat earth. No clear zone.
+// and climbs mu per km, over lengthKm. Flat earth. No clear zone. The part of the segment above the ground
+// level has the exponential's column, the part under it the ground's density (hazeFogExtinctionAt).
 float hazeFogColumn(float y0, float mu, float lengthKm, AtmosphereArgs args) {
   if (args.hazeTestMedium != kHazeTestOff) {
     if (args.hazeTestMedium == kHazeTestEmission) {
@@ -377,7 +393,18 @@ float hazeFogColumn(float y0, float mu, float lengthKm, AtmosphereArgs args) {
   if (!(args.fogExtinctionPerKm > 0.0f) || !(lengthKm > 0.0f)) {
     return 0.0f;
   }
-  return args.fogExtinctionPerKm * apExponentialColumn(y0 - args.fogBaseAltitudeKm, mu, lengthKm, args.fogScaleHeightKm);
+  float aboveStart = y0;
+  float aboveLength = lengthKm;
+  if (args.hazeInterior == 0u) {
+    if (y0 > 0.0f) {
+      aboveLength = mu < 0.0f ? min(lengthKm, y0 / -mu) : lengthKm;
+    } else {
+      aboveStart = 0.0f;
+      aboveLength = mu > 0.0f ? max(lengthKm + y0 / mu, 0.0f) : 0.0f;
+    }
+  }
+  return args.fogExtinctionPerKm * apExponentialColumn(aboveStart - args.fogBaseAltitudeKm, mu, aboveLength, args.fogScaleHeightKm)
+       + apFogExtinctionAt(0.0f, args) * (lengthKm - aboveLength);
 }
 
 // RGB optical depth of the mean medium from the camera along a Y-up ray to lengthKm, clamped to
@@ -1095,8 +1122,23 @@ vec3 hazeFogSourcePerExtinction(HazeMedium m, vec3 viewDirYUp, HazeSun sun, floa
           + hazeFogSkyIn(m, viewDirYUp.y, sky, args) + hazeAmbient(args));
 }
 
+// hazeFogInvertColumn for the exponential profile alone: a segment that stays above the ground level.
+float hazeFogInvertExponential(float tau, float y0, float mu, float lengthKm, AtmosphereArgs args) {
+  const float H = max(args.fogScaleHeightKm, 1e-4f);
+  const float density0 = args.fogExtinctionPerKm * exp(-max(y0 - args.fogBaseAltitudeKm, -30.0f * H) / H);
+  const float x = tau / max(density0, 1e-12f);  // the length at the start's density
+  const float a = mu / H;
+  if (abs(a * x) < 1e-3f) {
+    return clamp(x * (1.0f + 0.5f * a * x), 0.0f, lengthKm);
+  }
+  // tau = density0 (1 - e^{-a s}) / a  ->  s = -ln(1 - a tau / density0) / a
+  const float inner = 1.0f - a * x;
+  return inner > 1e-6f ? clamp(-log(inner) / a, 0.0f, lengthKm) : lengthKm;
+}
+
 // The distance (km from the segment start) at which the fog optical depth along the segment reaches
-// `tau`. y0 is the fog height at the start, mu the climb per km.
+// `tau`. y0 is the fog height at the start, mu the climb per km. The inverse of hazeFogColumn: the
+// exponential above the ground level, the ground's density under it.
 float hazeFogInvertColumn(float tau, float y0, float mu, float lengthKm, AtmosphereArgs args) {
   if (args.hazeTestMedium != kHazeTestOff) {
     const float sigma = hazeTestSlabExtinction(args);
@@ -1108,16 +1150,28 @@ float hazeFogInvertColumn(float tau, float y0, float mu, float lengthKm, Atmosph
     }
     return clamp(enter + tau / max(sigma, 1e-12f), 0.0f, lengthKm);
   }
-  const float H = max(args.fogScaleHeightKm, 1e-4f);
-  const float density0 = args.fogExtinctionPerKm * exp(-max(y0 - args.fogBaseAltitudeKm, -30.0f * H) / H);
-  const float x = tau / max(density0, 1e-12f);  // the length at the start's density
-  const float a = mu / H;
-  if (abs(a * x) < 1e-3f) {
-    return clamp(x * (1.0f + 0.5f * a * x), 0.0f, lengthKm);
+  if (args.hazeInterior != 0u) {
+    return hazeFogInvertExponential(tau, y0, mu, lengthKm, args);
   }
-  // tau = density0 (1 - e^{-a s}) / a  ->  s = -ln(1 - a tau / density0) / a
-  const float inner = 1.0f - a * x;
-  return inner > 1e-6f ? clamp(-log(inner) / a, 0.0f, lengthKm) : lengthKm;
+  const float ground = max(apFogExtinctionAt(0.0f, args), 1e-12f);
+  if (y0 > 0.0f) {
+    // Down to the ground level in the exponential, then on under it.
+    const float aboveLength = mu < 0.0f ? min(lengthKm, y0 / -mu) : lengthKm;
+    if (aboveLength >= lengthKm) {
+      return hazeFogInvertExponential(tau, y0, mu, lengthKm, args);
+    }
+    const float tauAbove = args.fogExtinctionPerKm
+                         * apExponentialColumn(y0 - args.fogBaseAltitudeKm, mu, aboveLength, args.fogScaleHeightKm);
+    return tau <= tauAbove ? hazeFogInvertExponential(tau, y0, mu, aboveLength, args)
+                           : min(aboveLength + (tau - tauAbove) / ground, lengthKm);
+  }
+  // From under the ground level: at the ground's density, then up into the exponential if the segment climbs out.
+  const float belowLength = mu > 0.0f ? min(lengthKm, -y0 / mu) : lengthKm;
+  const float s = max(tau, 0.0f) / ground;
+  if (s <= belowLength || belowLength >= lengthKm) {
+    return min(s, lengthKm);
+  }
+  return belowLength + hazeFogInvertExponential(tau - ground * belowLength, 0.0f, mu, lengthKm - belowLength, args);
 }
 
 // The cloud shadow over a far ray's fog. The sun and sky at a node change slowly along the ray and two nodes
@@ -1240,16 +1294,16 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
 // A ray that reaches the sky below the horizon
 // ============================================================================
 // The fog's ground is the plane at fog height 0: the layer's light ends there (hazeFogLayerAt,
-// hazeFogSkyTransmittance), and the reference's walk stops there. The exponential profile itself has no
-// floor. A ray that reaches the sky while it points down has passed the edge of the host's terrain (a map
-// edge, a gap in the distant terrain, the viewer with its ground off). Followed on in a straight line it
-// runs under the ground level, into fog that grows denser with every metre and that the sun and the sky
+// hazeFogSkyTransmittance), and the reference's walk stops there. Under it the fog keeps the ground's
+// density (hazeFogExtinctionAt). A ray that reaches the sky while it points down has passed the edge of the
+// host's terrain (a map edge, a gap in the distant terrain, the viewer with its ground off). Followed on in a
+// straight line it runs under the ground level, under an ever deeper column of fog that the sun and the sky
 // above reach less and less: the lower part of the frame shaded from the horizon's fog down to near black.
 // The sky gives such a ray the horizon (sampleSkyViewLutAboveHorizon), and so does the fog: the ray is
 // followed down to the ground level, and from there it runs level along the ground toward the horizon. A ray
 // just below the horizon reaches the ground level far away, behind all of its own fog, so the two sides of
-// the horizon meet without a seam. A surface below the ground level (a valley) is not a miss and is not
-// affected.
+// the horizon meet without a seam. A surface below the ground level (a valley) is not a miss: its ray is
+// followed to the surface, through the fog under the ground level.
 
 // The distance (km) at which a ray from fog height y0, climbing mu per km, comes down to the ground level:
 // 0 from a start at or under it. kHazeInfiniteKm for a ray that does not descend, and in a test medium or an
@@ -1284,7 +1338,7 @@ vec3 hazeGroundLevelFog(vec3 originRel, vec3 dirYUp, vec2 cloudT, AtmosphereArgs
                         Texture2D<float4> transmittanceLut, Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut,
                         SamplerState lutSampler, out float fogT) {
   const HazeMedium m = hazeMediumAtRel(originRel, args);
-  fogT = exp(-min(apFogExtinctionAt(m.fogAltitudeKm, args) * kHazeInfiniteKm, 80.0f));
+  fogT = exp(-min(hazeFogExtinctionAt(m.fogAltitudeKm, args) * kHazeInfiniteKm, 80.0f));
   const float opacity = 1.0f - fogT;
   if (!(opacity > 1e-7f)) {
     return vec3(0.0f);
