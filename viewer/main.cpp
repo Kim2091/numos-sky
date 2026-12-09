@@ -18,12 +18,16 @@
 //                [--sun-speed deg/s] (sun elevation changes by this much per second of 60 fps frames)
 //                [--lens MAG[,RADIUS]] (a magnifier on the view axis, eyepiece radius in metres)
 //                [--interactive]     (window, free camera and settings UI; needs NUMOS_BUILD_VIEWER_UI)
+//                TEST ONLY: [--world] [--world-at X,Z] [--world-host culled|lagged|holes|frustum|complete]
+//                [--world-script town|hillwalk|hill|teleport|fly|deck|river] [--world-script-start s] [--world-trace file.csv]
+//                (the synthetic world of tests/ground_world.h, drawn and handed to NUMOS as a culled TLAS)
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,6 +41,7 @@
 #include "numos/weather.h"
 #include "numos_vulkan.h"
 #include "viewer_shared.h"
+#include "viewer_world.h"
 #if NUMOS_VIEWER_UI
 #include "app.h"
 #endif
@@ -134,6 +139,22 @@ int main(int argc, char** argv) try {
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
   dci.pEnabledFeatures = &features;
+  // --world: ray queries against the world's TLAS.
+  VkPhysicalDeviceVulkan12Features features12 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR featuresAs { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
+  VkPhysicalDeviceRayQueryFeaturesKHR featuresRq { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+  const char* worldExtensions[] = { VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME,
+                                    VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME };
+  if (opt.world) {
+    features12.bufferDeviceAddress = VK_TRUE;
+    featuresAs.accelerationStructure = VK_TRUE;
+    featuresRq.rayQuery = VK_TRUE;
+    features12.pNext = &featuresAs;
+    featuresAs.pNext = &featuresRq;
+    dci.pNext = &features12;
+    dci.enabledExtensionCount = 3;
+    dci.ppEnabledExtensionNames = worldExtensions;
+  }
   VkDevice device;
   check(vkCreateDevice(pd, &dci, nullptr, &device), "vkCreateDevice");
   VkQueue queue;
@@ -167,6 +188,7 @@ int main(int argc, char** argv) try {
     const std::string cachePath = pipelineCachePath(opt.root);
     const std::vector<uint8_t> loadedCache = readPipelineCache(cachePath);
     gci.pipelineCacheData = loadedCache;
+    gci.rayQuerySupported = opt.world;
     vulkan::VulkanGpu gpu(gci);
     const ViewerPasses viewerPasses = registerViewerPasses(gpu, opt.root);
 
@@ -225,6 +247,52 @@ int main(int argc, char** argv) try {
     };
 
     GpuHandle depth = 0, output = 0, accum = 0;
+
+    // TEST ONLY, --world: the synthetic world as a culled TLAS, and its camera scripts.
+    std::unique_ptr<ViewerWorld> world;
+    groundworld::Script worldScript;
+    FILE* worldTrace = nullptr;
+    if (opt.world) {
+      groundworld::HostModel model;
+      model.drawMeters = 3300.0;
+      if (opt.worldHost == "frustum") {
+        model.occlusionCull = false;
+      } else if (opt.worldHost == "lagged") {
+        model.lagged = true;
+      } else if (opt.worldHost == "holes") {
+        model.holes = true;
+      } else if (opt.worldHost == "complete") {
+        model.occlusionCull = model.frustumCull = false;
+      } else if (opt.worldHost != "culled") {
+        throw std::runtime_error("--world-host wants culled, lagged, holes, frustum or complete");
+      }
+      world = std::make_unique<ViewerWorld>(pd, device, queue, pool, kFramesInFlight, model);
+      if (!opt.worldScript.empty()) {
+        using namespace groundworld;
+        worldScript = opt.worldScript == "town" ? townScript() : opt.worldScript == "hillwalk" ? hillWalkScript()
+                    : opt.worldScript == "hill" ? hillScript() : opt.worldScript == "teleport" ? teleportScript()
+                    : opt.worldScript == "fly" ? flyScript() : opt.worldScript == "deck" ? deckScript()
+                    : opt.worldScript == "river" ? riverScript() : throw std::runtime_error("unknown --world-script");
+      }
+      if (!opt.worldTrace.empty()) {
+        worldTrace = std::fopen(opt.worldTrace.c_str(), "w");
+        if (worldTrace) std::fprintf(worldTrace, "t,datum,camera,measured,instances\n");
+      }
+    }
+    // The pose of a frame in the world: the script's, or standing at --world-at.
+    auto worldPose = [&](uint32_t f) {
+      groundworld::Pose p;
+      if (!opt.worldScript.empty()) {
+        p = worldScript(double(opt.worldScriptStart) + double(f - 1) / 60.0);
+        p.cut = p.cut || f == 1;
+      } else {
+        p.position = { opt.worldX, groundworld::World::roofOrLand(opt.worldX, opt.worldZ) + opt.eyeHeight, opt.worldZ };
+        p.yaw = yaw;
+        p.pitch = pitch;
+        p.cut = f == 1;
+      }
+      return p;
+    };
 
     float lastRadianceScale = 1.0f;
     uint32_t flashFrames = 0, flashes = 0;  // frames with the lightning light on, and its onsets
@@ -305,9 +373,34 @@ int main(int argc, char** argv) try {
         accum = gpu.createTexture(td);
       }
 
-      const Vector3 eye = eyeAt(frame);
-      const Mat4 view = lookTo(eye, forward, Vector3(0.0f, 1.0f, 0.0f));
-      const Mat4 prevView = lookTo(eyeAt(frame > 1 ? frame - 1 : frame), forward, Vector3(0.0f, 1.0f, 0.0f));
+      Vector3 eye = eyeAt(frame);
+      Mat4 view = lookTo(eye, forward, Vector3(0.0f, 1.0f, 0.0f));
+      Mat4 prevView = lookTo(eyeAt(frame > 1 ? frame - 1 : frame), forward, Vector3(0.0f, 1.0f, 0.0f));
+      Vector3 frameForward = forward;
+      bool frameCut = frame == 1;
+      if (world) {
+        auto basis = [](const groundworld::Pose& p, Vector3& e, Vector3& f) {
+          e = Vector3(float(p.position.x), float(p.position.y), float(p.position.z));
+          f = Vector3(float(std::cos(p.pitch) * std::sin(p.yaw)), float(std::sin(p.pitch)), float(std::cos(p.pitch) * std::cos(p.yaw)));
+        };
+        const groundworld::Pose pose = worldPose(frame), previous = worldPose(frame > 1 ? frame - 1 : frame);
+        Vector3 previousEye, previousForward;
+        basis(pose, eye, frameForward);
+        basis(previous, previousEye, previousForward);
+        view = lookTo(eye, frameForward, Vector3(0.0f, 1.0f, 0.0f));
+        prevView = pose.cut ? view : lookTo(previousEye, previousForward, Vector3(0.0f, 1.0f, 0.0f));
+        frameCut = pose.cut;
+        // The culling camera, as the test host's (tests/ground_world.h).
+        groundworld::View gv;
+        gv.position = pose.position;
+        gv.forward = { frameForward.x, frameForward.y, frameForward.z };
+        gv.right = { std::cos(pose.yaw), 0.0, -std::sin(pose.yaw) };
+        gv.up = { gv.forward.y * gv.right.z - gv.forward.z * gv.right.y, gv.forward.z * gv.right.x - gv.forward.x * gv.right.z,
+                  gv.forward.x * gv.right.y - gv.forward.y * gv.right.x };
+        gv.tanHalfY = std::tan(0.5 * double(opt.fovY * kDegreesToRadians));
+        gv.tanHalfX = gv.tanHalfY * double(opt.width) / double(opt.height);
+        world->update(cmd, gv, slot);
+      }
       const Camera camera = makeCamera(view.m, proj.m, prevView.m, proj.m, 0.0f, 0.0f, opt.width, opt.height, 0.1f, false);
       Mat4 viewToWorld = Mat4::identity();
       std::memcpy(viewToWorld.m, &camera.viewToWorld, sizeof(viewToWorld.m));
@@ -317,12 +410,15 @@ int main(int argc, char** argv) try {
       FrameInputs in;
       in.frameIndex = frame;
       in.deltaSeconds = 1.0f / 60.0f;
-      in.cameraCut = frame == 1;
-      in.lastCameraCutFrame = 1;
+      in.cameraCut = frameCut;
+      static uint32_t s_lastCut = 1;
+      s_lastCut = frameCut ? frame : s_lastCut;
+      in.lastCameraCutFrame = s_lastCut;
       in.camera = camera;
       in.cameraPosition = eye;
       in.cameraPositionGame = eye;
-      in.cameraForward = forward;
+      in.cameraForward = frameForward;
+      in.opaqueTlas = world ? GpuHandle(world->tlas()) : 0;
       std::memcpy(in.viewToWorld, viewToWorld.m, sizeof(in.viewToWorld));
       std::memcpy(in.projectionToView, projectionToView.m, sizeof(in.projectionToView));
       in.zUp = false;
@@ -369,6 +465,7 @@ int main(int argc, char** argv) try {
       ViewerFrameParams vp;
       vp.noGround = opt.noGround;
       vp.markers = opt.markers;
+      vp.world = opt.world;
       vp.markerYawDeg = opt.yaw;
       vp.exposure = opt.exposure;
       vp.frameIdx = frame;
@@ -394,6 +491,18 @@ int main(int argc, char** argv) try {
       dispatchViewerComposite(gpu, viewerPasses, va, camera, renderer.outputs(), depth, output, accum,
                               opt.width, opt.height);
 
+      if (world && (frame % 6 == 1 || frame == opt.frames)) {
+        const FrameOutputs& o = renderer.outputs();
+        if (worldTrace) {
+          std::fprintf(worldTrace, "%.3f,%.3f,%.3f,%d,%u\n", double(opt.worldScriptStart) + double(frame - 1) / 60.0,
+                       double(o.groundLevelWorldUnits), double(eye.y), int(o.groundLevelMeasured), world->instancesLastFrame());
+        }
+        if (frame % 60 == 1 || frame == opt.frames) {
+          std::printf("world: frame %u eye %.1f %.1f %.1f ground level %.2f (%s) camera above it %.2f; TLAS instances %u\n", frame,
+                      eye.x, eye.y, eye.z, o.groundLevelWorldUnits, o.groundLevelMeasured ? "measured" : "configured",
+                      eye.y - o.groundLevelWorldUnits, world->instancesLastFrame());
+        }
+      }
       gpu.endFrame();
       check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
       VkSubmitInfo si { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -405,6 +514,9 @@ int main(int argc, char** argv) try {
       }
     }
     check(vkDeviceWaitIdle(device), "vkDeviceWaitIdle");
+    if (worldTrace) {
+      std::fclose(worldTrace);
+    }
     writePipelineCache(cachePath, gpu.pipelineCacheData(), loadedCache);
     if (seqBuffer) {
       vkDestroyBuffer(device, seqBuffer, nullptr);
@@ -510,6 +622,8 @@ int main(int argc, char** argv) try {
       std::printf("seed: %s\n", encodeSeed(renderer.settings(), useWeather ? &blender.current() : nullptr, &sim).c_str());
     }
     renderer.releaseGpuResources(gpu);
+    check(vkDeviceWaitIdle(device), "vkDeviceWaitIdle");
+    world.reset();
   }
 
   for (VkFence f : fences) vkDestroyFence(device, f, nullptr);

@@ -63,6 +63,14 @@ struct Options {
   float weatherSeconds = 1.0f;
   bool noGround = false;  // no ground plane: every ray misses, as a skybox with no terrain below it
   bool markers = false;   // distance-marker pillars from 25 m to 3200 m (viewer_scene.h)
+  // TEST ONLY: --world, the synthetic world of tests/ground_world.h (hills, a town, a river) drawn in place
+  // of the ground plane and handed to NUMOS as a culled TLAS (viewer_world.h). Needs ray queries.
+  bool world = false;
+  std::string worldHost = "culled";  // --world-host culled|lagged|holes|frustum|complete: what the TLAS holds
+  float worldX = 0.0f, worldZ = -100.0f;  // --world-at x,z: the camera stands there, --eye-height above what is there
+  std::string worldScript;     // --world-script town|hillwalk|hill|teleport|fly|deck|river: play that camera script
+  float worldScriptStart = 0.0f;  // --world-script-start s: from this time of it
+  std::string worldTrace;      // --world-trace file.csv: the ground level of every 6th frame
   uint32_t skyAmbientCheck = 0;  // --sky-ambient-check n: diagnostic output (viewer_composite.comp.slang)
   std::vector<uint32_t> lightningAt;  // --lightning-at f: force a strike at frame f (automatic strikes off)
   bool lightningAtPosition = false;   // --lightning-pos x,y,z: ... there (metres, render space)
@@ -118,6 +126,7 @@ constexpr float kMissLinearViewZ = 1e9f;
 struct ViewerFrameParams {
   bool     noGround = false;
   bool     markers = false;      // ViewerArgs::markers
+  bool     world = false;        // ViewerArgs::world
   float    markerYawDeg = 0.0f;  // the start yaw the markers spread around
   float    exposure = 0.12f;      // physical exposure; the radiance scale is divided out here
   uint32_t frameIdx = 0;

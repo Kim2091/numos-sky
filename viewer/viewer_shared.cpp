@@ -104,6 +104,17 @@ Options parse(int argc, char** argv) {
     else if (a == "--validate") o.validate = true;
     else if (a == "--no-ground") o.noGround = true;
     else if (a == "--markers") o.markers = true;
+    else if (a == "--world") o.world = true;
+    else if (a == "--world-host") { o.world = true; o.worldHost = next(); }
+    else if (a == "--world-script") { o.world = true; o.worldScript = next(); }
+    else if (a == "--world-script-start") o.worldScriptStart = std::stof(next());
+    else if (a == "--world-trace") o.worldTrace = next();
+    else if (a == "--world-at") {
+      o.world = true;
+      if (std::sscanf(next().c_str(), "%f,%f", &o.worldX, &o.worldZ) != 2) {
+        throw std::runtime_error("--world-at wants X,Z");
+      }
+    }
     else if (a == "--weather") o.weather = next();
     else if (a == "--weather-to") o.weatherTo = next();
     else if (a == "--weather-seconds") o.weatherSeconds = std::stof(next());
@@ -223,6 +234,7 @@ ViewerArgs makeViewerArgs(const FrameOutputs& outs0, const ViewerFrameParams& p)
   // No ground lifts the plane out of reach above the camera, so the depth pass misses everywhere.
   va.groundHeight = p.noGround ? 1e30f : 0.0f;
   va.markers = p.markers ? 1u : 0u;
+  va.world = p.world ? 1u : 0u;
   va.markerYaw = p.markerYawDeg * 0.017453293f;
   va.sunRadiance = outs0.lights[FrameOutputs::kSunLight].radiance;
   va.missLinearViewZ = kMissLinearViewZ;

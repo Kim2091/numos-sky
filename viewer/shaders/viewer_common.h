@@ -32,6 +32,10 @@ struct ViewerArgs {
   float flashRadius;
   vec3  flashRadiance;      // 0 while there is no flash
   uint  markers;            // 1: distance-marker pillars (viewer_scene.h)
+  uint  world;              // 1: TEST ONLY, the synthetic world in place of the ground plane (viewer_scene.h)
+  uint  pad0;
+  uint  pad1;
+  uint  pad2;
 };
 
 NUMOS_SHARED_END
