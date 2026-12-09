@@ -1181,6 +1181,109 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
 }
 
 // ============================================================================
+// A ray that reaches the sky below the horizon
+// ============================================================================
+// The fog's ground is the plane at fog height 0: the layer's light ends there (hazeFogLayerAt,
+// hazeFogSkyTransmittance), and the reference's walk stops there. The exponential profile itself has no
+// floor. A ray that reaches the sky while it points down has passed the edge of the host's terrain (a map
+// edge, a gap in the distant terrain, the viewer with its ground off). Followed on in a straight line it
+// runs under the ground level, into fog that grows denser with every metre and that the sun and the sky
+// above reach less and less: the lower part of the frame shaded from the horizon's fog down to near black.
+// The sky gives such a ray the horizon (sampleSkyViewLutAboveHorizon), and so does the fog: the ray is
+// followed down to the ground level, and from there it runs level along the ground toward the horizon. A ray
+// just below the horizon reaches the ground level far away, behind all of its own fog, so the two sides of
+// the horizon meet without a seam. A surface below the ground level (a valley) is not a miss and is not
+// affected.
+
+// The distance (km) at which a ray from fog height y0, climbing mu per km, comes down to the ground level:
+// 0 from a start at or under it. kHazeInfiniteKm for a ray that does not descend, and in a test medium or an
+// interior, which have no such ground.
+float hazeGroundLevelKm(float y0, float mu, AtmosphereArgs args) {
+  if (!(mu < 0.0f) || args.hazeTestMedium != kHazeTestOff || args.hazeInterior != 0u) {
+    return kHazeInfiniteKm;
+  }
+  return min(max(y0, 0.0f) / -mu, kHazeInfiniteKm);
+}
+
+// The fog along the ground from `originRel` (haze frame; where the descending ray along dirYUp came down to
+// the ground level, or its start under it) level toward the horizon: the in-scatter, and fogT its
+// transmittance. The fog there has one density and one light, so the result is its source times its opacity.
+// The view direction is the ray's own azimuth at the horizon. Further below the horizon the sun's share
+// fades to its mean around the azimuth circle, over the same angle as the sky's continued horizon
+// (kSkyBelowHorizonFade), or the fog's glow around the sun would hang down below the horizon as a band.
+// The mean is taken at 16 azimuths set from the sun's, so it is one value for the whole frame and no tap
+// lands in the forward peak. cloudT is the cloud shadow over the stretch (x: the beam's, y: the diffused
+// light's, as hazeSunLightAt takes them).
+vec3 hazeLevelDirection(vec3 dirYUp) {
+  const float flat = length(dirYUp.xz);
+  return flat > 1e-4f ? vec3(dirYUp.x / flat, 0.0f, dirYUp.z / flat) : vec3(1.0f, 0.0f, 0.0f);
+}
+
+// How far a descending ray's level stretch has faded from its own azimuth to the mean around the horizon.
+float hazeLevelFade(vec3 dirYUp) {
+  return length(dirYUp.xz) > 1e-4f ? smoothstep(0.0f, kSkyBelowHorizonFade, asin(clamp(-dirYUp.y, 0.0f, 1.0f))) : 1.0f;
+}
+
+vec3 hazeGroundLevelFog(vec3 originRel, vec3 dirYUp, vec2 cloudT, AtmosphereArgs args,
+                        Texture2D<float4> transmittanceLut, Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut,
+                        SamplerState lutSampler, out float fogT) {
+  const HazeMedium m = hazeMediumAtRel(originRel, args);
+  fogT = exp(-min(apFogExtinctionAt(m.fogAltitudeKm, args) * kHazeInfiniteKm, 80.0f));
+  const float opacity = 1.0f - fogT;
+  if (!(opacity > 1e-7f)) {
+    return vec3(0.0f);
+  }
+  const vec3 sunDir = normalize(args.sunDirection);
+  const float sunFlat = length(sunDir.xz);
+  const vec3 level = hazeLevelDirection(dirYUp);
+  const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT.x, cloudT.y);
+  const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler);
+  const float sunFogTau = hazeSunFogTau(m, args);
+  vec3 source = hazeFogSourcePerExtinction(m, level, sun, sunFogTau, sky, args);
+  const float fade = hazeLevelFade(dirYUp);
+  if (fade > 0.0f) {
+    static const uint kTaps = 16u;
+    float mean = 0.0f;
+    for (uint i = 0u; i < kTaps; ++i) {
+      const float c = sunFlat * cos(2.0f * kPi * (float(i) + 0.5f) / float(kTaps));
+      mean += hazeFogSunLight(m.fogAltitudeKm, c, 0.0f, sunFogTau, args).x;
+    }
+    const float own = hazeFogSunLight(m.fogAltitudeKm, dot(level, sunDir), 0.0f, sunFogTau, args).x;
+    source += apFogAlbedo(args) * sun.beam * (fade * (mean / float(kTaps) - own));
+  }
+  return max(source, vec3(0.0f)) * opacity;
+}
+
+// hazeGroundLevelFog for a camera ray. The cloud shadow is the far LUT's mean over the fog of the level ray
+// at the same azimuth (hazeEvalFarCloud), which is what the horizon's own fog takes just above (hazeFarFog),
+// so a cloud's shadow does not end at the horizon. It fades to its mean over 8 azimuths as the sun's share
+// does, or each cloud's shadow on the horizon would hang down as a streak. Without a live cloud shadow map it
+// is the clouds' mean.
+vec3 hazeGroundLevelFogFar(vec3 dirYUp, float groundKm, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                           Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
+                           Texture3D<float4> farScatter, Texture3D<float4> farTransmittance, SamplerState farSampler,
+                           out float fogT) {
+  const bool cloudVaries = args.cloudVoxelShadowsEnable != 0u && args.cloudShadowLive != 0u && args.apFarSlices != 0u;
+  vec2 cloudT = vec2(apCloudShadowMean(args));
+  if (cloudVaries) {
+    cloudT = hazeEvalFarCloud(hazeLevelDirection(dirYUp), kHazeInfiniteKm, args, farScatter, farTransmittance, farSampler);
+    const float fade = hazeLevelFade(dirYUp);
+    if (fade > 0.0f) {
+      static const uint kTaps = 8u;
+      vec2 mean = vec2(0.0f);
+      for (uint i = 0u; i < kTaps; ++i) {
+        const float phi = 2.0f * kPi * (float(i) + 0.5f) / float(kTaps);
+        mean += hazeEvalFarCloud(vec3(cos(phi), 0.0f, sin(phi)), kHazeInfiniteKm, args, farScatter, farTransmittance,
+                                 farSampler);
+      }
+      cloudT = lerp(cloudT, mean / float(kTaps), fade);
+    }
+  }
+  return hazeGroundLevelFog(dirYUp * groundKm, dirYUp, cloudT, args, transmittanceLut, skyViewLut, cloudSkyLut,
+                            lutSampler, fogT);
+}
+
+// ============================================================================
 // Secondary segments: reflected, refracted and indirect rays
 // ============================================================================
 // The haze along a segment that does not start at the camera, over the mean medium: what a mirror,
@@ -1193,10 +1296,12 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
 // `originRel` is the origin in the haze frame (Y-up km, camera at the origin, numosWorldToAirKmYUp),
 // `originWorld` the same point in world units. Returns the in-scatter toward the origin; transmittance
 // is the segment's RGB transmittance.
-vec3 hazeSegment(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, float lengthKm, uint nodes,
-                 bool includeAir, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
-                 Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
-                 Texture3D<float2> cloudShadowMap, SamplerState cloudSampler, out vec3 transmittance) {
+// A ray that reaches the sky (lengthKm at kHazeInfiniteKm or more) while it points down is followed to the
+// ground level and then along it (hazeGroundLevelFog), as the camera's rays are.
+vec3 hazeSegmentToEnd(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, float lengthKm, uint nodes,
+                      bool includeAir, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                      Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
+                      Texture3D<float2> cloudShadowMap, SamplerState cloudSampler, out vec3 transmittance) {
   transmittance = vec3(1.0f);
   const float len = min(max(lengthKm, 0.0f), kHazeInfiniteKm);
   if (!(len > 0.0f)) {
@@ -1247,6 +1352,28 @@ vec3 hazeSegment(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, f
   const vec3 airT = exp(-airTau);
   transmittance = fogT * airT;
   return fogIn * sqrt(airT) + airIn * sqrt(fogT);
+}
+
+vec3 hazeSegment(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, float lengthKm, uint nodes,
+                 bool includeAir, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                 Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
+                 Texture3D<float2> cloudShadowMap, SamplerState cloudSampler, out vec3 transmittance) {
+  const float groundKm = hazeGroundLevelKm(args.apCameraAltitudeKm + originRel.y, dirYUp.y, args);
+  if (!(lengthKm >= kHazeInfiniteKm) || !(groundKm < kHazeInfiniteKm)) {
+    return hazeSegmentToEnd(originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir, args, transmittanceLut,
+                            skyViewLut, cloudSkyLut, lutSampler, cloudShadowMap, cloudSampler, transmittance);
+  }
+  const vec3 down = hazeSegmentToEnd(originRel, originWorld, dirYUp, dirWorld, groundKm, nodes, includeAir, args,
+                                     transmittanceLut, skyViewLut, cloudSkyLut, lutSampler, cloudShadowMap, cloudSampler,
+                                     transmittance);
+  float levelT;
+  const float cloudT = apCloudSunTransmittance(originWorld + dirWorld * numosAirKmToWorld(groundKm, args), args,
+                                               cloudShadowMap, cloudSampler);
+  const vec3 level = hazeGroundLevelFog(originRel + dirYUp * groundKm, dirYUp, vec2(cloudT), args, transmittanceLut,
+                                        skyViewLut, cloudSkyLut, lutSampler, levelT);
+  const vec3 result = down + transmittance * level;
+  transmittance *= levelT;
+  return result;
 }
 
 // ============================================================================
