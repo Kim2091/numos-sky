@@ -186,6 +186,9 @@ struct Renderer::Impl {
     float range, unitsPerKm;
     // Traced and untraced visibility mean different things; neither may inherit the other's.
     uint32_t sceneShadow;
+    // Haze v3 traces the sun alone and leaves the sky visibility and local light stale; legacy may not
+    // inherit that history, nor v3 legacy's.
+    uint32_t hazeV3;
   };
   ApGrid apGrid() const;
   void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
@@ -197,7 +200,8 @@ struct Renderer::Impl {
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
   void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
-  void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4]);
+  void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
+                      bool sunShadow);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;

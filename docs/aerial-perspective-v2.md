@@ -198,6 +198,15 @@ One participating medium, evaluated identically by both volumes:
     everywhere, so there is nothing to fix there. Until 2026-10-16 "off" kept whatever the history
     held instead of writing 1, so switching scene shadows off in a room traced as dark changed
     nothing; it now writes 1, and the flag is part of the history key, so a toggle resets the grid.
+  * **Haze v3** (`hazeMode` 1 and 2) runs this pass too while Scene Shadows is on and the host has a
+    TLAS, for the sun alone (`ApLightingArgs::sunOnly`): the tile depth (and the hidden depth), then
+    the lighting pass with the sun ray every frame, no sky ray and no local lights. The v3 lit medium
+    (`haze_v3_lit_medium`, binding `HAZE_LIT_SUN_VISIBILITY`) multiplies the sun's beam and its
+    diffused light by the froxel's sun visibility, the top percent stretched to 1 so open air stays
+    exactly unshadowed. The integration, the filter and the composite are v3's own. The history key
+    holds the haze mode, so legacy never inherits v3's untraced sky visibility. Until 2026-12-10 v3's
+    near field ignored the scene entirely: a low sun behind trees or a cliff lit the air in front of
+    them like open air (a sun glow over shadowed foliage, no shafts).
   * What is stored is lighting only, never the medium: sun visibility (scene only), sky
     visibility, and local-light in-scatter per unit scattering coefficient. Cloud shadow, sun
     transmittance, phase and density are smooth and analytic, so they are recomputed every frame
