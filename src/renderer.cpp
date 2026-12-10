@@ -5068,6 +5068,10 @@ void Renderer::Impl::syncDistantLights(const AtmosphereArgs& args) {
       const Vector3 sample = fhMul(sunIll, T);
       radiance = sample * (radScale / kFhPi);
     }
+    // The light's half-angle sets the shadows' penumbra and the width of glossy sun highlights; the
+    // host normalises the radiance by the cone (Remix convention), so it never changes the sunlight's
+    // strength. It is Sun Shadow Softness (default: the real sun's radius), so a larger visible disc
+    // (sunSize) leaves shadows and highlights alone. 0 follows the disc.
     const float softnessDeg = m_settings.sunShadowSoftnessDeg;
     const float sunHalfAngle = (softnessDeg > 0.0f) ? (softnessDeg * (kFhPi / 180.0f))
                                                      : args.sunAngularRadius;

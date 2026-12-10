@@ -59,7 +59,8 @@ static void testInfos() {
 
 static void testRoundTrip() {
   Settings s;
-  CHECK(std::fabs(s.sunSize - 0.545f) < 1e-6f);
+  CHECK(std::fabs(s.sunSize - 3.0f) < 1e-6f);
+  CHECK(std::fabs(s.sunShadowSoftnessDeg - 0.2725f) < 1e-6f);
   CHECK(setSetting(s, "rtx.atmosphere.sunSize", " 1.25 "));
   CHECK(s.sunSize == 1.25f);
   CHECK(setSetting(s, "rtx.atmosphere.aerialPerspective", "False"));
@@ -1538,6 +1539,31 @@ static void testMoonReferenceSun() {
   }
 }
 
+// The sun's visible disc and its light are separate: the default 3 degree disc lights the scene and
+// casts shadows exactly as the real 0.545 degree sun did (the light's half-angle is Sun Shadow
+// Softness, and its radiance never depends on either size). Softness 0 makes the light follow the disc.
+static void testSunDiscSize() {
+  const Settings defaults;
+  const float deg = 3.14159265f / 180.0f;
+  const FrameOutputs now = nightFrame(defaults, 30.0f);
+  Settings real = defaults;
+  real.sunSize = 0.545f;
+  real.sunShadowSoftnessDeg = 0.0f;
+  const FrameOutputs before = nightFrame(real, 30.0f);
+  const EmittedLight& sunNow = now.lights[FrameOutputs::kSunLight];
+  const EmittedLight& sunBefore = before.lights[FrameOutputs::kSunLight];
+  CHECK(sunNow.active && sunNow.radiance.y > 0.0f);
+  CHECK(std::fabs(now.args.sunAngularRadius - 1.5f * deg) < 1e-6f);
+  CHECK(std::fabs(before.args.sunAngularRadius - 0.2725f * deg) < 1e-6f);
+  CHECK(std::fabs(sunNow.halfAngle - sunBefore.halfAngle) < 1e-6f);
+  CHECK(sameLight(sunNow.radiance, sunBefore.radiance, 1.0f));
+  Settings follow = defaults;
+  follow.sunShadowSoftnessDeg = 0.0f;
+  const FrameOutputs followed = nightFrame(follow, 30.0f);
+  CHECK(std::fabs(followed.lights[FrameOutputs::kSunLight].halfAngle - 1.5f * deg) < 1e-6f);
+  CHECK(sameLight(followed.lights[FrameOutputs::kSunLight].radiance, sunBefore.radiance, 1.0f));
+}
+
 // The night gains reach only their own lights, and nothing by day.
 static void testNightBrightness() {
   const Settings defaults;
@@ -1793,6 +1819,7 @@ int main(int argc, char** argv) {
   testNightGains();
   testMoonReferenceSun();
   testNightBrightness();
+  testSunDiscSize();
   if (argc > 1) {
     testConfigFile(argv[1]);
   }

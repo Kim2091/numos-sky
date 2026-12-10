@@ -15,8 +15,8 @@
 #define NUMOS_SETTING(type, name, def, key, mn, mx, flags, desc)
 #endif
 
-NUMOS_SETTING(float, sunSize, 0.545f, "rtx.atmosphere.sunSize", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
-  "The angular diameter of the sun's disc, in degrees. 0.545 is close to the real sun. The sun's shadow softness follows it unless Sun Shadow Softness is set.")
+NUMOS_SETTING(float, sunSize, 3.0f, "rtx.atmosphere.sunSize", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "The angular diameter of the visible sun disc, in degrees. The real sun is 0.545, which looks tiny on a game screen; the default 3 reads better. The disc's total light stays the same at any size, so the scene's sunlight does not change. Shadow sharpness is set by Sun Shadow Softness; only when that is 0 do shadows follow this size.")
 NUMOS_SETTING(bool, aerialPerspective, true, "rtx.atmosphere.aerialPerspective", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Draws the air between the camera and every surface: haze, fog, sun shafts and the glow around lamps. Near the camera it uses a scene-shadowed froxel grid, and beyond that an unshadowed far-field table. This is the strongest distance cue in an outdoor scene. With fog and local lights on, it can replace the renderer's own volumetric fog.")
 NUMOS_SETTING(float, aerialPerspectiveScale, 0.0f, "rtx.atmosphere.aerialPerspectiveScale", NUMOS_NO_MIN, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,
@@ -219,8 +219,8 @@ NUMOS_SETTING(int32_t, aerialPerspectiveSceneShadowDebug, 0, "rtx.atmosphere.aer
   "Deprecated: replaced by rtx.atmosphere.aerialPerspectiveDebugView. Ignored. Save the config again to stop the notice.")
 NUMOS_SETTING(float, aerialPerspectiveSceneShadowRangeMeters, 4600.0f, "rtx.atmosphere.aerialPerspectiveSceneShadowRangeMeters", 0.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,
   "Deprecated: the near field is shadowed throughout its range (rtx.atmosphere.aerialPerspectiveFroxelRangeMeters). Ignored. Save the config again to stop the notice.")
-NUMOS_SETTING(float, sunShadowSoftnessDeg, 0.0f, "rtx.atmosphere.sunShadowSoftnessDeg", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
-  "Sun shadow softness, as the sun light's angular radius in degrees. 0 is physical and follows Sun Size. A value above 0 softens or sharpens shadows without changing the visible sun disc, for soft shadows under a small sun.")
+NUMOS_SETTING(float, sunShadowSoftnessDeg, 0.2725f, "rtx.atmosphere.sunShadowSoftnessDeg", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "How soft the sun's shadows and highlights are, as the sun light's angular radius in degrees. The default 0.2725 is the real sun (half its 0.545 degree diameter), so shadows stay sharp whatever the visible disc's size. Higher values soften them. 0 makes the sun light follow Sun Size instead.")
 NUMOS_SETTING(float, sunIntensity, 1.09f, "rtx.atmosphere.sunIntensity", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The strength of the sun. The night sky (moons, stars, airglow) keeps its physical light.")
 NUMOS_SETTING(float, sunElevation, 15.0f, "rtx.atmosphere.sunElevation", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
