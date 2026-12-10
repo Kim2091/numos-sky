@@ -179,7 +179,14 @@ renderer compares the inputs that shape the cloud field (coverage, type, density
 billow size, the layer switches) with the previous frame's; a step larger than an ease of about half a
 second moves in one frame (0.03 of a 0-1 field, 5 % of a density or size) sets a soft reset for
 `cloudWeatherJumpResetFrames` frames (default 4, 0 = off; screen pass bit 28): every history is capped
-at 2 samples and the empty-pixel skip and its flags pause. A gradual ease never trips it.
+at half a sample, every pixel's fresh value (its own march, or the interpolated or wide fill of a pixel
+not marched this frame) counts as a full sample, and the empty-pixel skip and its flags pause. A
+gradual ease never trips it. The image is the soft wide fill for those frames, then sharpens as the
+histories grow back. The cap used to be 2 samples with the usual weights: a pixel then kept two thirds
+of the old sky per own march, and at the quarter and sixteenth rates a pixel not marched in a still
+view took nothing new, so an instant Storm switch at sunset left the old clouds, and the pink patches
+the layer-2 sheet shows for the one frame it fades in, as flat patches dotted with the march lattice
+for a second or more (square blocks).
 
 **Switching.** A DLSS mode change changes the render resolution, which reallocates the cloud targets and starts
 a fresh history (the history is per render pixel; there is nothing valid to keep). A rate change at the same

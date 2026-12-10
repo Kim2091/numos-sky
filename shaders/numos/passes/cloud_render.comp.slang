@@ -322,10 +322,14 @@ static const float kCloudEmptyTransmittance = 0.999f;
 // weight until the pixel has a sample's worth.
 static const float kCloudInterpolatedMovingWeight = 0.25f;
 // Screen pass bit 28: a weather jump (Renderer::Impl::updateCloudWeatherJump). For a few frames every
-// history is capped at kCloudWeatherJumpSamples and no pixel is flagged empty, so the whole image
-// re-converges together from the new weather instead of patch by patch.
+// history is capped at kCloudWeatherJumpSamples, every pixel's fresh value counts as a full sample and
+// no pixel is flagged empty, so the whole image takes on the new weather together instead of patch by
+// patch. The cap is below one sample: at 2, a pixel kept two thirds of the old sky per own march, and
+// at the quarter and sixteenth rates a pixel not marched this frame took nothing new at all in a still
+// view, so the old clouds (or a transition's passing layer-2 patches) stayed for many frames as flat
+// patches dotted with the march lattice: square blocks after an instant preset switch.
 static const uint kCloudWeatherJumpBit = 0x10000000u;
-static const float kCloudWeatherJumpSamples = 2.0f;
+static const float kCloudWeatherJumpSamples = 0.5f;
 groupshared vec4 gs_cloudFresh[CLOUD_GROUP_Y][CLOUD_GROUP_X];
 groupshared vec4 gs_cloudFreshDepth[CLOUD_GROUP_Y][CLOUD_GROUP_X];
 groupshared float gs_cloudFreshFlash[CLOUD_GROUP_Y][CLOUD_GROUP_X];  // g_cloudFlashAccum of each march
@@ -951,7 +955,9 @@ CloudResolved cloudResolvePixel(uint2 pixelCoord, uint2 outputDim, float tSurfac
     // only while the history is resampled, or while it is shorter than one sample.
     const float fill = saturate(n / kCloudTemporalFillSamples);
     const vec4 fresh = lerp(wideColor, best, fill);
-    const float c = nb.hasOwn ? 1.0f : max(kCloudInterpolatedMovingWeight * (1.0f - h.stillness), saturate(1.0f - n));
+    const bool weatherJump = (args.cloudScreenInterleave & kCloudWeatherJumpBit) != 0u;
+    const float c = nb.hasOwn || weatherJump
+                  ? 1.0f : max(kCloudInterpolatedMovingWeight * (1.0f - h.stillness), saturate(1.0f - n));
     const float total = n + c;
     r.color = total > 1e-6f ? (history * n + fresh * c) / total : fresh;
     const float fastN = min(n, kCloudTemporalFastSamples);
