@@ -1320,7 +1320,8 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
     }
   }
   vec3 sum = vec3(0.0f);
-  [unroll]
+  // Not unrolled: the body is large, and a copy of it costs every shader that inlines the far fog seconds of
+  // driver compile time. The edges are picked with selects, so the arrays stay out of local memory.
   for (uint i = 0u; i < 2u; ++i) {
     const float v = opacity * (i == 0u ? 0.5f - kNode : 0.5f + kNode);
     const float s = hazeFogInvertColumn(-log(max(1.0f - v, 1e-30f)), y0, dirYUp.y, lengthKm, args);
@@ -1328,7 +1329,9 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
     const HazeMedium m = hazeMediumAtRel(dirYUp * km, args);
     vec2 cloudT;
     if (cloudVaries) {
-      cloudT = hazeFarCloudSpan(edgeMean[i], edgeShare[i], edgeMean[i + 1u], edgeShare[i + 1u]);
+      const bool first = i == 0u;
+      cloudT = hazeFarCloudSpan(first ? edgeMean[0] : edgeMean[1], first ? edgeShare[0] : edgeShare[1],
+                                first ? edgeMean[1] : edgeMean[2], first ? edgeShare[1] : edgeShare[2]);
     } else {
       const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(km, args);
       cloudT = vec2(apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler));
