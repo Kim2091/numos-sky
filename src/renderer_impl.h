@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <iterator>
 #include <cstdint>
 #include <sstream>
@@ -19,15 +20,18 @@
 #include "numos/renderer.h"
 #include "numos/weather.h"
 #include "numos/lib/aerial_perspective_light.h"
+#include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
+#include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/multiscattering_lut_binding_indices.h"
 #include "numos/lib/sky_view_lut_binding_indices.h"
 #include "numos/lib/transmittance_lut_binding_indices.h"
 #include "numos/lib/ground_probe.h"
 #include "celestial.h"
 #include "ground_field.h"
+#include "haze_roll.h"
 #include "night_gain.h"
 #include "pass_recorder.h"
 
@@ -186,8 +190,15 @@ struct Renderer::Impl {
   ApGrid apGrid() const;
   void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);
+  void buildHazeVolumes(PassRecorder& rec);
+  void advanceHazeRolling(float dt);
+  float hazeRollFeatureKm() const;
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
+  // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
+  void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
+  void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4]);
+  void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
   void cacheCloudPlacementBakeInputs();
@@ -315,6 +326,38 @@ struct Renderer::Impl {
   Texture  m_apHiddenDepth;         // the tile depth's maximum over the columns a froxel's readers reach
   Texture  m_apTileDepth[2];       // per froxel column: the deepest surface of its screen tile (paired with the history)
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
+  // Haze v3 volumes (the plan's section 2.3). Lit medium and integrated are live. The rest are
+  // allocated with their final shapes and hold their "off" values until their phase writes them.
+  Texture  m_hazeLitMedium;
+  Texture  m_hazeIntegrated;
+  Texture  m_hazeSunShadow[2];     // R16F, cleared to 1 (unshadowed)
+  Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
+  Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0
+  Texture  m_hazeParticles;        // binding slot only: 1x1x1, cleared to 0
+  Texture  m_hazeShapingWhite;     // the shaping atlas without a host one: 1x1x1 array, white
+  // Reference mode: accumulation (rgb sum, a frames) at render resolution, and the probe readback.
+  Texture  m_hazeRefAccumulation;
+  Buffer   m_hazeRefProbes;
+  static constexpr uint32_t kHazeRefProbeSlots = 3u;
+  Buffer   m_hazeRefProbeReadback[kHazeRefProbeSlots];
+  bool     m_hazeRefProbePending[kHazeRefProbeSlots] = {};
+  uint32_t m_hazeRefFrames = 0u;
+  uint32_t m_hazeRefLogFrame = 0u;
+  std::chrono::steady_clock::time_point m_hazeRefLogTime = {};
+  // Restarts of the reference since the last [HazeRef] line: by camera cut, and by key change with the
+  // first key word that changed.
+  uint32_t m_hazeRefCutRestarts = 0u;
+  uint32_t m_hazeRefKeyRestarts = 0u;
+  uint32_t m_hazeRefKeyWord = 0u;
+  float    m_hazeRefView[16] = {};  // the camera the reference accumulates for (viewToWorld)
+  // Local fog volumes (buildHazeVolumes) and the rolling fog's wind displacement (bank cells, Y-up, wrapped: haze_roll.h).
+  Buffer   m_hazeVolumeBuffer;
+  uint32_t m_hazeVolumeCount = 0u;
+  double   m_hazeRollOffsetCells[3] = { 0.0, 0.0, 0.0 };
+  bool     m_hazeTestVolumePlaced = false;
+  Vector3  m_hazeTestVolumeCenter;
+  Vector3  m_hazeTestVolumeOffsetPlaced;
+  std::vector<uint32_t> m_hazeRefKey;  // what the accumulation depends on; any change restarts it
   uint32_t m_apHistoryIndex = 0u;  // the pair holding the latest result
   // The aux volume the outputs name: the latest result, or the spare one holding its filtered copy.
   uint32_t m_apAuxOutputIndex = 0u;
@@ -460,6 +503,10 @@ struct Renderer::Impl {
   Texture m_cloudPlacementMap;
   Texture m_blueNoise;  // 128x128x64 R8 fallback when FrameInputs::blueNoise is 0
   GpuHandle blueNoise() const { return m_inputs.blueNoise ? m_inputs.blueNoise : m_blueNoise.handle; }
+  GpuHandle hazeShapingAtlas() const {
+    return m_inputs.lightShapingAtlas != 0 && m_inputs.lightShapingLayers != 0u ? m_inputs.lightShapingAtlas
+                                                                                : m_hazeShapingWhite.handle;
+  }
 
   uint32_t m_cloudRenderFrameIdx   { 0u };
   Vector3  m_cameraWorldPosYUpKm   { 0.0f, 0.0f, 0.0f };
@@ -482,6 +529,16 @@ struct Renderer::Impl {
   double          m_groundFastUntil = -1.0;
   float           m_groundLevelWorldUnits = 0.0f;  // engine units along its up axis
   bool            m_groundLevelMeasured = false;
+  // The level in force (Y-up world units) and how it follows the field (updateGroundLevel): at a bounded
+  // rate, with the distance travelled; frozen indoors.
+  float           m_groundOutputYUp = 0.0f;
+  bool            m_groundOutputValid = false;
+  float           m_groundFieldYUp = 0.0f;     // the field under the camera at its last evaluation
+  bool            m_groundFieldValid = false;
+  Vector3         m_groundHoldAnchorYUp { 0.0f, 0.0f, 0.0f };  // the anchor of the previous frame
+  double          m_groundSettleUntil = -1.0;  // after a cut or world change the output may move at the settle rate until then
+  bool            m_groundInterior = false;    // last frame was inside an interior cell
+  float           m_groundInteriorYUp = 0.0f;  // the floor the camera entered the interior at
 
   CloudAnchor m_cloudAnchor;
   Vector3 m_cloudHostWorldOrigin { 0.0f, 0.0f, 0.0f };

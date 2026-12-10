@@ -38,9 +38,9 @@ NUMOS_SETTING(float, aerialPerspectiveWorldCompression, 1.0f, "rtx.atmosphere.ae
 NUMOS_SETTING(float, groundLevelWorldUnits, 0.0f, "rtx.atmosphere.groundLevelWorldUnits", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The height, in the game's world units along its up axis, that counts as ground level (altitude zero) while Ground Level: Auto is off, or before Auto has measured anything. Cloud heights, the height fog and the sky's altitude are measured from it. The easiest way to set it is the Set to Here button, used while standing on ground the game treats as sea level.")
 NUMOS_SETTING(bool, groundLevelAuto, true, "rtx.atmosphere.groundLevelAuto", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
-  "Measures the ground level from the scene instead of using Ground Level. Rays cast straight down (or ground points the game supplies) build a smoothed map of the ground height around the player, and the ground level is that map under the camera. Cloud bases, the height fog and layer 2 then keep their heights above the local ground as the player travels, while climbing a building or jumping changes nothing. Needs ray-traced scene geometry or ground points from the game. Without either, Ground Level is used.")
+  "Measures the ground level from the scene instead of using Ground Level. Rays cast straight down onto the ground the camera can see (or ground points the game supplies) build a map of the ground height that is remembered for the session, and the ground level is the level of the low ground of the region around the player. Cloud bases, the height fog and layer 2 then keep their heights above the land as the player travels, while a jump, a roof or a hill the player climbs changes nothing: from up there the fog lies below. Needs ray-traced scene geometry or ground points from the game. Without either, Ground Level is used.")
 NUMOS_SETTING(float, groundSmoothingMeters, 4000.0f, "rtx.atmosphere.groundSmoothingMeters", 100.0f, NUMOS_NO_MAX, 0,
-  "The distance, in meters, over which Ground Level: Auto averages the measured ground. Larger values follow only the broad shape of the land and move the cloud deck less as the player travels. Smaller values follow hills and valleys more closely. Changing it starts a fresh measurement.")
+  "The size, in meters, of the region whose low ground Ground Level: Auto takes as the ground level. Larger values follow only the broad shape of the land, so the fog and the cloud deck stay put on hills that are small against it. Smaller values follow hills and valleys more closely. Changing it starts a fresh measurement.")
 NUMOS_SETTING(float, cloudVerticalOffsetWorldUnits, 0.0f, "rtx.atmosphere.cloudVerticalOffsetWorldUnits", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Moves the whole cloud field up or down, in game world units along the up axis. It changes where the clouds sit without changing their size, the ground level or the haze. Center Layer at Player sets it once to place the main layer around the player. Center again after changing World Scale or the layer depth.")
 NUMOS_SETTING(float, cloudBaseHeightMeters, 1300.0f, "rtx.atmosphere.cloudBaseHeightMeters", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
@@ -115,6 +115,70 @@ NUMOS_SETTING(int32_t, aerialPerspectiveDebugView, 0, "rtx.atmosphere.aerialPers
   "Haze debug view: replaces each pixel with one measurement of the haze, to find where its light comes from. A strip along the bottom of the screen shows the scale, so compare a pixel with the strip rather than with how bright it looks. 0: Off. 1: Sun Visibility at the pixel's depth (gray, white = sees the sun; small values below 0.1 show in red, stretched ten times, so a small leak is not mistaken for none). 2: Sky Visibility at the pixel's depth. 3: Haze Brightness, the brightness the haze adds at the pixel in cd/m^2, in false color from 0.0001 (dark blue) to 10000 (white) with a dark line at every power of ten. 4: No Sun or Sky Light, the normal image with the near-field haze lit as if nothing saw the sun or the sky. 5: Haze Transmittance (white = clear). 6: Sun Visibility 2 m from the camera. 7: Sky Visibility 2 m from the camera. 8: Haze Brightness with no sun or sky light (3 and 4 together). 9: Surface Clamp, the share of the haze samples moved in front of the surface the game's depth shows (white = all). 10: Surface Guard, the share moved further in front because the game's depth lay behind the visible geometry, as with displaced surfaces, mirrors and glass. 11: Far Carry, the sun visibility the haze past Froxel Range takes with Shadow Beyond Froxel Range on (gray, black where the surface lies inside the range).")
 NUMOS_SETTING(float, aerialPerspectiveMieAnisotropyMax, 0.8f, "rtx.atmosphere.aerialPerspectiveMieAnisotropyMax", -1.0f, 1.0f, 0,
   "The upper limit on how strongly the haze scatters light forward, used by the haze in front of surfaces but not by the sky. A strongly forward-scattering haze is brightest looking toward the sun, where the far field cannot know that the air is in shadow. Lower it if the haze glows too much toward a sun hidden behind scenery. Values at or above Mie Anisotropy have no effect.")
+NUMOS_SETTING(int32_t, hazeMode, 0, "rtx.atmosphere.hazeMode", 0, 2, 0,
+  "Which haze renders the air in front of surfaces and the sky. 0: Legacy, the v2 haze. 1: v3, the redesigned haze: lit every frame from world-space sources with no history on its light, one composite for the sky and surfaces, and the renderer's own volumetrics and depth fog switched off. 2: Reference, v3 with a slow per-pixel march (shadow rays, multiple scattering) accumulated while the camera stands still, the target v3 is graded against.")
+NUMOS_SETTING(float, hazeEyeHeightWorldUnits, 120.0f, "rtx.atmosphere.hazeEyeHeightWorldUnits", 0.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: with Haze Ground From Camera, and while Ground Level: Auto has nothing measured, the ground the height fog stands on is this far below the camera, in game world units along the up axis: the player's eye height.")
+NUMOS_SETTING(bool, hazeGroundFromCamera, false, "rtx.atmosphere.hazeGroundFromCamera", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "v3 haze: the height fog's ground is the camera's height less Haze Eye Height, instead of the ground level. The fog then follows the player up hills and onto roofs, so there is no climbing out of it. Off, the fog stands on the ground level (Ground Level: Auto, or Ground Level with Auto off) and lies below a player who climbs. While Auto has nothing measured the fog follows the camera either way.")
+NUMOS_SETTING(bool, hazeReferenceShadows, true, "rtx.atmosphere.hazeReferenceShadows", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Reference haze: trace shadow rays against the scene for the sun, the sky and the scattered light. Off grades the unshadowed v3 haze.")
+NUMOS_SETTING(int32_t, hazeReferenceMaxBounces, 16, "rtx.atmosphere.hazeReferenceMaxBounces", 1, 64, 0,
+  "Reference haze: the most scattering events along one light path in the fog. 1 is single scattering. Above 4 the path continues with Russian roulette.")
+NUMOS_SETTING(int32_t, hazeReferenceLights, 0, "rtx.atmosphere.hazeReferenceLights", 0, 2, 0,
+  "Reference haze: which lights reach the haze in Reference mode, in the reference and in the v3 haze it is graded against, to grade them one at a time. 0: All, 1: Sun Only, 2: Sky Only. Local lights and ambient light are unaffected.")
+NUMOS_SETTING(int32_t, hazeReferenceSteps, 32, "rtx.atmosphere.hazeReferenceSteps", 4, 256, 0,
+  "Reference haze: march steps per pixel per frame along the view ray, jittered every frame.")
+NUMOS_SETTING(int32_t, hazeGlowTileMaxCount, 8, "rtx.atmosphere.hazeGlowTileMaxCount", 0, 64, 0,
+  "v3 haze: the most local lights one screen tile (8 x 8 froxels) renders per pixel near the lamps, where the froxels are too coarse for the bright core around an emitter. Lights past the count stay in the froxels. 0 turns the per-pixel glow off.")
+NUMOS_SETTING(float, hazeGlowWindowFroxels, 3.0f, "rtx.atmosphere.hazeGlowWindowFroxels", 1.5f, 8.0f, 0,
+  "v3 haze: how far from a lamp, in froxel widths at the lamp's distance, its per-pixel glow reaches. Within one width the pixel glow carries all of the lamp's haze; it hands over to the froxels smoothly out to this distance.")
+NUMOS_SETTING(int32_t, hazeTestMedium, 0, "rtx.atmosphere.hazeTestMedium", 0, 3, NUMOS_SETTING_NO_SEED,
+  "Test medium for the v3 and reference haze, replacing the atmosphere and the fog: 0: Off. 1: a homogeneous fog slab from Fog Base Height up Fog Height Falloff, lit by the sun alone (closed-form single scattering). 2: the same slab a thousand times denser. 3: emission only, no extinction.")
+NUMOS_SETTING(float, hazeTestEmission, 0.01f, "rtx.atmosphere.hazeTestEmission", 0.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
+  "Test medium 3: the emitted radiance per kilometer, in the haze's own radiance scale.")
+NUMOS_SETTING(int32_t, hazeFogOctaves, 3, "rtx.atmosphere.hazeFogOctaves", 1, 4, 0,
+  "v3 haze: how many orders of scattering the fog lights itself with from the sun and lamps. Thick fog is lit mostly by light it has already scattered: each order scatters less, sees less of the fog toward the light and spreads it more evenly. 1 is single scattering. Sky light already holds its higher orders.")
+NUMOS_SETTING(float, hazeFogOctaveScatter, 0.5f, "rtx.atmosphere.hazeFogOctaveScatter", 0.0f, 1.0f, 0,
+  "v3 haze: each scattering order's strength relative to the order before (Fog Scattering Orders).")
+NUMOS_SETTING(float, hazeFogOctaveExtinction, 0.5f, "rtx.atmosphere.hazeFogOctaveExtinction", 0.0f, 1.0f, 0,
+  "v3 haze: how much of the fog between a point and the light each scattering order sees, relative to the order before. Lower values let the higher orders reach deeper into thick fog.")
+NUMOS_SETTING(float, hazeFogOctaveAnisotropy, 0.5f, "rtx.atmosphere.hazeFogOctaveAnisotropy", 0.0f, 1.0f, 0,
+  "v3 haze: each scattering order's forward scattering relative to the order before. Light scattered many times loses its direction.")
+NUMOS_SETTING(float, hazeFogDiffusion, 0.95f, "rtx.atmosphere.hazeFogDiffusion", 0.0f, 4.0f, 0,
+  "v3 haze: light diffusing through thick fog. Sun and sky light the fog scatters many times is not lost but spreads down through the layer, so deep fog stays bright under a bright sky. 1 is the two-stream estimate, and the default 0.95 matches the reference best in deep fog seen from the ground; 0 leaves the sun to the scattering orders and loses the scattered sky light. Needs more than one Fog Scattering Order. Local lights keep the orders.")
+NUMOS_SETTING(float, fogDropletSizeMicrons, 0.0f, "rtx.atmosphere.fogDropletSizeMicrons", 0.0f, 50.0f, 0,
+  "v3 haze: the fog's droplet diameter in micrometers, from 5 to 50, which sets how it scatters light: small droplets give a soft glow, large ones a strong forward glow and a halo around the sun and lamps. 0 uses Fog Anisotropy instead.")
+NUMOS_SETTING(float, hazeInteriorFogVisibilityMeters, 0.0f, "rtx.atmosphere.hazeInteriorFogVisibilityMeters", 0.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: inside an interior cell, the fog's visibility in meters (an even fog through the room, lit by its lamps and Interior Fog Light). The exterior's sun, sky, atmosphere and height fog are left outside. 0: no fog indoors.")
+NUMOS_SETTING(float, hazeInteriorAmbient, 0.0f, "rtx.atmosphere.hazeInteriorAmbient", 0.0f, 1.0f, 0,
+  "v3 haze: inside an interior cell, light the fog with an even glow in the fog's color, standing in for the light bounced around the room. 0 lets only the lamps light it.")
+NUMOS_SETTING(float, hazeRollTurbulence, 0.0f, "rtx.atmosphere.hazeRollTurbulence", 0.0f, 1.0f, 0,
+  "v3 haze: rolling fog. How strongly the fog breaks into wisps that drift with the wind. The fog's mean density stays the same. 0 is an even fog. Rolling Fog Wisp Gaps sets whether the wisps are separate, with clear air between them, or only an unevenness in the fog. For small wisps with small gaps all around the camera, use this with Rolling Fog Patchiness at 0 and set the size with Rolling Fog Feature Meters.")
+NUMOS_SETTING(float, hazeRollWispGaps, 1.0f, "rtx.atmosphere.hazeRollWispGaps", 0.0f, 1.0f, 0,
+  "v3 haze: rolling fog. How far the wisps break apart into separate wisps with clear air between them. At 1 (with Rolling Fog Turbulence at 1) the gaps are clear and the wisps twice the fog's density; at 0 the wisps are only a gentle unevenness in an unbroken fog. The fog's mean density stays the same. Does nothing while Rolling Fog Turbulence is 0.")
+NUMOS_SETTING(float, hazeRollPatchiness, 0.0f, "rtx.atmosphere.hazeRollPatchiness", 0.0f, 1.0f, 0,
+  "v3 haze: rolling fog. How far the fog breaks into banks with clear air between them, and how much the banks' tops rise and fall. At 1 the gaps are clear and the banks twice as dense, so the fog's mean density at the ground stays the same while the view inside a bank is half the fog's visibility. The banks are eight times the wisps' size.")
+NUMOS_SETTING(float, hazeRollFeatureMeters, 0.0f, "rtx.atmosphere.hazeRollFeatureMeters", 0.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. The size of the largest wisps, in meters. 0 (the default) sizes them from the fog: a twelfth of its visibility, so a bank spans a third to two thirds of the visible range, and at most a twelfth of the haze grid's range. Any other value overrides that. Detail smaller than the haze grid resolves near the camera fades out with distance instead of flickering. A wisp shows by how much fog it holds: wisps of a few meters are plain in a dense fog and faint in a thin one.")
+NUMOS_SETTING(float, hazeRollWindSpeed, 2.0f, "rtx.atmosphere.hazeRollWindSpeed", 0.0f, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. How fast the wisps drift, in meters per second.")
+NUMOS_SETTING(float, hazeRollWindDirection, 45.0f, "rtx.atmosphere.hazeRollWindDirection", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. The direction the wisps drift toward, in degrees.")
+NUMOS_SETTING(bool, hazeRollFollowCloudWind, false, "rtx.atmosphere.hazeRollFollowCloudWind", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog drifts in the clouds' wind direction instead of Rolling Fog Wind Direction.")
+NUMOS_SETTING(int32_t, hazeTestVolume, 0, "rtx.atmosphere.hazeTestVolume", 0, 2, NUMOS_SETTING_NO_SEED,
+  "A test fog volume for the v3 haze, placed relative to the camera: 0: off. 1: an ellipsoid. 2: a box.")
+NUMOS_SETTING(Vector3, hazeTestVolumeOffset, Vector3(0.0f, 0.0f, 0.0f), "rtx.atmosphere.hazeTestVolumeOffset", NUMOS_NO_MIN, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
+  "The test fog volume's centre relative to the camera, in game world units along the world axes. Placed when the test volume is turned on or this offset changes, then fixed in the world.")
+NUMOS_SETTING(Vector3, hazeTestVolumeSize, Vector3(300.0f, 300.0f, 300.0f), "rtx.atmosphere.hazeTestVolumeSize", 1.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
+  "The test fog volume's half size along the world axes, in game world units.")
+NUMOS_SETTING(int32_t, hazeTestVolumeBlend, 0, "rtx.atmosphere.hazeTestVolumeBlend", 0, 2, NUMOS_SETTING_NO_SEED,
+  "How the test fog volume combines with the fog: 0: adds its own fog. 1: removes the fog inside it. 2: replaces the fog inside it.")
+NUMOS_SETTING(float, hazeTestVolumeVisibilityMeters, 20.0f, "rtx.atmosphere.hazeTestVolumeVisibilityMeters", 0.1f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
+  "The test fog volume's own visibility in meters (adds and replaces).")
+NUMOS_SETTING(float, hazeTestVolumeSoftness, 0.3f, "rtx.atmosphere.hazeTestVolumeSoftness", 0.0f, 1.0f, NUMOS_SETTING_NO_SEED,
+  "The width of the test fog volume's soft edge, as a share of its half size.")
 NUMOS_SETTING(float, fogVisibilityMeters, 0.0f, "rtx.atmosphere.fogVisibilityMeters", 0.0f, NUMOS_NO_MAX, 0,
   "Height fog: the visibility at the fog's base height, in meters, which is the distance at which contrast falls to 2%. 0 means no fog. 50 is thick fog, 1000 mist and 10000 light haze.")
 NUMOS_SETTING(float, fogHeightFalloffMeters, 100.0f, "rtx.atmosphere.fogHeightFalloffMeters", 1.0f, NUMOS_NO_MAX, 0,
@@ -125,6 +189,8 @@ NUMOS_SETTING(float, fogAlbedo, 0.9f, "rtx.atmosphere.fogAlbedo", 0.0f, 1.0f, 0,
   "The share of the height fog's dimming that is scattered light rather than absorbed light. Lower values give a darker, smokier fog.")
 NUMOS_SETTING(Vector3, fogTint, Vector3(1.0f, 1.0f, 1.0f), "rtx.atmosphere.fogTint", 0.0f, 1.0f, 0,
   "The height fog's color, as a tint on Fog Albedo per channel: the share of each color the fog scatters rather than absorbs. White is neutral fog. A tint toward a color keeps the fog's density and lets it scatter more of that color, for dust, smog or tinted mist. Each channel is from 0 to 1.")
+NUMOS_SETTING(bool, fogMultipleScattering, false, "rtx.atmosphere.fogMultipleScattering", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Lets the height fog scatter light more than once. Thick, pale fog is lit mostly by light it has already scattered, which makes it glow about as brightly as a white surface under the same sky. Without it, dense fog looks grey and darker than the ground it hides. The extra light grows with the fog's albedo and with how thick the fog layer is, and stays within what a deep layer of that albedo can reflect.")
 NUMOS_SETTING(float, fogAnisotropy, 0.3f, "rtx.atmosphere.fogAnisotropy", -0.95f, 0.95f, 0,
   "How strongly the height fog scatters light forward, from -0.95 to 0.95. Positive values brighten the fog toward the sun and around lamps. Water-droplet fog scatters strongly forward, smoke much less.")
 NUMOS_SETTING(float, aerialPerspectiveDepthRangeMeters, 32000.0f, "rtx.atmosphere.aerialPerspectiveDepthRangeMeters", 100.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,
@@ -209,6 +275,8 @@ NUMOS_SETTING(float, ozoneLayerAltitude, 25.0f, "rtx.atmosphere.ozoneLayerAltitu
   "The height of the ozone layer's densest point, in kilometers.")
 NUMOS_SETTING(float, ozoneLayerWidth, 15.0f, "rtx.atmosphere.ozoneLayerWidth", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The half-thickness of the ozone layer, in kilometers. Together with Ozone Density it sets the total amount of ozone.")
+NUMOS_SETTING(Vector3, sunGroundColor, Vector3(0.0f, 0.0f, 0.0f), "rtx.atmosphere.sunGroundColor", 0.0f, 16.0f, 0,
+  "The sunlight on the ground, relative to the sun 60 degrees up through clear air, per channel. For a game that sets its own sunlight color through the day (an orange evening sun, a dim overcast one): it replaces the air's transmittance for the sun's light on surfaces, so a low sun is as bright and as colored as the game draws it. The sky, the clouds and the haze keep their physical sunlight. 0, 0, 0 (default) leaves the sunlight physical.")
 NUMOS_SETTING(Vector3, sunIlluminance, Vector3(15.0f, 15.0f, 15.0f), "rtx.atmosphere.sunIlluminance", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The sun's base color and brightness. The night sky (moons, stars, airglow) keeps its physical light.")
 NUMOS_SETTING(bool, radianceAutoScale, true, "rtx.atmosphere.radianceAutoScale", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
@@ -362,7 +430,7 @@ NUMOS_SETTING(float, cloudSunOctaveC, 0.5f, "rtx.atmosphere.cloudSunOctaveC", 0.
 NUMOS_SETTING(float, fogNearFadeMeters, 40.0f, "rtx.atmosphere.fogNearFadeMeters", 0.0f, 1000.0f, 0,
   "A clear zone around the camera for ground-level fog. The height fog and cloud layer 2 fade in from nothing at the camera to full density at this distance, so the player's surroundings stay readable in thick fog. It is a readability aid, not physical. 0 turns it off.")
 NUMOS_SETTING(float, groundAlbedo, 0.3f, "rtx.atmosphere.groundAlbedo", 0.0f, 1.0f, 0,
-  "The share of light the ground reflects. Light bounced off the ground brightens the lower sky and lights cloud bases from below. Set it to the scene's typical ground: snow lights cloud bases more than forest or sea.")
+  "The share of light the ground reflects. Light bounced off the ground brightens the lower sky, lights cloud bases from below and, in the v3 haze, lights the fog from underneath. Set it to the scene's typical ground: snow lights cloud bases more than forest or sea.")
 NUMOS_SETTING(float, cloudGroundAlbedo, 0.2f, "rtx.atmosphere.cloudGroundAlbedo", 0.0f, 1.0f, NUMOS_SETTING_NO_SAVE,
   "Deprecated: replaced by rtx.atmosphere.groundAlbedo. An existing value is migrated automatically. Save the config again to stop the notice.")
 NUMOS_SETTING(bool, cloudSecondaryLutEnable, true, "rtx.atmosphere.cloudSecondaryLutEnable", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,

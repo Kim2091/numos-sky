@@ -19,7 +19,8 @@
 //
 // Parameterization matches sky_view_lut.comp.slang and sampleSkyAmbientForVolume:
 //   uv.x: azimuth atan2(z, x) in [0, 2pi);  uv.y: l = 2v - 1, elevation = l*l*sign(l) * pi/2.
-// Below-horizon cells hold (0, 1); readers only use the upper hemisphere.
+// Below-horizon cells hold (0, 1) here; directional readers only use the upper hemisphere. A second pass
+// (cloud_sky_ring_lut.comp.slang) then fills them with the upper rows' means around the azimuth.
 
 #include "numos/lib/atmosphere_common.slangh"
 

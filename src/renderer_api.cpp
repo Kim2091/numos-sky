@@ -66,14 +66,20 @@ void Renderer::Impl::beginFrame(IGpu& gpu, const FrameInputs& inputs) {
   if (inputs.weather) {
     applyWeather(*inputs.weather, m_settings);
   }
+  // Indoors (FrameInputs::interior) layer 2, a deck that follows the ground or the camera, would fill the room.
+  if (inputs.interior) {
+    m_settings.cloudLayer2Enable = false;
+  }
   applyQualityLevel();
   settleCloudStart();
+  advanceHazeRolling(inputs.deltaSeconds);
   PassRecorder rec(gpu);
   updateFrame(rec, inputs.deltaSeconds);
   publishOutputs();
   m_outputs.skyViewSampler = sampler(gpu, Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   m_outputs.cloudNoiseSampler = sampler(gpu, Filter::Linear, Filter::Linear, AddressMode::Repeat, SamplerDesc::kLodClampNone);
   m_outputs.linearClampSampler = m_outputs.skyViewSampler;
+  m_outputs.hazeShapingSampler = sampler(gpu, Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
 }
 
 // The drift and evolution clocks start anywhere in a range wide enough that two sessions share no clouds:

@@ -12,6 +12,7 @@
 #include "night_gain.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -1304,6 +1305,28 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.fogTintB = std::min(std::max(m_settings.fogTint.z, 0.0f), 1.0f);
     args.apFarCarryVisibility = m_settings.aerialPerspectiveFarCarryVisibility && m_settings.aerialPerspectiveSceneShadow ? 1u : 0u;
 
+    // Fog multiple scattering (docs/aerial-perspective-v2.md, 4.1). Deep in a fog layer of albedo w, light
+    // scattered any number of times leaves like the diffuse reflectance of a semi-infinite isotropic medium,
+    // R = (1 - s) / (1 + s) with s = sqrt(1 - w). The single scattering of the isotropic part gives w / (4 pi)
+    // per unit of light, so the higher orders add g = 4 R / w - 1 times it. A thin layer keeps only the share
+    // 1 - exp(-tau) of its scattered light inside, tau being the layer's vertical optical depth.
+    const float fogTint[3] = { args.fogTintR, args.fogTintG, args.fogTintB };
+    float fogMs[3] = { 0.0f, 0.0f, 0.0f };
+    if (m_settings.fogMultipleScattering && args.fogExtinctionPerKm > 0.0f) {
+      const float layer = 1.0f - std::exp(-args.fogExtinctionPerKm * args.fogScaleHeightKm);
+      for (int c = 0; c < 3; ++c) {
+        const float w = std::min(args.fogAlbedo * fogTint[c], 0.999f);
+        if (w > 1e-4f) {
+          const float s = std::sqrt(1.0f - w);
+          const float reflectance = (1.0f - s) / (1.0f + s);
+          fogMs[c] = std::max(4.0f * reflectance / w - 1.0f, 0.0f) * layer;
+        }
+      }
+    }
+    args.fogMultiScatterR = fogMs[0];
+    args.fogMultiScatterG = fogMs[1];
+    args.fogMultiScatterB = fogMs[2];
+
     // Local lights. The count is the single gate on the whole path; buildAerialPerspectiveLights
     // owns it and runs before every consumer of these args.
     const bool localLightsActive = active && m_settings.aerialPerspectiveLocalLights && m_apLightCount > 0u;
@@ -1315,6 +1338,93 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       static_cast<int>(AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)));
     args.apUpsampleDepthTolerance = std::clamp(m_settings.aerialPerspectiveUpsampleDepthTolerance, 0.0f, 1.0f);
     args.apHostLightInjection = active && m_inputs.hostLocalLightInjection ? 1u : 0u;
+
+    // Haze v3 (lib/haze_v3.slangh). One phase function near and far, so the far LUT's Mie lobe is not
+    // clamped either. Until the measured ground is repaired, the fog stands on the ground under the
+    // player's feet: the camera's height less the eye height.
+    args.apHazeMode = active ? static_cast<uint32_t>(std::clamp(m_settings.hazeMode, 0, 2)) : 0u;
+    args.hazeTestMedium = static_cast<uint32_t>(std::clamp(m_settings.hazeTestMedium, 0, 3));
+    args.hazeTestEmissionPerKm = std::max(m_settings.hazeTestEmission, 0.0f);
+    args.hazeRefFrame = 0u;  // set per dispatch by dispatchHazeV3
+    args.hazeRefShadows = m_settings.hazeReferenceShadows ? 1u : 0u;
+    args.hazeRefMaxBounces = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceMaxBounces, 1, 64));
+    args.hazeRefSteps = static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceSteps, 4, 256));
+    // Reference Lights grades v3 against the reference one light at a time, so it acts in Reference mode only.
+    args.hazeRefLights = args.apHazeMode == 2u ? static_cast<uint32_t>(std::clamp(m_settings.hazeReferenceLights, 0, 2)) : 0u;
+    // Local lights (lib/haze_v3_lights.slangh). The legacy lighting pass keeps 16 lights per cluster.
+    const bool hazeV3 = args.apHazeMode != 0u;
+    args.apLightClusterCap = hazeV3 ? AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER : 16u;
+    args.hazeGlowTileCap = hazeV3 ? static_cast<uint32_t>(std::clamp(m_settings.hazeGlowTileMaxCount, 0, 64)) : 0u;
+    args.hazeLightTaps = m_settings.qualityLevel <= 0 ? 3u : 2u;
+    args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f);
+    {
+      // A froxel column spans 2 / (P00 x columns) of forward distance per unit forward distance.
+      const float p00 = std::abs(m_inputs.camera.viewToProjection.m[0].x);
+      args.hazeFroxelWidthPerDistance = p00 > 1e-6f ? 2.0f / (p00 * float(std::max(grid.x, 1u))) : 0.01f;
+    }
+    const bool shapingAtlas = m_inputs.lightShapingAtlas != 0 && m_inputs.lightShapingLayers != 0u;
+    args.hazeGoboCount = shapingAtlas ? m_inputs.lightShapingLayers : 0u;
+    args.hazeGoboAtlasSize = shapingAtlas ? std::max(m_inputs.lightShapingSize, 1u) : 1u;
+
+    // Fog content. The fog's scattering orders for the sun and lamps.
+    args.hazeFogOctaves = static_cast<uint32_t>(std::clamp(m_settings.hazeFogOctaves, 1, 4));
+    args.hazeOctaveScatter = std::clamp(m_settings.hazeFogOctaveScatter, 0.0f, 1.0f);
+    args.hazeOctaveExtinction = std::clamp(m_settings.hazeFogOctaveExtinction, 0.0f, 1.0f);
+    args.hazeOctaveAnisotropy = std::clamp(m_settings.hazeFogOctaveAnisotropy, 0.0f, 1.0f);
+    args.hazeFogDiffusion = std::clamp(m_settings.hazeFogDiffusion, 0.0f, 4.0f);
+    // Droplet phase: the HG + Draine fit of Jendersie and d'Eon (2023) for droplet diameters of 5-50 um.
+    args.hazeDropletWeight = -1.0f;
+    args.hazeDropletGHg = 0.0f;
+    args.hazeDropletGDraine = 0.0f;
+    args.hazeDropletAlpha = 0.0f;
+    if (m_settings.fogDropletSizeMicrons > 0.0f) {
+      const float d = std::clamp(m_settings.fogDropletSizeMicrons, 5.0f, 50.0f);
+      args.hazeDropletGHg = std::exp(-0.0990567f / (d - 1.67154f));
+      args.hazeDropletGDraine = std::exp(-2.20679f / (d + 3.91029f) - 0.428934f);
+      args.hazeDropletAlpha = std::exp(3.62489f - 8.29288f / (d + 5.52825f));
+      args.hazeDropletWeight = std::exp(-0.599085f / (d - 0.641583f) - 0.665888f);
+    }
+    // Interior cells (FrameInputs::interior): no sun, sky or atmosphere, and none of the exterior's height
+    // fog (the host may hold its last exterior weather indoors). The interior's own fog is even through the
+    // room, and its ambient light stands in for the light bounced around it, in the fog's colour. The
+    // ambient's scale is a placeholder until the game's interior fog colour is calibrated.
+    args.hazeInterior = 0u;
+    args.hazeAmbientR = args.hazeAmbientG = args.hazeAmbientB = 0.0f;
+    if (args.apHazeMode != 0u && m_inputs.interior) {
+      args.hazeInterior = 1u;
+      args.fogExtinctionPerKm = m_settings.hazeInteriorFogVisibilityMeters > 0.0f
+        ? 3.912f / (m_settings.hazeInteriorFogVisibilityMeters * 0.001f) : 0.0f;
+      args.fogScaleHeightKm = 1.0e4f;
+      args.fogBaseAltitudeKm = 0.0f;
+      const float ambient = std::clamp(m_settings.hazeInteriorAmbient, 0.0f, 1.0f) * 0.01f * m_radianceScale;
+      args.hazeAmbientR = ambient * args.fogTintR;
+      args.hazeAmbientG = ambient * args.fogTintG;
+      args.hazeAmbientB = ambient * args.fogTintB;
+    }
+    // Rolling fog: the wind's displacement (advanceHazeRolling) and a fade over the last fifth of the range.
+    args.hazeRollTurbulence = std::clamp(m_settings.hazeRollTurbulence, 0.0f, 1.0f);
+    args.hazeRollPatchiness = std::clamp(m_settings.hazeRollPatchiness, 0.0f, 1.0f);
+    args.hazeRollWispGaps = std::clamp(m_settings.hazeRollWispGaps, 0.0f, 1.0f);
+    args.hazeRollFeatureKm = hazeRollFeatureKm();
+    args.hazeRollFadeStart = 0.8f * args.apFroxelRange;
+    // In bank cells, wrapped to the noise's period: small enough for a float after any time (haze_roll.h).
+    args.hazeRollOffsetX = static_cast<float>(m_hazeRollOffsetCells[0]);
+    args.hazeRollOffsetY = static_cast<float>(m_hazeRollOffsetCells[1]);
+    args.hazeRollOffsetZ = static_cast<float>(m_hazeRollOffsetCells[2]);
+    if (args.hazeInterior != 0u) {
+      args.hazeRollTurbulence = args.hazeRollPatchiness = 0.0f;
+    }
+    args.hazeVolumeCount = args.apHazeMode != 0u ? m_hazeVolumeCount : 0u;
+    if (args.apHazeMode != 0u) {
+      args.aerialPerspectiveMieAnisotropyMax = 1.0f;
+      // The height fog stands on the ground level. On the camera's own height less Haze Eye Height instead
+      // on request (Haze Ground From Camera), and while Ground Level: Auto has nothing measured (no TLAS, no
+      // ground points, the first frames after a load): the configured level is then a guess at best, and a
+      // fog whose base is far from the player is either gone or everywhere.
+      if (m_settings.hazeGroundFromCamera || (m_settings.groundLevelAuto && !m_groundLevelMeasured)) {
+        args.apCameraAltitudeKm = std::max(m_settings.hazeEyeHeightWorldUnits, 0.0f) / std::max(args.apWorldUnitsPerKm, 1e-6f);
+      }
+    }
   }
 
   // Cloud layer 2: a stratiform layer marched and lit like layer 1. Off by
@@ -2031,9 +2141,15 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
       entry.cosConeAngle = shaping->cosConeAngle;
       entry.coneSoftness = shaping->coneSoftness;
       entry.focusExponent = shaping->focusExponent;
+      const bool hasLayer = shaping->shapingLayer >= 0 && m_inputs.lightShapingAtlas != 0
+        && static_cast<uint32_t>(shaping->shapingLayer) < m_inputs.lightShapingLayers;
+      entry.shapingLayer = hasLayer ? static_cast<float>(shaping->shapingLayer) : -1.0f;
+      const Vector3 tangent = shaping->shapingTangent;
+      entry.shapingTangent = { tangent.x, tangent.y, tangent.z };
     } else {
       // A zero axis is the shader's unshaped marker; see aerialPerspectiveLightShaping.
       entry.coneAxis = { 0.0f, 0.0f, 0.0f };
+      entry.shapingLayer = -1.0f;
     }
 
     // Rank by the radiance the light delivers at the nearest point of its reach to the camera, a
@@ -2060,6 +2176,7 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
     entry.radiance = { radiance.x, radiance.y, radiance.z };
     entry.equivalentRadius = kLightningRadiusKm * worldUnitsPerKm();
     entry.coneAxis = { 0.0f, 0.0f, 0.0f };
+    entry.shapingLayer = -1.0f;
     ranked.push_back({ entry, std::numeric_limits<float>::max() });
   }
 
@@ -2088,6 +2205,120 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
   }
   rec.gpu().updateBuffer(m_apLightBuffer.handle, 0, sizeof(AerialPerspectiveLight) * keep, packed.data());
   m_apLightCount = static_cast<uint32_t>(keep);
+}
+
+// The rolling fog's feature size in haze km: the user's, or sized from the fog so a bank (8x and 4x the
+// feature) spans two thirds and one third of the visibility, and no more than the same share of the froxel range.
+float Renderer::Impl::hazeRollFeatureKm() const {
+  if (m_settings.hazeRollFeatureMeters > 0.0f) {
+    return std::max(m_settings.hazeRollFeatureMeters, 1.0f) * 0.001f;
+  }
+  const float rangeKm = std::max(m_settings.aerialPerspectiveFroxelRangeMeters, 1.0f) * 0.001f;
+  const float visibilityKm = m_settings.fogVisibilityMeters > 0.0f ? m_settings.fogVisibilityMeters * 0.001f : rangeKm;
+  return std::clamp(visibilityKm / 12.0f, 0.002f, std::max(rangeKm / 12.0f, 0.002f));
+}
+
+// The rolling fog's wind: its displacement integrates here, in double precision, once per frame, in bank
+// cells of the frame's feature size and wrapped to the noise's period (haze_roll.h).
+void Renderer::Impl::advanceHazeRolling(float dt) {
+  if (!(dt > 0.0f) || dt > 1.0f) {
+    return;
+  }
+  const float degrees = m_settings.hazeRollFollowCloudWind ? m_settings.cloudWindDirection : m_settings.hazeRollWindDirection;
+  hazeRollAdvance(m_hazeRollOffsetCells, std::max(m_settings.hazeRollWindSpeed, 0.0f), degrees * kDegreesToRadians,
+                  double(hazeRollFeatureKm()) * 1000.0, dt);
+}
+
+// Local fog volumes for the v3 haze: the host's (FrameInputs::fogVolumes) and the test volume, the
+// HAZE_MAX_VOLUMES nearest that reach into the froxel range, in the form the shaders test points with.
+void Renderer::Impl::buildHazeVolumes(PassRecorder& rec) {
+  m_hazeVolumeCount = 0u;
+  std::vector<FogVolume> all;
+  if (m_inputs.fogVolumes != nullptr) {
+    all.assign(m_inputs.fogVolumes, m_inputs.fogVolumes + m_inputs.fogVolumeCount);
+  }
+  // The test volume sits where the camera was, plus the offset, when it was turned on or moved.
+  if (m_settings.hazeTestVolume != 0) {
+    const Vector3 offset = m_settings.hazeTestVolumeOffset;
+    if (!m_hazeTestVolumePlaced || std::memcmp(&offset, &m_hazeTestVolumeOffsetPlaced, sizeof(offset)) != 0) {
+      m_hazeTestVolumeCenter = m_inputs.cameraPosition + offset;
+      m_hazeTestVolumeOffsetPlaced = offset;
+      m_hazeTestVolumePlaced = true;
+    }
+    FogVolume v;
+    v.center = m_hazeTestVolumeCenter;
+    const Vector3 size = m_settings.hazeTestVolumeSize;
+    v.halfAxisX = Vector3(std::max(size.x, 1.0f), 0.0f, 0.0f);
+    v.halfAxisY = Vector3(0.0f, std::max(size.y, 1.0f), 0.0f);
+    v.halfAxisZ = Vector3(0.0f, 0.0f, std::max(size.z, 1.0f));
+    v.shape = m_settings.hazeTestVolume == 2 ? FogVolume::Box : FogVolume::Ellipsoid;
+    v.blend = static_cast<uint32_t>(std::clamp(m_settings.hazeTestVolumeBlend, 0, 2));
+    v.softness = std::clamp(m_settings.hazeTestVolumeSoftness, 0.0f, 1.0f);
+    v.visibilityMeters = std::max(m_settings.hazeTestVolumeVisibilityMeters, 0.1f);
+    v.albedo = Vector3(m_settings.fogAlbedo * m_settings.fogTint.x, m_settings.fogAlbedo * m_settings.fogTint.y,
+                       m_settings.fogAlbedo * m_settings.fogTint.z);
+    v.anisotropy = m_settings.fogAnisotropy;
+    all.push_back(v);
+  } else {
+    m_hazeTestVolumePlaced = false;
+  }
+  if (all.empty() || m_settings.hazeMode == 0) {
+    return;
+  }
+  struct Ranked { float distance; HazeFogVolume gpu; };
+  std::vector<Ranked> ranked;
+  const float range = std::max(apGrid().range, 1.0f);
+  for (const FogVolume& v : all) {
+    // Columns: the half axes. The shader takes (p - centre) into the unit shape with the inverse.
+    const float m[3][3] = { { v.halfAxisX.x, v.halfAxisY.x, v.halfAxisZ.x },
+                            { v.halfAxisX.y, v.halfAxisY.y, v.halfAxisZ.y },
+                            { v.halfAxisX.z, v.halfAxisY.z, v.halfAxisZ.z } };
+    const float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                    - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                    + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (!(std::abs(det) > 1e-12f)) {
+      continue;
+    }
+    const float inv = 1.0f / det;
+    HazeFogVolume g {};
+    g.center = vec3(v.center.x, v.center.y, v.center.z);
+    g.toUnitX = vec3((m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inv,
+                     (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv);
+    g.toUnitY = vec3((m[1][2] * m[2][0] - m[1][0] * m[2][2]) * inv, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv,
+                     (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inv);
+    g.toUnitZ = vec3((m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inv,
+                     (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv);
+    g.shape = v.shape == FogVolume::Box ? HAZE_VOLUME_SHAPE_BOX : HAZE_VOLUME_SHAPE_ELLIPSOID;
+    g.blend = std::min(v.blend, 2u);
+    g.softness = std::clamp(v.softness, 0.0f, 1.0f);
+    g.extinction = v.blend == FogVolume::Subtract ? std::clamp(v.subtractShare, 0.0f, 1.0f)
+                                                  : 3.912f / (std::max(v.visibilityMeters, 0.01f) * 0.001f);
+    g.albedo = vec3(v.albedo.x, v.albedo.y, v.albedo.z);
+    g.anisotropy = std::clamp(v.anisotropy, -0.95f, 0.95f);
+    // Emission per meter of the volume's fog, as radiance per haze km.
+    g.emission = vec3(v.emission.x * 1000.0f, v.emission.y * 1000.0f, v.emission.z * 1000.0f);
+    g.ambient = vec3(v.ambient.x, v.ambient.y, v.ambient.z);
+    const auto len = [](const Vector3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); };
+    g.boundRadius = v.shape == FogVolume::Box ? len(v.halfAxisX) + len(v.halfAxisY) + len(v.halfAxisZ)
+                                              : std::max(len(v.halfAxisX), std::max(len(v.halfAxisY), len(v.halfAxisZ)));
+    const Vector3 d = v.center - m_inputs.cameraPosition;
+    const float distance = std::max(len(d) - g.boundRadius, 0.0f);
+    if (distance > range * 2.0f) {
+      continue;  // the froxel range is forward depth; twice it covers the screen's corners
+    }
+    ranked.push_back({ distance, g });
+  }
+  const size_t keep = std::min(ranked.size(), static_cast<size_t>(HAZE_MAX_VOLUMES));
+  std::partial_sort(ranked.begin(), ranked.begin() + keep, ranked.end(),
+    [](const Ranked& a, const Ranked& b) { return a.distance < b.distance; });
+  std::vector<HazeFogVolume> packed;
+  for (size_t i = 0; i < keep; ++i) {
+    packed.push_back(ranked[i].gpu);
+  }
+  if (!packed.empty()) {
+    rec.gpu().updateBuffer(m_hazeVolumeBuffer.handle, 0, sizeof(HazeFogVolume) * packed.size(), packed.data());
+  }
+  m_hazeVolumeCount = static_cast<uint32_t>(packed.size());
 }
 
 void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid) {
@@ -2153,6 +2384,7 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   // The gather sets the light count the args publish; everything below reads it. The cloud args
   // put the key light (the sun, or the moon at night) in the sun slot.
   buildAerialPerspectiveLights(rec);
+  buildHazeVolumes(rec);
   AtmosphereArgs args = getCloudArgs();
 
   // History is only meaningful for the same grid over consecutive frames.
@@ -2226,6 +2458,11 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
       BufferUsage::Structured, sizeof(uint32_t) * requiredUints));
     m_apLightClusterCapacity = requiredUints;
   }
+  if (!m_hazeVolumeBuffer.isValid()) {
+    // Fixed capacity; the v3 passes declare it whether or not any volume exists.
+    replaceBuffer(rec, m_hazeVolumeBuffer, createBuffer(rec, "Haze v3 Fog Volumes",
+      BufferUsage::Structured, sizeof(HazeFogVolume) * HAZE_MAX_VOLUMES));
+  }
   if (!m_apLightBuffer.isValid()) {
     // The lighting pass declares the buffer whether or not any light survived.
     replaceBuffer(rec, m_apLightBuffer, createBuffer(rec, "Atmosphere AP Lights",
@@ -2276,6 +2513,14 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
 
   // Covers the cull pass's clusters and the host's linear view Z write.
   rec.barrier();
+
+  if (args.apHazeMode != 0u) {
+    // The host's linear view Z is at the render resolution. Without it the 1x1 stand-in is read.
+    const uint32_t width = linearViewZ != 0 ? std::max(m_inputs.renderWidth, 1u) : 1u;
+    const uint32_t height = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
+    dispatchHazeV3(rec, depth, width, height, surfaceArgs);
+    return;
+  }
 
   // ---- tile depth: the deepest surface of every column's screen tile ----
   // Paired with the lighting history: the spare one keeps the previous frame's.
@@ -2398,6 +2643,265 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   m_apLastFrame = m_apNearFrame;
 }
 
+void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height,
+                                           bool reference) {
+  const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+  const float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+  const Texture& lit = m_hazeLitMedium;
+  if (!(lit.isValid() && lit.desc.width == grid.x && lit.desc.height == grid.y && lit.desc.depth == grid.z)) {
+    const uint32_t halfX = (grid.x + 1u) / 2u;
+    const uint32_t halfY = (grid.y + 1u) / 2u;
+    replaceTexture(rec, m_hazeLitMedium, createTexture(rec, "Haze v3 Lit Medium", TextureType::Tex3D,
+      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+    replaceTexture(rec, m_hazeIntegrated, createTexture(rec, "Haze v3 Integrated", TextureType::Tex3D,
+      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeSunShadow[i], createTexture(rec, "Haze v3 Sun Shadow", TextureType::Tex3D,
+        Format::R16Float, grid.x, grid.y, grid.z, 1));
+      rec.gpu().clearTexture(m_hazeSunShadow[i].handle, one);
+    }
+    for (uint32_t i = 0; i < 3; ++i) {
+      replaceTexture(rec, m_hazeShare[i], createTexture(rec, "Haze v3 Remainder Share", TextureType::Tex3D,
+        Format::RGBA16Float, halfX, halfY, grid.z, 1));
+      rec.gpu().clearTexture(m_hazeShare[i].handle, one);
+    }
+    replaceTexture(rec, m_hazeAirLight, createTexture(rec, "Haze v3 Air Light", TextureType::Tex3D,
+      Format::RGBA16Float, halfX, halfY, grid.z, 1));
+    rec.gpu().clearTexture(m_hazeAirLight.handle, zero);
+    if (!m_hazeShapingWhite.isValid()) {
+      replaceTexture(rec, m_hazeShapingWhite, createTexture(rec, "Haze v3 Shaping Stand-in", TextureType::Tex2DArray,
+        Format::RGBA16Float, 1, 1, 1, 1));
+      rec.gpu().clearTexture(m_hazeShapingWhite.handle, one);
+    }
+    if (!m_hazeParticles.isValid()) {
+      replaceTexture(rec, m_hazeParticles, createTexture(rec, "Haze v3 Particles", TextureType::Tex3D,
+        Format::RGBA16Float, 1, 1, 1, 1));
+      rec.gpu().clearTexture(m_hazeParticles.handle, zero);
+    }
+  }
+  if (!reference) {
+    return;
+  }
+  const Texture& acc = m_hazeRefAccumulation;
+  if (!(acc.isValid() && acc.desc.width == width && acc.desc.height == height)) {
+    replaceTexture(rec, m_hazeRefAccumulation, createTexture(rec, "Haze v3 Reference Accumulation", TextureType::Tex2D,
+      Format::RGBA32Float, width, height, 1, 1));
+    m_hazeRefFrames = 0u;
+  }
+  if (!m_hazeRefProbes.isValid()) {
+    const size_t bytes = sizeof(float) * HAZE_REF_PROBES_X * HAZE_REF_PROBES_Y * HAZE_REF_PROBE_FLOATS;
+    replaceBuffer(rec, m_hazeRefProbes, createBuffer(rec, "Haze v3 Reference Probes", BufferUsage::Structured, bytes));
+    for (Buffer& readback : m_hazeRefProbeReadback) {
+      replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Reference Probe Readback", BufferUsage::Readback, bytes));
+    }
+  }
+}
+
+// Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
+// in dispatchPostDepth, as the sampling rule and the reference read this frame's linear view Z.
+void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height,
+                                    const float surfaceArgs[4]) {
+  AtmosphereArgs args = m_apNearArgs;
+  const ApGrid grid = m_apNearGrid;
+  const bool reference = args.apHazeMode == 2u;
+  ensureHazeV3Resources(rec, grid, width, height, reference);
+  const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+  const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
+  const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
+
+  {
+    GpuZone inner(rec.gpu(), "Haze v3 Lit Medium");
+    rec.bindConstants(HAZE_LIT_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(HAZE_LIT_CAMERA, &m_inputs.camera, sizeof(Camera));
+    rec.bindTexture(HAZE_LIT_LINEAR_VIEW_Z, depth);
+    rec.bindConstants(HAZE_LIT_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
+    rec.bindTexture(HAZE_LIT_TRANSMITTANCE_INPUT, m_transmittanceLut);
+    rec.bindTexture(HAZE_LIT_MULTISCATTERING_INPUT, m_multiscatteringLut);
+    rec.bindTexture(HAZE_LIT_SKY_VIEW_INPUT, m_skyViewLut);
+    rec.bindTexture(HAZE_LIT_CLOUD_SKY_INPUT, m_cloudSkyTransmittanceLut);
+    rec.bindSampler(HAZE_LIT_LUT_SAMPLER, lutSampler);
+    rec.bindTexture(HAZE_LIT_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+    rec.bindSampler(HAZE_LIT_CLOUD_SAMPLER, cloudSampler);
+    rec.bindTexture(HAZE_LIT_OUTPUT, m_hazeLitMedium);
+    rec.bindBuffer(HAZE_LIT_LIGHTS, m_apLightBuffer);
+    rec.bindBuffer(HAZE_LIT_LIGHT_CLUSTERS, m_apLightClusterBuffer);
+    rec.bindTexture(HAZE_LIT_SHAPING_ATLAS, hazeShapingAtlas());
+    rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
+    rec.bindBuffer(HAZE_LIT_VOLUMES, m_hazeVolumeBuffer);
+    rec.setPass(PassId::haze_v3_lit_medium);
+    rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
+  }
+  rec.barrier();
+  {
+    GpuZone inner(rec.gpu(), "Haze v3 Integrate");
+    rec.bindConstants(HAZE_INTEGRATE_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(HAZE_INTEGRATE_CAMERA, &m_inputs.camera, sizeof(Camera));
+    rec.bindTexture(HAZE_INTEGRATE_LIT_MEDIUM, m_hazeLitMedium);
+    rec.bindTexture(HAZE_INTEGRATE_OUTPUT, m_hazeIntegrated);
+    rec.setPass(PassId::haze_v3_integrate);
+    rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
+  }
+  rec.barrier();
+  if (!reference) {
+    return;
+  }
+
+  // The accumulation restarts whenever anything it depends on changes: the camera, the light, the
+  // medium and the reference's own settings.
+  // Compared as bits: a float comparison would take -0 for 0 and never match a NaN.
+  std::vector<uint32_t> key;
+  auto push = [&](const void* data, size_t bytes) {
+    const size_t at = key.size();
+    key.resize(at + bytes / sizeof(uint32_t));
+    std::memcpy(key.data() + at, data, bytes);
+  };
+  push(&m_inputs.camera.viewToProjection, sizeof(m_inputs.camera.viewToProjection));
+  push(&args.sunDirection, sizeof(args.sunDirection));
+  push(&args.sunIlluminance, sizeof(args.sunIlluminance));
+  push(&args.apCameraAltitudeKm, sizeof(float));
+  push(&args.fogExtinctionPerKm, sizeof(float) * 6u);  // the height fog's six fields
+  push(&args.apHazeMode, sizeof(uint32_t) * 3u);       // mode, test medium, test emission
+  push(&args.hazeRefShadows, sizeof(uint32_t) * 3u);   // shadows, bounces, steps
+  push(&args.fogAnisotropy, sizeof(float));
+  push(&args.hazeRefLights, sizeof(uint32_t));
+  // The fog content from the droplet phase to the rolling fog's fade, and the volume count. Not the scattering
+  // orders: the reference computes every order itself, so they can be fitted against one accumulation.
+  // The rolling fog's wind offset moves every frame, so it restarts the accumulation only while rolling fog is on.
+  push(&args.hazeDropletWeight, sizeof(uint32_t) * 12u);
+  if (args.hazeRollTurbulence > 0.0f || args.hazeRollPatchiness > 0.0f) {
+    push(&args.hazeRollOffsetX, sizeof(float) * 3u);
+  }
+  push(&args.hazeVolumeCount, sizeof(uint32_t));
+  const float dims[2] = { float(width), float(height) };
+  push(dims, sizeof(dims));
+  // The camera is compared with a tolerance: a game's free camera standing still still moves its view matrix in
+  // the last bits every frame. 1e-4 is about 0.006 degrees on the axes, and the position may move half a world unit.
+  const float* view = reinterpret_cast<const float*>(&m_inputs.camera.viewToWorld);
+  bool cameraMoved = false;
+  for (int i = 0; i < 16; ++i) {
+    const bool translation = (i % 4 == 3) || i >= 12;
+    cameraMoved = cameraMoved || !(std::abs(view[i] - m_hazeRefView[i]) <= (translation ? 0.5f : 1e-4f));
+  }
+  if (cameraMoved || key != m_hazeRefKey || m_inputs.cameraCut) {
+    std::memcpy(m_hazeRefView, view, sizeof(m_hazeRefView));
+    if (m_inputs.cameraCut) {
+      ++m_hazeRefCutRestarts;
+    } else if (cameraMoved) {
+      ++m_hazeRefKeyRestarts;
+      m_hazeRefKeyWord = ~0u;
+    } else if (key.size() == m_hazeRefKey.size()) {
+      ++m_hazeRefKeyRestarts;
+      m_hazeRefKeyWord = uint32_t(std::mismatch(key.begin(), key.end(), m_hazeRefKey.begin()).first - key.begin());
+    }
+    m_hazeRefKey = key;
+    m_hazeRefFrames = 0u;
+  }
+  args.hazeRefFrame = m_hazeRefFrames;
+  m_hazeRefFrames = std::min(m_hazeRefFrames + 1u, 1u << 20);
+
+  readHazeReferenceProbes(rec);
+  {
+    GpuZone inner(rec.gpu(), "Haze v3 Reference");
+    const bool traced = m_inputs.opaqueTlas != 0;
+    rec.bindConstants(HAZE_REF_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(HAZE_REF_CAMERA, &m_inputs.camera, sizeof(Camera));
+    rec.bindTexture(HAZE_REF_LINEAR_VIEW_Z, depth);
+    rec.bindConstants(HAZE_REF_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
+    rec.bindTexture(HAZE_REF_TRANSMITTANCE_INPUT, m_transmittanceLut);
+    rec.bindTexture(HAZE_REF_MULTISCATTERING_INPUT, m_multiscatteringLut);
+    rec.bindTexture(HAZE_REF_SKY_VIEW_INPUT, m_skyViewLut);
+    rec.bindTexture(HAZE_REF_CLOUD_SKY_INPUT, m_cloudSkyTransmittanceLut);
+    rec.bindSampler(HAZE_REF_LUT_SAMPLER, lutSampler);
+    rec.bindTexture(HAZE_REF_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+    rec.bindSampler(HAZE_REF_CLOUD_SAMPLER, cloudSampler);
+    rec.bindTexture(HAZE_REF_INTEGRATED, m_hazeIntegrated);
+    rec.bindTexture(HAZE_REF_ACCUMULATION, m_hazeRefAccumulation);
+    rec.bindBuffer(HAZE_REF_PROBES, m_hazeRefProbes);
+    rec.bindBuffer(HAZE_REF_LIGHTS, m_apLightBuffer);
+    rec.bindTexture(HAZE_REF_SHAPING_ATLAS, hazeShapingAtlas());
+    rec.bindSampler(HAZE_REF_SHAPING_SAMPLER, shapingSampler);
+    rec.bindBuffer(HAZE_REF_VOLUMES, m_hazeVolumeBuffer);
+    if (traced) {
+      rec.bindAccelerationStructure(HAZE_REF_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
+    }
+    rec.setPass(traced ? PassId::haze_v3_reference_traced : PassId::haze_v3_reference);
+    rec.dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+  }
+  rec.barrier();
+  for (uint32_t i = 0; i < kHazeRefProbeSlots; ++i) {
+    if (!m_hazeRefProbePending[i]) {
+      rec.gpu().copyBuffer(m_hazeRefProbeReadback[i].handle, 0, m_hazeRefProbes.handle, 0,
+                           sizeof(float) * HAZE_REF_PROBES_X * HAZE_REF_PROBES_Y * HAZE_REF_PROBE_FLOATS);
+      m_hazeRefProbePending[i] = true;
+      break;
+    }
+  }
+}
+
+// Logs the reference against v3 and the closed form over the probe grid ([HazeRef] lines), every 60 frames
+// or every second, whichever comes first. Luminance errors are summed over the probes, so dark probes weigh little.
+// The line ends with the settings v3 is graded at and the fog's layer, which no restart counter shows.
+void Renderer::Impl::readHazeReferenceProbes(PassRecorder& rec) {
+  constexpr size_t kCount = size_t(HAZE_REF_PROBES_X) * HAZE_REF_PROBES_Y;
+  std::vector<float> probes(kCount * HAZE_REF_PROBE_FLOATS);
+  bool fresh = false;
+  for (uint32_t i = 0; i < kHazeRefProbeSlots; ++i) {
+    if (m_hazeRefProbePending[i] && rec.gpu().readBuffer(m_hazeRefProbeReadback[i].handle, probes.data(),
+                                                         probes.size() * sizeof(float))) {
+      m_hazeRefProbePending[i] = false;
+      fresh = true;
+    }
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (!fresh || (m_inputs.frameIndex - m_hazeRefLogFrame < 60u && now - m_hazeRefLogTime < std::chrono::seconds(1))) {
+    return;
+  }
+  m_hazeRefLogFrame = m_inputs.frameIndex;
+  m_hazeRefLogTime = now;
+  const AtmosphereArgs args = getAtmosphereArgs();
+  auto lum = [](const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+  double ref[2] = {}, v3[2] = {}, diff[2] = {}, closed = 0.0, closedDiff = 0.0, worst = 0.0;
+  uint32_t n[2] = {}, nonFinite = 0u, frames = 0u;
+  for (size_t p = 0; p < kCount; ++p) {
+    const float* e = &probes[p * HAZE_REF_PROBE_FLOATS];
+    frames = std::max(frames, uint32_t(e[9]));
+    if (e[10] != 0.0f) {
+      ++nonFinite;
+      continue;
+    }
+    const int sky = e[11] != 0.0f ? 1 : 0;
+    const double r = lum(e);
+    const double v = lum(e + 3);
+    ref[sky] += r;
+    v3[sky] += v;
+    diff[sky] += std::abs(v - r);
+    ++n[sky];
+    closed += lum(e + 6);
+    closedDiff += std::abs(r - lum(e + 6));
+    if (r > 1e-6) {
+      worst = std::max(worst, std::abs(v - r) / r);
+    }
+  }
+  auto pct = [](double a, double b) { return b > 0.0 ? 100.0 * a / b : 0.0; };
+  const float* c = &probes[(kCount / 2 + HAZE_REF_PROBES_X / 2) * HAZE_REF_PROBE_FLOATS];
+  logInfo(format("[HazeRef] frames=", frames, " surface: n=", n[0], " ref=", float(n[0] ? ref[0] / n[0] : 0.0),
+                 " v3=", float(n[0] ? v3[0] / n[0] : 0.0), " err=", float(pct(diff[0], ref[0])),
+                 "% sky: n=", n[1], " ref=", float(n[1] ? ref[1] / n[1] : 0.0), " v3=", float(n[1] ? v3[1] / n[1] : 0.0),
+                 " err=", float(pct(diff[1], ref[1])), "% worstProbe=", float(100.0 * worst),
+                 "% closedErr=", float(pct(closedDiff, closed)), "% closed=", float(closed / double(kCount)),
+                 " nonFinite=", nonFinite, " centre ref=(", c[0], ",", c[1], ",", c[2], ") v3=(", c[3], ",", c[4], ",",
+                 c[5], ") closed=(", c[6], ",", c[7], ",", c[8], ") orders=", m_settings.hazeFogOctaves, " a=",
+                 m_settings.hazeFogOctaveScatter, " b=", m_settings.hazeFogOctaveExtinction, " c=",
+                 m_settings.hazeFogOctaveAnisotropy, " restarts: cut=", m_hazeRefCutRestarts, " key=",
+                 m_hazeRefKeyRestarts, " word=", m_hazeRefKeyWord, " diffusion=", args.hazeFogDiffusion, " bounces=",
+                 args.hazeRefMaxBounces, " lights=", args.hazeRefLights, " fog: sigma=", args.fogExtinctionPerKm,
+                 "/km H=", args.fogScaleHeightKm, "km base=", args.fogBaseAltitudeKm, "km albedo=", args.fogAlbedo,
+                 " g=", args.fogAnisotropy, " droplet=", args.hazeDropletWeight, " camAlt=", args.apCameraAltitudeKm,
+                 "km sunY=", args.sunDirection.y));
+  m_hazeRefCutRestarts = 0u;
+  m_hazeRefKeyRestarts = 0u;
+}
+
 void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
   GpuZone zone(rec.gpu(), "Atmosphere Cloud Sky Transmittance LUT");
 
@@ -2416,6 +2920,13 @@ void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
   uint32_t groupsX = (kCloudSkyTransmittanceLutWidth + 7) / 8;
   uint32_t groupsY = (kCloudSkyTransmittanceLutHeight + 7) / 8;
   rec.dispatch(groupsX, groupsY, 1);
+
+  // The lower half: each upper row's mean around the azimuth, for the haze's sky light (one group, a
+  // thread per cell; cloud_sky_ring_lut.comp.slang).
+  rec.barrier();
+  rec.bindTexture(0, m_cloudSkyTransmittanceLut);
+  rec.setPass(PassId::cloud_sky_ring_lut);
+  rec.dispatch(1, 1, 1);
 }
 
 // Cloud shadow maps (lib/cloud_shadow_map.slangh, cloud_shadow_map.comp.slang): the sun map and the
@@ -3209,15 +3720,28 @@ Vector3 Renderer::Impl::lightningRenderPosition() const {
 
 // ---- Ground level (docs/DESIGN.md "Ground level") ----
 // Altitude zero for the sky, the height fog and the cloud field. Manual: groundLevelWorldUnits.
-// Auto: the measured, world-anchored ground field (GroundField) evaluated under the resolved anchor,
-// so the deck sits its configured height above the local ground wherever the player goes; jumping or
-// climbing does not move it (the field is a function of horizontal position), and the field's
-// smoothing (groundSmoothingMeters, NUMOS metres) keeps it to the land's large-scale shape.
+// Auto: the measured, world-anchored ground field (GroundField) evaluated under the resolved anchor:
+// the level of the low ground of the region (groundSmoothingMeters, NUMOS metres), so the fog and the
+// deck keep their heights above the land wherever the player goes, while a jump, a roof or a hill the
+// player climbs does not move it (the field is a function of horizontal position, and a hill is above
+// the region's low ground).
 namespace {
   constexpr float  kGroundProbeAboveKm = 4.0f;     // probe rays start this far above the camera (NUMOS km)
   constexpr float  kGroundProbeBelowKm = 4.0f;     // ... and reach this far below it
-  constexpr float  kGroundRateKmPerSecond = 0.02f; // fastest a refined measurement moves the field
-  constexpr double kGroundCutWindowSeconds = 2.0;  // after a camera cut, new measurements apply at once
+  constexpr float  kGroundBinsPerSigma = 16.0f;    // the field's bins are this fraction of the smoothing
+  constexpr double kGroundCutWindowSeconds = 2.0;  // after a camera cut the level is the field's, unfiltered
+  constexpr double kGroundSettleSeconds = 10.0;    // ... and until then it may still move at the settle rate
+  constexpr float  kGroundSettleMetersPerSecond = 4.0f;  // (true metres)
+  // Afterwards the level in force moves with the distance travelled and barely with time: this much per
+  // true metre the camera moves over the ground, plus a slow creep that lets a measurement still filling
+  // in arrive while the camera stands.
+  constexpr float  kGroundMetersPerMeterTravelled = 0.1f;
+  constexpr float  kGroundCreepMetersPerSecond = 0.25f;
+  constexpr float  kGroundEyeHeightMeters = 1.7f;  // the camera's feet (and an interior's floor) are this far below it
+  constexpr float  kGroundVisibilitySlack = 0.02f; // a probe hit is hidden if a blocker lies in front of its last 2 %
+  constexpr float  kGroundFrustumMargin = 0.9f;    // a probe hit counts inside this fraction of the frustum's extent
+  constexpr uint32_t kGroundEvaluateEvery = 4u;    // frames between evaluations of the field under the camera
+  constexpr uint32_t kGroundOpaqueMask = 0x08u;    // the instance mask of NUMOS's rays against opaqueTlas (OBJECT_MASK_OPAQUE)
 
   // An engine-space vector into the atmosphere's Y-up frame (unscaled), as getAtmosphereArgs does.
   Vector3 engineToYUp(const Vector3& v, bool zUp, bool flip) {
@@ -3226,6 +3750,32 @@ namespace {
       yUp.y = -yUp.y;
     }
     return yUp;
+  }
+}
+
+namespace {
+  // The frustum's half-extents as tangents (horizontal, vertical): the smallest |x / z| and |y / z| of
+  // the four NDC corners through projectionToView (column-major), so an off-centre projection gives the
+  // symmetric frustum inside it. False if the matrix gives nothing usable.
+  bool groundProbeFrustumTangents(const float m[16], float& tanX, float& tanY) {
+    tanX = tanY = 1e30f;
+    for (int corner = 0; corner < 4; ++corner) {
+      const float nx = (corner & 1) ? 1.0f : -1.0f, ny = (corner & 2) ? 1.0f : -1.0f;
+      float v[4];
+      for (int r = 0; r < 4; ++r) {
+        v[r] = m[0 * 4 + r] * nx + m[1 * 4 + r] * ny + m[2 * 4 + r] * 0.5f + m[3 * 4 + r] * 1.0f;
+      }
+      if (!(std::fabs(v[3]) > 1e-12f)) {
+        return false;
+      }
+      const float x = std::fabs(v[0] / v[3]), y = std::fabs(v[1] / v[3]), z = std::fabs(v[2] / v[3]);
+      if (!(z > 1e-12f) || !std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+      }
+      tanX = std::min(tanX, x / z);
+      tanY = std::min(tanY, y / z);
+    }
+    return tanX > 1e-6f && tanY > 1e-6f;
   }
 }
 
@@ -3243,14 +3793,41 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
   // scope, a menu over the same world) keeps the field: the world under it is the same one, and a
   // reset would trade a good measurement for the configured level until fresh probes return.
   const bool worldChanged = m_inputs.worldChanged || m_cloudAnchorCutThisFrame;
-  if (worldChanged) {
+  const float unitsPerMeter = resolveUnitsPerMeter();
+  const Vector3 anchorYUp = engineToYUp(m_cloudAnchor.resolvedRawWorldUnits, zUp, flip);
+  // Interiors (FrameInputs::interior): nothing is measured (the room is not the ground, and an interior
+  // lives at coordinates unrelated to the land outside); the field is discarded on leaving. The level is the floor
+  // the camera came in at, lowered as the camera goes down (a cellar), so it is never above the camera.
+  if (m_inputs.interior && m_settings.groundLevelAuto) {
+    const float floorYUp = anchorYUp.y - kGroundEyeHeightMeters * unitsPerMeter;
+    if (!m_groundInterior || worldChanged) {
+      m_groundInteriorYUp = floorYUp;
+      for (GroundProbeSlot& slot : m_groundProbeSlots) {
+        slot.stale = slot.pending;
+      }
+    }
+    m_groundInterior = true;
+    m_groundInteriorYUp = std::min(m_groundInteriorYUp, floorYUp);
+    m_groundOutputYUp = m_groundInteriorYUp;
+    m_groundOutputValid = false;  // leaving re-measures from scratch
+    m_groundLevelYUpKm = m_groundInteriorYUp / unitsPerKm;
+    m_groundLevelMeasured = true;
+    m_groundLevelWorldUnits = flip ? -m_groundInteriorYUp : m_groundInteriorYUp;
+    return;
+  }
+  const bool leftInterior = m_groundInterior;
+  m_groundInterior = false;
+  if (worldChanged || leftInterior) {
     m_groundField.reset();
+    m_groundFieldValid = false;
+    m_groundOutputValid = false;
     for (GroundProbeSlot& slot : m_groundProbeSlots) {
       slot.stale = slot.pending;
     }
   }
-  if (m_inputs.cameraCut || worldChanged) {
+  if (m_inputs.cameraCut || worldChanged || leftInterior) {
     m_groundFastUntil = now + kGroundCutWindowSeconds;
+    m_groundSettleUntil = now + kGroundSettleSeconds;
   }
   const bool fast = now <= m_groundFastUntil;
 
@@ -3260,13 +3837,18 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
   bool measured = false;
 
   if (m_settings.groundLevelAuto) {
-    // Cells half the smoothing sigma: the kernel spans a dozen of them, and each holds enough probe
-    // hits for its low quantile to see past the roofs.
     const float sigmaWorld = std::max(m_settings.groundSmoothingMeters, 100.0f) * 0.001f * unitsPerKm;
-    m_groundField.configure(0.5f * sigmaWorld, sigmaWorld);
+    if (m_groundField.sigma() != sigmaWorld && m_groundField.binCount() > 0u) {
+      // configure() discards the field; the level in force glides to the new one (settle window).
+      m_groundSettleUntil = now + kGroundSettleSeconds;
+    }
+    if (m_groundField.sigma() != sigmaWorld) {
+      m_groundFieldValid = false;
+    }
+    m_groundField.configure(sigmaWorld / kGroundBinsPerSigma, sigmaWorld);
     auto addWorldPoint = [&](const Vector3& world) {
       const Vector3 p = engineToYUp(world, zUp, flip);
-      m_groundField.addSample(p.x, p.z, p.y, now, fast);
+      m_groundField.addSample(p.x, p.z, p.y);
     };
     // Probe hits that have come back, in the world frame of the frame that cast them.
     for (GroundProbeSlot& slot : m_groundProbeSlots) {
@@ -3282,6 +3864,7 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
         slot.stale = false;
         continue;  // the old world's
       }
+      m_groundField.beginBatch();
       for (uint32_t i = 0; i < GROUND_PROBE_COUNT; ++i) {
         if (hits[i * 4 + 3] > 0.5f) {
           addWorldPoint(Vector3(hits[i * 4 + 0], hits[i * 4 + 1], hits[i * 4 + 2]) + slot.renderToWorld);
@@ -3289,14 +3872,38 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
       }
     }
     // Host ground points, this frame's.
+    m_groundField.beginBatch();
     for (uint32_t i = 0; m_inputs.groundPoints != nullptr && i < m_inputs.groundPointCount; ++i) {
       addWorldPoint(m_inputs.groundPoints[i] + renderToWorld);
     }
-    m_groundField.update(now, dt, kGroundRateKmPerSecond * unitsPerKm, fast);
-    const Vector3 camera = engineToYUp(m_cloudAnchor.resolvedRawWorldUnits, zUp, flip);
-    float height = 0.0f;
-    if (m_groundField.evaluate(camera.x, camera.z, now, height)) {
-      groundYUp = height;
+    // The field under the camera, every frame within a cut's window and every fourth otherwise: it moves
+    // far slower than that, and the evaluation is the dearest part of the frame's work here.
+    if (fast || !m_groundFieldValid || m_inputs.frameIndex % kGroundEvaluateEvery == 0u) {
+      m_groundFieldValid = m_groundField.evaluate(anchorYUp.x, anchorYUp.z, m_groundFieldYUp);
+    }
+    if (m_groundFieldValid) {
+      float height = m_groundFieldYUp;
+      // Never above the camera's feet: whatever the camera stands on is at or above the ground, and what
+      // the camera has seen so far can be the high ground alone (a slope it faces, the roofs around it).
+      height = std::min(height, anchorYUp.y - kGroundEyeHeightMeters * unitsPerMeter);
+      // The level in force follows that at a bounded rate (none within a cut's window): with the
+      // distance travelled, so a walk takes the level along as the land changes, and barely with time,
+      // so neither a measurement still filling in nor a jump pumps the fog while the camera stands.
+      const float dx = anchorYUp.x - m_groundHoldAnchorYUp.x;
+      const float dz = anchorYUp.z - m_groundHoldAnchorYUp.z;
+      if (!m_groundOutputValid || fast) {
+        m_groundOutputYUp = height;
+      } else {
+        const float perSecond = now <= m_groundSettleUntil ? kGroundSettleMetersPerSecond : kGroundCreepMetersPerSecond;
+        const float step = perSecond * unitsPerMeter * dt + kGroundMetersPerMeterTravelled * std::sqrt(dx * dx + dz * dz);
+        m_groundOutputYUp += std::min(std::max(height - m_groundOutputYUp, -step), step);
+      }
+      m_groundHoldAnchorYUp = anchorYUp;
+      m_groundOutputValid = true;
+      groundYUp = m_groundOutputYUp;
+      measured = true;
+    } else if (m_groundOutputValid) {
+      groundYUp = m_groundOutputYUp;  // re-measuring after a reset: hold, do not fall back to the configured level
       measured = true;
     }
     if (m_inputs.opaqueTlas != 0) {
@@ -3339,6 +3946,55 @@ void Renderer::Impl::dispatchGroundProbes(PassRecorder& rec, const Vector3& rend
   a.sequenceBase = m_groundProbeSequence;
   a.isZUp = m_inputs.zUp ? 1u : 0u;
   a.flipUpAxis = m_settings.flipUpAxis ? 1u : 0u;
+  // Only hits the camera sees (ground_probe.comp.slang): inside the frustum, less a margin for what the
+  // host culled a frame ago or against a jittered projection.
+  a.validate = 1u;
+  a.visibilitySlack = kGroundVisibilitySlack;
+  // What a probe may land on: the opaque instances, and what the host adds as ground (its water).
+  a.groundMask = kGroundOpaqueMask | (m_inputs.groundSurfaceMask & 0xFFu);
+  const float* v = m_inputs.viewToWorld;
+  const Vector3 forward = m_inputs.cameraForward;
+  Vector3 right(v[0], v[1], v[2]), up(v[4], v[5], v[6]);
+  const float rightLength = length(right), upLength = length(up);
+  float tanX = 0.0f, tanY = 0.0f;
+  const bool frustum = groundProbeFrustumTangents(m_inputs.projectionToView, tanX, tanY)
+                    && rightLength > 1e-6f && upLength > 1e-6f;
+  a.forwardWorld = forward;
+  if (frustum) {
+    right = right * (1.0f / rightLength);
+    up = up * (1.0f / upLength);
+    a.rightWorld = right;
+    a.upWorld = up;
+    a.tanHalfX = kGroundFrustumMargin * tanX;
+    a.tanHalfY = kGroundFrustumMargin * tanY;
+  } else {
+    // Nothing usable: everything ahead of the camera counts.
+    a.rightWorld = a.upWorld = Vector3(0.0f, 0.0f, 0.0f);
+    a.tanHalfX = a.tanHalfY = 1.0f;
+  }
+  // Probes go where the view can see them: the sector of the disc between the frustum's corners, or the
+  // whole disc when a corner looks steeply up or down (its footprint then wraps around the camera).
+  a.azimuthCentre = 0.0f;
+  a.azimuthHalfSpan = 3.14159265f;
+  const Vector3 forwardYUp = engineToYUp(forward, m_inputs.zUp, m_settings.flipUpAxis);
+  if (frustum && forwardYUp.x * forwardYUp.x + forwardYUp.z * forwardYUp.z > 0.25f * 0.25f) {
+    const float centre = std::atan2(forwardYUp.z, forwardYUp.x);
+    float halfSpan = 0.0f;
+    bool sector = true;
+    for (int corner = 0; corner < 4 && sector; ++corner) {
+      const Vector3 d = engineToYUp(forward + right * ((corner & 1) ? tanX : -tanX) + up * ((corner & 2) ? tanY : -tanY),
+                                    m_inputs.zUp, m_settings.flipUpAxis);
+      const float horizontal = std::sqrt(d.x * d.x + d.z * d.z);
+      sector = horizontal > 0.25f * length(d);
+      float delta = std::atan2(d.z, d.x) - centre;
+      delta -= 6.2831853f * std::floor(delta / 6.2831853f + 0.5f);
+      halfSpan = std::max(halfSpan, std::fabs(delta));
+    }
+    if (sector && halfSpan < 2.5f) {
+      a.azimuthCentre = centre;
+      a.azimuthHalfSpan = std::min(1.1f * halfSpan + 0.02f, 3.14159265f);
+    }
+  }
   m_groundProbeSequence += GROUND_PROBE_COUNT;
 
   // The previous batch's copy out of the hits buffer comes first (hosts that only honour barrier()).
@@ -4202,7 +4858,10 @@ void Renderer::Impl::publishOutputs() {
   o.cloudRender = m_cloudCirrusThisFrame ? m_cloudCirrusRT.handle
                 : m_cloudDenoisedThisFrame ? m_cloudDenoisedRT.handle : m_cloudRenderRT.handle;
   o.cloudDepth = m_cloudDepthRT.handle;
-  o.apNearScatter = m_apNearScatter.handle;
+  const bool hazeV3 = o.args.apHazeMode != 0u && m_hazeIntegrated.isValid();
+  o.apNearScatter = hazeV3 ? m_hazeIntegrated.handle : m_apNearScatter.handle;
+  o.hazeReference = o.args.apHazeMode == 2u && m_hazeRefAccumulation.isValid() ? m_hazeRefAccumulation.handle : 0;
+  o.hazeShapingAtlas = hazeShapingAtlas();
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;
@@ -4397,8 +5056,14 @@ void Renderer::Impl::syncDistantLights(const AtmosphereArgs& args) {
     const Vector3 sunDirYUp(args.sunDirection.x, args.sunDirection.y, args.sunDirection.z);
     Vector3 radiance(0.0f, 0.0f, 0.0f);
     if (sunDirYUp.y > 0.0f) {
-      // Direct beam: the illuminance at the top of the atmosphere times the air's transmittance.
-      const Vector3 T = fhAtmTransmittanceYUp(args, sunDirYUp);
+      // Direct beam: the illuminance at the top of the atmosphere times the air's transmittance. With
+      // sunGroundColor set, the game's own ground sunlight relative to a clear sun 60 degrees up replaces
+      // the transmittance at the sun's elevation (the sky keeps the physical one).
+      const Vector3 groundColor = m_settings.sunGroundColor;
+      const bool gameSunlight = groundColor.x > 0.0f || groundColor.y > 0.0f || groundColor.z > 0.0f;
+      const Vector3 T = gameSunlight
+        ? fhMul(fhAtmTransmittanceYUp(args, Vector3(0.0f, 0.8660254f, 0.5f)), groundColor)
+        : fhAtmTransmittanceYUp(args, sunDirYUp);
       const Vector3 sunIll(args.sunIlluminance.x, args.sunIlluminance.y, args.sunIlluminance.z);
       const Vector3 sample = fhMul(sunIll, T);
       radiance = sample * (radScale / kFhPi);

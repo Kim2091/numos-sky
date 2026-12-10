@@ -95,7 +95,12 @@ One participating medium, evaluated identically by both volumes:
 * **Height fog** (new): exponential, `sigma_t(h) = sigma0 * exp(-(h - h0) / H)` with sigma0 from a
   meteorological visibility (`fogVisibilityMeters`, Koschmieder: sigma0 = 3.912 / V, 0 = off),
   scale height `fogHeightFalloffMeters`, base `fogBaseHeightMeters`, albedo `fogAlbedo` times the
-  per-channel `fogTint` (gray extinction, colored scattering), HG `fogAnisotropy`. Distances in the same haze km. This is what Remix's homogeneous fog presets map
+  per-channel `fogTint` (gray extinction, colored scattering), HG `fogAnisotropy`.
+  `fogMultipleScattering` adds the fog's higher scattering orders as a gain g on its isotropic sun and
+  sky light (Renderer::getAtmosphereArgs): deep in the fog the total leaves like the diffuse reflectance of
+  a semi-infinite isotropic medium of albedo w, R = (1 - s) / (1 + s) with s = sqrt(1 - w), so
+  g = 4 R / w - 1 (about 1.1 at w = 0.85, 1.65 at 0.95), times 1 - exp(-tau) for a layer of vertical
+  optical depth tau. It is energy-bounded: a thick layer never glows brighter than that reflectance. Distances in the same haze km. This is what Remix's homogeneous fog presets map
   onto (a very large H is homogeneous fog).
 * **Clear zone** (`fogNearFadeMeters`, default 40 m): the fog's density is multiplied by a
   smoothstep from 0 at the camera to 1 at that distance, so the player's surroundings stay

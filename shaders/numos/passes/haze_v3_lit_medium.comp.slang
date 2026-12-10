@@ -1,0 +1,144 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+// Haze v3, lit medium: per froxel, medium() and its light, every frame and without history.
+// It lights the medium with the unshadowed sun, the isotropic sky light and the local lights of the
+// froxel's cluster, each integrated in closed form over the froxel's view segment (lib/haze_v3_lights.slangh).
+// A light the per-pixel glow takes over (the tile's glow list) is weighted 1 - w at the column's centre ray.
+//
+// One sample per froxel, at the centre of its slice along the column's centre ray. Its depth follows
+// the sampling rule of the plan's section 2.3 with the depth of the column's centre pixel:
+//   * the surface lies beyond the froxel: the sample stays;
+//   * the surface lies inside the froxel, in front of the sample: the sample moves in front of it;
+//   * the surface lies in front of the froxel: the sample stays at its true position, where it stands
+//     for the air the tile's other pixels see.
+
+#include "numos/lib/haze_v3_lights.slangh"
+#include "numos/lib/haze_v3_binding_indices.h"
+
+layout(binding = HAZE_LIT_ATMOSPHERE_ARGS)
+ConstantBuffer<AtmosphereArgs> atmosphereArgs;
+
+layout(binding = HAZE_LIT_CAMERA)
+ConstantBuffer<Camera> atmosphereCamera;
+
+layout(binding = HAZE_LIT_LINEAR_VIEW_Z)
+Texture2D<float> sceneLinearViewZ;
+
+layout(binding = HAZE_LIT_SURFACE_ARGS)
+ConstantBuffer<ApSurfaceArgs> surfaceArgs;
+
+layout(binding = HAZE_LIT_TRANSMITTANCE_INPUT)
+Texture2D<float4> transmittanceLutInput;
+
+layout(binding = HAZE_LIT_MULTISCATTERING_INPUT)
+Texture2D<float4> multiscatteringLutInput;
+
+layout(binding = HAZE_LIT_SKY_VIEW_INPUT)
+Texture2D<float4> skyViewLutInput;
+
+// The cloud sky-light LUT (cloud_sky_transmittance_lut.comp.slang): the clouds' own light and their
+// transmittance per sky direction, for the haze's sky light under cloud (hazeSkyRadiance).
+layout(binding = HAZE_LIT_CLOUD_SKY_INPUT)
+Texture2D<float4> cloudSkyLutInput;
+
+layout(binding = HAZE_LIT_LUT_SAMPLER)
+SamplerState lutSampler;
+
+layout(binding = HAZE_LIT_CLOUD_SHADOW_MAP)
+Texture3D<float2> cloudShadowMap;
+
+layout(binding = HAZE_LIT_CLOUD_SAMPLER)
+SamplerState cloudSampler;
+
+layout(binding = HAZE_LIT_OUTPUT, rgba16f)
+RWTexture3D<float4> litMediumOutput;
+
+layout(binding = HAZE_LIT_LIGHTS)
+StructuredBuffer<AerialPerspectiveLight> lights;
+
+layout(binding = HAZE_LIT_LIGHT_CLUSTERS)
+StructuredBuffer<uint> lightClusters;
+
+layout(binding = HAZE_LIT_SHAPING_ATLAS)
+Texture2DArray<float4> shapingAtlas;
+
+layout(binding = HAZE_LIT_SHAPING_SAMPLER)
+SamplerState shapingSampler;
+
+layout(binding = HAZE_LIT_VOLUMES)
+StructuredBuffer<HazeFogVolume> hazeVolumes;
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint3 froxel : SV_DispatchThreadID) {
+  const AtmosphereArgs args = atmosphereArgs;
+  if (any(froxel >= uint3(args.apFroxelSizeX, args.apFroxelSizeY, args.apFroxelSlices))) {
+    return;
+  }
+  const float n = float(max(args.apFroxelSlices, 1u));
+  const vec2 uv = (vec2(froxel.xy) + 0.5f) / vec2(args.apFroxelSizeX, args.apFroxelSizeY);
+  const vec3 rayVector = apFroxelRayVector(uv, atmosphereCamera);
+  const vec3 dirWorld = normalize(rayVector);
+  const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
+
+  const float zNear = apFroxelSliceToDepth(float(froxel.z) / n, args);
+  const float zFar = apFroxelSliceToDepth(float(froxel.z + 1u) / n, args);
+  float z = apFroxelSliceToDepth((float(froxel.z) + 0.5f) / n, args);
+  const float surface = apSurfaceForward(sceneLinearViewZ, surfaceArgs, uv);
+  if (surface > zNear && surface < z) {
+    z = max(apSurfaceSampleLimit(surface, args), zNear);
+  }
+
+  const vec3 worldPos = args.cameraPosition + rayVector * z;
+  // The full medium (rolling fog and local volumes), band-limited to the froxel's width.
+  float excess;
+  const HazeMedium m = hazeMediumFull(worldPos, hazeFroxelWidthAt(z * length(rayVector), args), z, hazeVolumes, args,
+                                      excess);
+  // Under a bank of rolling fog the light crosses a denser column.
+  const vec2 rollLight = hazeRollLight(worldPos, m.fogAltitudeKm, hazeFroxelWidthAt(z * length(rayVector), args), z, args);
+  s_hazeSunColumnScale = rollLight.x;
+  s_hazeLayerColumnScale = rollLight.y;
+  const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
+  const HazeSun sun = hazeSunLightAt(m, args, transmittanceLutInput, lutSampler, cloudT);
+  const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
+  vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
+
+  // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.
+  if (args.apLocalLightCount != 0u) {
+    const float forwardPerDistance = 1.0f / max(length(rayVector), 1e-6f);
+    const float a = zNear / forwardPerDistance;
+    const float b = max(min(zFar, surface > zNear ? surface : zFar), zNear + 1e-3f) / forwardPerDistance;
+    const uint2 tile = froxel.xy / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE;
+    const uint clusterOffset = aerialPerspectiveLightClusterOffset(tile, froxel.z, args);
+    const uint tileOffset = apLightTileOffset(tile, args);
+    const uint count = min(lightClusters[clusterOffset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);
+    const float footprint = hazeFroxelWidthAt(0.5f * (a + b), args);
+    vec3 local = vec3(0.0f);
+    for (uint slot = 0u; slot < count; ++slot) {
+      const uint index = lightClusters[clusterOffset + 1u + slot];
+      const AerialPerspectiveLight light = lights[index];
+      float weight = 1.0f;
+      if (args.hazeGlowTileCap != 0u) {
+        float t0, h;
+        hazeClosestApproach(light, args.cameraPosition, dirWorld, t0, h);
+        const float w = hazeGlowWeight(light, h, length(light.position - args.cameraPosition), args);
+        if (w > 0.0f && hazeGlowListed(lightClusters, tileOffset, index, args)) {
+          weight = 1.0f - w;
+        }
+      }
+      if (weight > 0.0f) {
+        local += weight * hazeLightSegment(light, args.cameraPosition, dirWorld, a, b, m, args.hazeLightTaps, footprint,
+                                           shapingAtlas, shapingSampler, args);
+      }
+    }
+    // The slice's mean source: what the integration multiplies by the slice's optical depth.
+    source += local / max(numosWorldToAirKm(b - a, args), 1e-9f);
+  }
+  vec3 encoded = hazeEncodeSource(source, m);
+  if (!all(isfinite(encoded))) {
+    encoded = vec3(0.0f);
+  }
+  // Alpha: the extinction the closed form (the mean profile) does not hold.
+  litMediumOutput[froxel] = vec4(encoded, isfinite(excess) ? excess : 0.0f);
+}

@@ -137,39 +137,134 @@ heights above it, so a datum the game does not match puts the deck far above (or
 games rarely build their land at a fixed height, and the hand-set `groundLevelWorldUnits` is one
 number for a whole map.
 
-**Ground Level: Auto** (`rtx.atmosphere.groundLevelAuto`, default on) measures it instead:
+**Ground Level: Auto** (`rtx.atmosphere.groundLevelAuto`, default on) measures it instead. What it
+measures is the level of the low ground of the region around the camera: the valley floor, the streets
+of a town, the plain a hill stands on. A hill, a roof or a ridge the player climbs is above it, so the
+fog and the deck stay where they were and the player rises out of them.
 
 - *Probes* (`ground_probe.comp`, only with a host TLAS): 64 rays a frame, straight down from 4 NUMOS
-  km above the camera to 4 km below it, from points of an R2 sequence spread over a disc of 3 sigma
-  around the camera with a density falling as 1 / r. Hosts that know their terrain can add
-  `FrameInputs::groundPoints` (or use them alone, without a TLAS).
+  km above the camera to 4 km below it, from points of an R2 sequence spread over the part of a disc
+  of 3 sigma around the camera that the view covers (the sector between the frustum's corners; the whole
+  disc when the camera looks steeply up or down), with a density falling as 1 / r. Hosts that know their
+  terrain can add `FrameInputs::groundPoints` (or use them alone, without a TLAS).
+- *What counts as ground* is an instance mask: the opaque bit (0x08, as every NUMOS ray against the
+  TLAS), and the bits the host names in `FrameInputs::groundSurfaceMask`, in the first place its water
+  surfaces where those are instances under another bit (Remix: translucent materials, 0x01; FO4's
+  water is one). A probe comes from above and stops at the first of them, so the level by a lake or the
+  sea is the water's and the bed is never reached. Whatever shares the bit counts too (Remix's glass);
+  it lies above the ground, like a roof, and the low statistics below take the low of what is seen. A
+  water plane that runs on under the land (FO4's cell planes do) is not a leak: a probe reaches it only
+  where the land over it is culled, and then, as the next point has it, it is not seen. Default 0:
+  opaque instances only, and a host with another mask convention is not affected.
+- *Only what the camera sees*: a probe hit counts only inside the view frustum (less a tenth at each
+  edge) with nothing opaque in the TLAS between the camera and the hit (a second ray; water and glass
+  do not hide what lies behind them). A host's TLAS holds what
+  its frame drew: outside the frustum, or behind other geometry, the street or roof above may be culled,
+  and the probe falls to the terrain or river bed below, which a low statistic takes for the ground and
+  which changed with every turn of the camera (haze redesign PT-22). The frustum itself, not a cone
+  around it: the frustum is convex, so the whole sight line to a hit inside it lies inside it, where
+  nothing is frustum culled. A cone that holds the frustum also holds directions below and above the
+  picture; the ground at the camera's feet is culled there, the sight line passes through where it was,
+  and a hit far under the land counts as seen. What is left is sound for any host whose picture has no
+  holes: the first thing a sight line meets is something the frame drew.
 - *Readback*: the hits come back through a three-slot readback ring (`IGpu::readBuffer`, which never
   blocks) a few frames later. Each slot keeps the render-to-world offset of the frame that cast it,
   so the hits land in world coordinates even under a moving world origin or the camera-world
   override. The field lives on the CPU because the datum has CPU consumers (the args' camera
   altitude, the sky-view LUT key, lightning placement, "Center Layer at Player") and because a few
-  frames of latency are irrelevant for something this smooth; a GPU-only field would have needed a
+  frames of latency are irrelevant for something this slow; a GPU-only field would have needed a
   second, GPU-side copy of every one of those.
-- *A low statistic*: hits land in world-anchored cells of sigma / 2; a cell keeps its last 64 hits and
-  takes their 25th percentile. Roofs, canopies and rocks are always above the ground, never below,
-  and the ground between buildings and under trees is reached by most probes, so the low quantile
-  measures the ground.
-- *Heavy low-pass*: the field at a point is the normalized Gaussian convolution (sigma =
-  `groundSmoothingMeters`, NUMOS metres, so it scales with World Scale) of the measured cells, pulled
-  toward the mean of everything measured this session where no cell is near. Unmeasured places (no
-  hit, beyond the loaded scene) carry no weight; far from every measurement the field is that mean, so
-  it is defined everywhere and has no edges. Without any measurement the configured level is used.
-- *Stability*: the field is a function of where, not when. A jump or a climb does not move the datum
-  (it depends on horizontal position only), and walking moves it only as fast as the smoothed land
-  rises. The only time dependence is a place's measurement improving: a new cell's weight fades in
-  over 4 s and a refined estimate moves at most 20 NUMOS m/s. Within 2 s of a camera cut (load,
-  teleport) both apply at once.
+- *Bins that never forget* (`src/ground_field.h`): hits land in world-anchored bins of sigma / 16. A bin
+  keeps a uniform random subset (a reservoir of 16) of every hit it was ever given and takes the first
+  sample above their lowest quarter. Roofs, canopies and rocks are above the ground, never below, so
+  the low statistic measures the ground under them; and because the bin holds its whole history, a view
+  that shows only the roofs (from a rooftop) cannot undo what the view from the street measured. A
+  quarter of a bin's samples may lie far too low (a probe through a hole in the TLAS) without moving it,
+  and a bin has no say until hits from two different readbacks agree it exists, so one bad frame (the
+  first after a load, culled for the place the camera left) says nothing.
+- *The low ground of the region*: the field at a point is again a low quantile (the lowest quarter by
+  weight, interpolated so it moves continuously), of the bins around it under a Gaussian weight (sigma =
+  `groundSmoothingMeters`, NUMOS metres, so it scales with World Scale; 3 sigma reach). Each bin has
+  one vote however many hits it holds, so the ground beside the camera, probed far more densely than the
+  valley beyond, does not outvote it. A hill takes up little of the region and is above its lowest
+  quarter: on its top the level is the valley's. Land that rises as a whole takes the level up with it.
+  A mean (the previous design: a Gaussian mean of 2 km cells, each the low quantile of its last 64 hits)
+  followed whatever the camera had looked at last, since the cells forgot within a second, and rose up
+  every slope the camera faced.
+- *Never above the camera's feet* (1.7 true metres below the camera): what the camera has seen so far can
+  be the high ground alone (the slope it faces, the roofs around it), and whatever it stands on is at or
+  above the ground. The limit is applied to the field's value before the rate limit below, so a jump
+  moves nothing.
+- *Stability*: the field is a function of where the camera is, not of where it looks or how high it
+  stands. The only time dependence is the measurement of the region filling in (land the camera had not
+  seen yet), and the level in force follows the field at a bounded rate: 0.1 true metres per metre the
+  camera travels over the ground, plus 0.25 true metres a second. Standing still, turning, jumping and
+  climbing a ladder therefore move it by a quarter of a metre a second at most, and a walk takes it along
+  as the land changes. Within 2 s of a camera cut (a load, a teleport) the level is the field's own, and
+  for 8 s more it may move 4 true metres a second: an arrival settles while the picture fades in. A
+  re-measurement (a new `groundSmoothingMeters`, which discards the field) glides at that rate too.
+- *Nothing measured*: without a TLAS and without ground points, or with a TLAS in which the camera sees
+  no ground (open sea, the first frames after a load), the configured level stays in force
+  and `FrameOutputs::groundLevelMeasured` is false. The v3 haze then stands its height fog on the
+  camera's own height less Haze Eye Height (as with `hazeGroundFromCamera`): the configured level is a
+  guess, and fog whose base is far from the player is either gone or everywhere.
+- *Interiors* (`FrameInputs::interior`): nothing is measured. The level is the floor the camera entered at
+  (1.7 true metres below it), lowered as the camera goes down, so it is never above the camera. The field
+  is discarded on leaving.
 - *A different world*: when the cloud anchor jumps (`cloudAnchorCutKm`: a teleport, a load, an interior
-  or another worldspace) or the host sets `FrameInputs::worldChanged`, the field is discarded (cells and
-  session mean) and probes still in flight are dropped: places at the same coordinates can be unrelated
-  (an interior under a city, the main menu's scene). Until fresh probes return (two or three frames)
-  the configured level applies. A camera cut alone (another camera, a scope, a menu over the same
+  or another worldspace) or the host sets `FrameInputs::worldChanged`, the field is discarded
+  (every bin) and probes still in flight are dropped: places at the same coordinates can be unrelated
+  (an interior under a city, the main menu's scene). Until fresh probes return (a few
+  frames; up to a third of a second where the region is large against what the camera sees of it) the
+  configured level applies. A camera cut alone (another camera, a scope, a menu over the same
   world) keeps the field.
+
+Limits. The level is what the camera has seen of the region, so it is too high until the low ground has
+been in view: arriving at the foot of a hill facing it, the level starts at the camera's feet and comes
+down as the valley comes into view (on the way up, or on turning round), at the rates above. The same
+in a town on a rise: between the houses the level is the street's, and from the first roof, with the
+lower land around the town in view, it sinks to that land's level, once (9 m over half a minute in
+the test world, tests/ground_world.h), and stays there back in the street. It is a region being learnt,
+not a level that follows the view: nothing learnt is forgotten until the world changes. A host that
+knows its terrain (the heights of its loaded land) can push them as `groundPoints` and skip the
+learning. Water
+counts only where the host says which instances are water (`groundSurfaceMask`, above); a host whose
+TLAS holds no water surface at all should push `groundPoints` on the surface instead, or the level by a
+river or the sea is the bed's. A camera swimming at the surface holds the level 1.4 m under the water
+(its feet), and a dive takes it down with the camera at the creep rate, and back. A host whose TLAS has holes the camera can see
+through (objects culled while partly in view) is measured wrong: the probes cannot tell such a hole from
+a pit. A host that renders through a free camera while it culls for another gives the probes the wrong
+frustum.
+
+**The v3 haze's height fog** stands on this level (`rtx.atmosphere.hazeGroundFromCamera`, default off),
+so from a hill or a roof the fog lies below, and on low ground the camera is in it. Ground under the
+level (a hollow, a river bed) keeps the fog's density at the level (`hazeFogColumn`). With the setting
+on, the fog's ground is the camera's height less `hazeEyeHeightWorldUnits` and follows the player
+everywhere.
+
+**Rolling fog** (`rtx.atmosphere.hazeRoll*`, v3 haze, off by default) is a factor on the height fog's
+density in the froxel grid's lit medium (`hazeRollFactor`, lib/haze_v3.slangh), world-anchored and blown
+along by its own wind. It has two parts, both of which keep the fog's mean density. Banks (Patchiness) are
+8 and 4 feature sizes across: fog with clear air between, and tops that rise and fall. Wisps (Turbulence)
+are 1, 1/2 and 1/4 of a feature size across; Wisp Gaps (default 1) thresholds them into separate wisps with
+clear gaps between, at 0 they are only a gentle unevenness. The feature size defaults to a twelfth of the
+fog's visibility, so the wisps stay in proportion to how far one sees, and can be set in meters.
+
+The wisps live in the froxel grid and nowhere else: there is no per-pixel pass for them. Near the camera a
+froxel is about 1.6% of its distance wide and 6.5% deep (0.1 m by 0.6 m at 7 m with the default 8 px and 96
+slices, at 16:9 and a 70 degree field of view),
+so the grid resolves a wisp of a few meters over the first tens of meters, which is as far as a fog dense
+enough to show such a wisp lets one see; a grid of 3 px and 256 slices gives the same picture to a third of
+an 8-bit level on average. Each octave fades out where the froxels no longer resolve it, so nothing
+shimmers. Every path that reads the camera's haze takes the wisps with it, lit as the fog around them: sky
+and surface pixels, what the host lays in front of them, the local lights' glow, and the reference mode.
+Secondary rays (`numosHazeSegment`) take the fog's mean, without rolling fog. What a wisp shows depends on
+the fog: it stands out by about its own optical depth, so wisps of 3 m are plain in a fog of 40 m
+visibility and faint in one of 300 m.
+
+The wind's offset is kept on the CPU in cells of the noise's coarsest octave and wrapped to the noise's
+period of 256 cells (src/haze_roll.h), so the float the shaders read never loses precision; every octave
+moves by a whole multiple of it, so the wrap does not show.
 
 The datum is the field evaluated under the resolved camera anchor, and everything that has an
 altitude hangs off that one value. That is what keeps the clouds, their shadows, the dome, layer 2,

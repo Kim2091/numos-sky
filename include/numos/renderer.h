@@ -70,6 +70,12 @@ struct LocalLight {
   float   cosConeAngle = 0.0f;
   float   coneSoftness = 0.0f;
   float   focusExponent = 0.0f;
+  // Optional shaping (a gobo) for the haze: the light's layer in FrameInputs::lightShapingAtlas, -1 for
+  // none. The layer maps directions in the cone's frame, x along shapingTangent (perpendicular to
+  // shapingDirection), y along cross(shapingDirection, shapingTangent), each as tan(angle) over
+  // tan(cone half-angle), onto [-1, 1] (uv = 0.5 + 0.5 x). Only for shaped lights.
+  int32_t shapingLayer = -1;
+  Vector3 shapingTangent;
 };
 
 // Where a magnifier lens sits in one frame (Lens). Render space, world units.
@@ -102,8 +108,33 @@ struct Lens {
 
 static constexpr uint32_t kMaxLenses = CLOUD_MAX_LENSES;
 
-// Copied by beginFrame. The pointers in it (localLights, groundPoints, weather) must stay valid until
-// dispatchPostDepth of the same frame returns.
+// A local fog volume for the v3 haze (rtx.atmosphere.hazeMode 1 and 2): a box or an ellipsoid with soft
+// edges and its own fog, for rooms, basements, smoke and modder-placed mist. Render space, world units.
+struct FogVolume {
+  enum Shape : uint32_t { Box = 0, Ellipsoid = 1 };
+  enum Blend : uint32_t {
+    Add = 0,       // adds its fog to the fog around it
+    Subtract = 1,  // removes `subtractShare` of the fog inside it (keeps fog out of a room)
+    Replace = 2,   // replaces the fog inside it with its own
+  };
+  Vector3  center;
+  // The half extents as vectors (the volume's rotation and size). A sphere: three equal, orthogonal axes.
+  Vector3  halfAxisX = Vector3(1.0f, 0.0f, 0.0f);
+  Vector3  halfAxisY = Vector3(0.0f, 1.0f, 0.0f);
+  Vector3  halfAxisZ = Vector3(0.0f, 0.0f, 1.0f);
+  uint32_t shape = Ellipsoid;
+  uint32_t blend = Add;
+  float    softness = 0.25f;         // the edge's fade, as a share of the half size (0-1)
+  float    visibilityMeters = 50.0f; // its fog's visibility (2% contrast) in meters; Add and Replace
+  float    subtractShare = 1.0f;     // Subtract: the share of the fog removed (0-1)
+  Vector3  albedo = Vector3(0.9f, 0.9f, 0.9f);
+  float    anisotropy = 0.3f;
+  Vector3  emission;                 // emitted radiance per meter of its fog (fire, glowing gas)
+  Vector3  ambient;                  // isotropic radiance its fog scatters (light bounced around a room)
+};
+
+// Copied by beginFrame. The pointers in it (localLights, fogVolumes, groundPoints, weather) must stay valid
+// until dispatchPostDepth of the same frame returns.
 struct FrameInputs {
   uint32_t frameIndex = 0;          // increments by one per rendered frame
   float    deltaSeconds = 0.0f;     // seconds since the previous frame (drives wind, time of day, lightning)
@@ -115,6 +146,11 @@ struct FrameInputs {
   // this on its own when the cloud anchor jumps (rtx.atmosphere.cloudAnchorCutKm); a camera cut alone
   // does not imply it.
   bool     worldChanged = false;
+
+  // The camera is inside an interior cell (a room with no sky of its own). The host may keep its last exterior
+  // weather indoors so leaving does not flash; with this set NUMOS still drops what has no place indoors:
+  // cloud layer 2, a ground-hugging deck that would sit inside the room.
+  bool     interior = false;
 
   // Camera. `camera` is the shader constant block NUMOS binds; makeCamera() builds one from plain
   // matrices for hosts that have no such struct. Positions are in render space (world units).
@@ -147,13 +183,29 @@ struct FrameInputs {
   GpuHandle opaqueTlas = 0;         // scene TLAS for the aerial perspective's sun, sky and light visibility and the
                                     // ground probes (groundLevelAuto); 0 = unshadowed, no probes
   GpuHandle blueNoise = 0;          // Texture2DArray R8, 128x128x64 blue noise (Remix's asset); 0 = NUMOS's own copy
+  // The haze's light shaping atlas (Texture2DArray RGBA, square layers with mips; LocalLight::shapingLayer),
+  // filled by the host each frame. 0 = no light has shaping.
+  GpuHandle lightShapingAtlas = 0;
+  uint32_t  lightShapingLayers = 0;  // layers in use
+  uint32_t  lightShapingSize = 0;    // a layer's top mip size in texels
   const LocalLight* localLights = nullptr;
   uint32_t localLightCount = 0;
+  // Local fog volumes for the v3 haze (FogVolume). The 64 nearest that reach the froxel range are used.
+  const FogVolume* fogVolumes = nullptr;
+  uint32_t fogVolumeCount = 0;
   // Optional points on the ground (render space), for rtx.atmosphere.groundLevelAuto: a host that
   // knows its terrain (a heightfield query under and around the player) passes some each frame. They
   // join NUMOS's own probes against opaqueTlas, or stand in for them without a TLAS.
   const Vector3* groundPoints = nullptr;
   uint32_t groundPointCount = 0;
+  // Optional, for the ground probes against opaqueTlas: the instance mask bits, in the host's own
+  // convention, of surfaces that are ground although they are not in the opaque bit (0x08, the mask of
+  // every NUMOS ray against opaqueTlas). A host whose water surfaces are instances under another bit
+  // names that bit here, and the measured level by a lake or the sea is the water's and not the bed's.
+  // Whatever else shares the bit (glass, say) then counts as well, as a roof does: it lies above the
+  // ground and the measurement takes the low of what it sees. Do not name bits that hold particles,
+  // decals or anything that can lie under the ground. 0 = opaque instances only.
+  uint32_t groundSurfaceMask = 0;
   bool     hostSkyOverride = false; // a host sky (dome light) replaces the atmosphere: aerial perspective off
   float    volumetricsHandoffWorldUnits = 0.0f; // host froxel volumetrics range; aerial perspective starts here (0 = none)
   // The host writes FrameOutputs::apLightInjection each frame (its own local-light sampling, e.g.
@@ -209,6 +261,14 @@ struct FrameOutputs {
   // distance in world units, 1e30 where the tile sees the sky. The near-field composite's
   // depth-aware upsample reads it (the numosApplyAerialPerspective overload that takes apTileDepth).
   GpuHandle apTileDepth = 0;
+  // Haze v3 reference mode (Texture2D, RGBA32F, render resolution): per pixel, the reference's summed
+  // in-scatter over the near field in rgb and the frames summed in a. 0 outside the reference mode.
+  // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh).
+  GpuHandle hazeReference = 0;
+  // The light shaping atlas the haze reads (FrameInputs::lightShapingAtlas, or a 1x1 white stand-in), for
+  // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
+  GpuHandle hazeShapingAtlas = 0;
+  GpuHandle hazeShapingSampler = 0;
   GpuHandle cloudNvdfSdf = 0, cloudDetailNoise3D = 0; // for debug views
   // Samplers.
   GpuHandle skyViewSampler = 0;     // linear, clamp

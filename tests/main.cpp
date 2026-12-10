@@ -4,8 +4,10 @@
 // NUMOS unit tests. No framework: each CHECK prints on failure and the exit code counts failures.
 // Optional argument: path to an rtx.conf to load (reports how many NUMOS keys it set).
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -27,6 +29,9 @@
 #include "numos/weather.h"
 
 #include "../src/ground_field.h"
+#include "../src/haze_roll.h"
+#include "ground_host.h"
+#include "ground_scenarios.h"
 #include "../src/night_gain.h"
 
 static int g_failures = 0;
@@ -42,7 +47,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 238 + 7 * kMaxMoons);
+  CHECK(infos.size() == 272 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -302,7 +307,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 41);
+  CHECK(passCount() == 46);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -321,6 +326,7 @@ public:
   std::unordered_set<GpuHandle> live;
   size_t created = 0;
   size_t dispatches = 0;
+  std::vector<uint32_t> passes;  // every dispatch's pass, in order
   static constexpr GpuHandle kRing = 1;  // the host's constant ring, not NUMOS's to destroy
 
   bool known(GpuHandle h) const { return h == 0 || h == kRing || live.count(h) != 0; }
@@ -338,6 +344,7 @@ public:
   void uploadTexture(GpuHandle t, uint32_t, const void*, size_t) override { CHECK(t != 0 && known(t)); }
   void dispatch(const DispatchDesc& d) override {
     ++dispatches;
+    passes.push_back(d.pass);
     CHECK(d.pass < passCount() && d.bindingCount == passInfo(d.pass).bindingCount);
     for (uint32_t i = 0; i < d.bindingCount; ++i) {
       CHECK(d.bindings[i].slot == passInfo(d.pass).bindings[i].slot);
@@ -438,6 +445,146 @@ static void testGpuLifetime() {
   CHECK(gpu.live.size() == 1);
 }
 
+// The v3 haze and its reference with no scene TLAS (a host without ray tracing): v3 traces no rays at all,
+// and the reference falls back to its untraced variant. Every binding is live (LifetimeGpu), the composite's
+// near-field input is the integrated haze volume, and everything is released.
+static void testHazeNoTlas() {
+  for (int mode = 1; mode <= 2; ++mode) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();  // host-owned linear view Z
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = mode;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 1.0f / 60.0f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.hostUnitsPerMeter = 1.0f;
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      in.opaqueTlas = 0;
+      renderer.beginFrame(gpu, in);
+      renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    }
+    auto count = [&](PassId p) { return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p)); };
+    CHECK(count(PassId::haze_v3_lit_medium) == 4 && count(PassId::haze_v3_integrate) == 4);
+    CHECK(count(PassId::haze_v3_reference_traced) == 0);
+    CHECK(count(PassId::haze_v3_reference) == (mode == 2 ? 4 : 0));
+    // No v2 near-field pass runs under v3.
+    CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
+    const FrameOutputs& o = renderer.outputs();
+    CHECK(o.apNearScatter != 0 && gpu.live.count(o.apNearScatter) == 1);
+    CHECK((o.hazeReference != 0) == (mode == 2));
+    CHECK(o.args.apHazeMode == uint32_t(mode));
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+}
+
+// The rolling fog's wind offset (src/haze_roll.h): wrapped to the noise's period, it must stand for the same
+// fog as the unwrapped distance in every octave, and still move every frame after days of wind.
+static void testHazeRollWind() {
+  const double period = double(HAZE_ROLL_PERIOD_CELLS);
+  CHECK((HAZE_ROLL_PERIOD_CELLS & (HAZE_ROLL_PERIOD_CELLS - 1u)) == 0u);  // the shader wraps the lattice with a mask
+  for (double drift : kHazeRollOctaveDrift) {
+    CHECK(drift == std::floor(drift) && drift >= 1.0);  // whole periods of each octave per wrap
+  }
+  CHECK(hazeRollWrap(0.0) == 0.0 && hazeRollWrap(period) == 0.0 && hazeRollWrap(-period) == 0.0);
+  CHECK(hazeRollWrap(-1e-300) == 0.0);  // not the period itself
+  CHECK(std::fabs(hazeRollWrap(period + 1.25) - 1.25) < 1e-12 && std::fabs(hazeRollWrap(-1.25) - (period - 1.25)) < 1e-12);
+
+  // Two days of a 4 m/s wind over 2 m features at 60 fps: 345 600 m, 84 wraps of the offset.
+  const double speed = 4.0, direction = 0.7, feature = 2.0, dt = 1.0 / 60.0;
+  const double step = speed * dt / (kHazeRollBankFeatures * feature);
+  double offset[3] = { 0.0, 0.0, 0.0 };
+  double worst = 0.0;       // an octave's lattice position against the unwrapped distance, in its cells
+  double worstStep = 0.0;   // the frame's move as the shader's float against the true one, relative
+  bool inRange = true;
+  const long frames = 2L * 24L * 3600L * 60L;
+  float previous = 0.0f;
+  for (long frame = 1; frame <= frames; ++frame) {
+    hazeRollAdvance(offset, speed, direction, feature, dt);
+    inRange = inRange && offset[0] >= 0.0 && offset[0] < period && offset[1] >= 0.0 && offset[1] < period
+                      && offset[2] >= 0.0 && offset[2] < period;
+    const float sent = static_cast<float>(offset[0]);
+    if (frame % 9973 == 0 || frame > frames - 600) {
+      const double unwrapped[3] = { std::cos(direction) * step * double(frame), 0.15 * step * double(frame),
+                                    std::sin(direction) * step * double(frame) };
+      for (int axis = 0; axis < 3; ++axis) {
+        for (double drift : kHazeRollOctaveDrift) {
+          const double d = drift * (double(static_cast<float>(offset[axis])) - unwrapped[axis]);
+          worst = std::max(worst, std::fabs(d - period * std::round(d / period)));
+        }
+      }
+      // The move since the last frame, as the shader sees it (not across a wrap).
+      const double moved = double(sent) - double(previous);
+      if (frame > frames - 600 && moved > 0.0) {
+        worstStep = std::max(worstStep, std::fabs(moved / (std::cos(direction) * step) - 1.0));
+      }
+    }
+    previous = sent;
+  }
+  CHECK(inRange);
+  if (worst > 2e-3 || worstStep > 0.02) {
+    std::printf("FAILED haze roll wind: octave position off by %g cells, frame step off by %g\n", worst, worstStep);
+  }
+  CHECK(worst <= 2e-3);      // under a five-hundredth of the finest octave's cell
+  CHECK(worstStep <= 0.02);  // the fog still moves each frame by what the wind blew
+  // The distance itself as a float, as it was sent before: by then a frame's move is lost in its rounding.
+  const double distanceKm = speed * 0.001 * dt * double(frames) * std::cos(direction);
+  const float before = static_cast<float>(distanceKm), after = static_cast<float>(distanceKm + speed * 0.001 * dt * std::cos(direction));
+  CHECK(std::fabs(double(after - before) / (speed * 0.001 * dt * std::cos(direction)) - 1.0) > 0.1);
+
+  // The renderer sends the wrapped offset: a gale for a few frames wraps it many times.
+  LifetimeGpu gpu;
+  Renderer renderer;
+  Settings s;
+  s.hazeMode = 1;
+  s.hazeRollTurbulence = 1.0f;
+  s.hazeRollWindSpeed = 3.0e5f;
+  s.hazeRollFeatureMeters = 2.0f;
+  renderer.setSettings(s);
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  bool sentInRange = true, moved = false;
+  for (uint32_t frame = 1; frame <= 8; ++frame) {
+    FrameInputs in;
+    in.frameIndex = frame;
+    in.deltaSeconds = 0.5f;
+    in.cameraCut = frame == 1;
+    in.lastCameraCutFrame = 1;
+    in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+    in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+    in.cameraPositionGame = in.cameraPosition;
+    in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+    std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+    std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+    in.hostUnitsPerMeter = 1.0f;
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    renderer.beginFrame(gpu, in);
+    const AtmosphereArgs& a = renderer.outputs().args;
+    for (float v : { a.hazeRollOffsetX, a.hazeRollOffsetY, a.hazeRollOffsetZ }) {
+      sentInRange = sentInRange && v >= 0.0f && v < float(HAZE_ROLL_PERIOD_CELLS);
+    }
+    moved = moved || a.hazeRollOffsetX != 0.0f;
+    CHECK(a.hazeRollWispGaps == 1.0f && std::fabs(a.hazeRollFeatureKm - 0.002f) < 1e-6f);
+  }
+  CHECK(sentInRange && moved);
+  renderer.releaseGpuResources(gpu);
+}
+
 // World Scale is one similarity transform at the host boundary: a scene shrunk by k in game units,
 // rendered with worldScale and hazeWorldScale k, must give NUMOS exactly the same world. Every NUMOS-space quantity in
 // AtmosphereArgs comes out the same, every game-space one scaled by k, and what NUMOS hands back
@@ -505,12 +652,15 @@ static ScaledFrame renderScaledScene(float k) {
   lamps[1].position = camera + Vector3(-60.0f, 5.0f, 900.0f) * k;
   lamps[1].radiance = Vector3(2e4f, 2e4f, 2e4f);
   lamps[1].dimensions = Vector2(4.0f * k, 1.0f * k);
-  // Ground 120 units below the camera, with roofs 40 units above it on every fourth point. All inside
+  // Ground 300 units below the camera, with roofs 40 units above it on every fourth point. All inside
   // one ground cell (cells are 20000 units at k = 1), so no point can change cell under the scaling.
+  // The ground is never taken above the camera's feet, an eye height of 1.7 true metres (17 units here)
+  // that does not shrink with the world scale, so the camera stays more than that above the ground at
+  // every k tested (300 k = 18.75 units at k = 1/16).
   std::vector<Vector3> ground;
   for (int i = 0; i < 16; ++i) {
     const float lift = i % 4 == 3 ? 40.0f : 0.0f;
-    ground.push_back(Vector3(2000.0f + 150.0f * float(i), 180.0f + lift, 600.0f + 120.0f * float(i)) * k);
+    ground.push_back(Vector3(2000.0f + 150.0f * float(i), lift, 600.0f + 120.0f * float(i)) * k);
   }
 
   for (uint32_t frame = 1; frame <= 3; ++frame) {
@@ -572,12 +722,14 @@ static void testWorldScaleInvariance() {
     offsetof(AtmosphereArgs, cameraPosition), offsetof(AtmosphereArgs, cameraPosition) + 4,
     offsetof(AtmosphereArgs, cameraPosition) + 8,
     offsetof(AtmosphereArgs, apFroxelRange), offsetof(AtmosphereArgs, apFroxelLinearDepth),
-    offsetof(AtmosphereArgs, apStartDistance),
+    offsetof(AtmosphereArgs, apStartDistance), offsetof(AtmosphereArgs, hazeRollFadeStart),
   };
+  // Up to the last member: the bytes after it are the struct's tail padding, which holds no value.
+  const size_t end = offsetof(AtmosphereArgs, padHaze5) + sizeof(uint32_t);
   const uint8_t* a = reinterpret_cast<const uint8_t*>(&full.args);
   const uint8_t* b = reinterpret_cast<const uint8_t*>(&small.args);
   size_t mismatches = 0;
-  for (size_t offset = 0; offset + 4 <= sizeof(AtmosphereArgs); offset += 4) {
+  for (size_t offset = 0; offset + 4 <= end; offset += 4) {
     float fa, fb;
     std::memcpy(&fa, a + offset, 4);
     std::memcpy(&fb, b + offset, 4);
@@ -614,55 +766,92 @@ static void testWorldScaleInvariance() {
   }
 }
 
-// The automatic ground level's field (src/ground_field.h): a low quantile sees past roofs, the
-// smoothing is a normalized Gaussian, unmeasured places fall back to the session mean, and the
-// field depends on where, not when.
+// The automatic ground level's field (src/ground_field.h): a low quantile sees past roofs and past a
+// hill, each bin has one vote, a bin never forgets, and the field depends on where, not when.
 static void testGroundField() {
   GroundField f;
   f.configure(100.0f, 200.0f);
-  // One cell of ground at 10 with a third of its samples on roofs at 25: the low quantile is ground.
+  // One bin of ground at 10 with a third of its samples on roofs at 25: the low quantile is ground.
   for (int i = 0; i < 60; ++i) {
-    f.addSample(30.0f + float(i % 7), 40.0f + float(i % 5), i % 3 == 0 ? 25.0f : 10.0f, 0.0, true);
+    f.beginBatch();
+    f.addSample(30.0f + float(i % 7), 40.0f + float(i % 5), i % 3 == 0 ? 25.0f : 10.0f);
   }
-  f.update(0.0, 0.0f, 0.0f, true);  // as in a camera cut's window: measurements apply at once
   float h = 0.0f;
-  CHECK(f.evaluate(50.0f, 50.0f, 0.0, h) && std::fabs(h - 10.0f) < 1e-3f);
+  CHECK(f.evaluate(50.0f, 50.0f, h) && std::fabs(h - 10.0f) < 1e-3f);
+  // It never forgets: a long look at the roofs alone (ten times the samples) leaves the ground where
+  // the street measured it, as long as a quarter of everything the bin has seen is ground.
+  for (int i = 0; i < 100; ++i) {
+    f.addSample(30.0f + float(i % 7), 40.0f + float(i % 5), 25.0f);
+  }
+  CHECK(f.evaluate(50.0f, 50.0f, h) && std::fabs(h - 10.0f) < 1e-3f);
 
-  // Two plateaus, 0 west of x = 0 and 100 east of it: halfway at the step, each value away from it.
+  // Two plateaus, 0 west of x = 0 and 100 east of it: the low one wins until the high one holds three
+  // quarters of the weight, so the level stays low well into the high side and is high far inside it.
   GroundField g;
   g.configure(100.0f, 200.0f);
   for (int iz = -10; iz < 10; ++iz) {
     for (int ix = -10; ix < 10; ++ix) {
       for (int s = 0; s < 8; ++s) {
-        g.addSample(100.0f * float(ix) + 50.0f, 100.0f * float(iz) + 50.0f, ix < 0 ? 0.0f : 100.0f, 0.0, true);
+        g.beginBatch();
+        g.addSample(100.0f * float(ix) + 50.0f, 100.0f * float(iz) + 50.0f, ix < 0 ? 0.0f : 100.0f);
       }
     }
   }
-  CHECK(g.evaluate(0.0f, 0.0f, 0.0, h) && std::fabs(h - 50.0f) < 1.0f);
-  CHECK(g.evaluate(-600.0f, 0.0f, 0.0, h) && h < 2.0f);
-  CHECK(g.evaluate(600.0f, 0.0f, 0.0, h) && h > 98.0f);
-  // Far from everything: the session mean (50).
-  CHECK(g.evaluate(1e5f, -3e4f, 0.0, h) && std::fabs(h - 50.0f) < 1e-2f);
+  CHECK(g.evaluate(0.0f, 0.0f, h) && h < 1.0f);
+  CHECK(g.evaluate(-600.0f, 0.0f, h) && h < 1.0f);
+  CHECK(g.evaluate(600.0f, 0.0f, h) && h > 99.0f);
+  // It only rises on the way across.
+  float previous = 0.0f;
+  CHECK(g.evaluate(0.0f, 0.0f, previous));
+  for (float x = 5.0f; x <= 600.0f; x += 5.0f) {
+    CHECK(g.evaluate(x, 0.0f, h) && h >= previous - 1e-3f);
+    previous = h;
+  }
+  // Out of reach of every bin: nothing to say.
+  CHECK(!g.evaluate(1e5f, -3e4f, h));
 
-  // A new cell fades in rather than appearing at once; after a cut it applies immediately.
+  // A hill on a plain: 9 bins of hill at 80 among 400 of plain at 0. On the hilltop the level is the plain.
+  GroundField hill;
+  hill.configure(100.0f, 400.0f);
+  for (int iz = -10; iz < 10; ++iz) {
+    for (int ix = -10; ix < 10; ++ix) {
+      const bool top = std::abs(ix) <= 1 && std::abs(iz) <= 1;
+      // The hilltop is probed far more densely than the plain: it is one vote a bin all the same.
+      for (int s = 0; s < (top ? 400 : 4); ++s) {
+        hill.beginBatch();
+        hill.addSample(100.0f * float(ix) + 50.0f, 100.0f * float(iz) + 50.0f, top ? 80.0f : 0.0f);
+      }
+    }
+  }
+  CHECK(hill.evaluate(50.0f, 50.0f, h) && std::fabs(h) < 1e-3f);
+
+  // One batch alone has no say (a bad frame); a second one confirms the bin. A quarter of a bin's
+  // samples may lie far too low (probes that fell through a hole) without moving it.
   GroundField n;
   n.configure(100.0f, 200.0f);
-  for (int i = 0; i < 8; ++i) {
-    n.addSample(50.0f, 50.0f, 7.0f, 10.0, false);
-  }
-  CHECK(!n.evaluate(50.0f, 50.0f, 10.0, h));
-  CHECK(n.evaluate(50.0f, 50.0f, 10.0 + GroundField::kFadeInSeconds, h) && std::fabs(h - 7.0f) < 1e-4f);
-  // A refined measurement moves the published value at the given rate, and all the way on a snap.
-  for (int i = 0; i < GroundField::kSamplesPerCell; ++i) {
-    n.addSample(50.0f, 50.0f, 27.0f, 20.0, false);
-  }
-  n.update(20.0, 1.0f, 5.0f, false);
-  CHECK(n.evaluate(50.0f, 50.0f, 20.0, h) && std::fabs(h - 12.0f) < 1e-3f);
-  n.update(20.0, 0.0f, 0.0f, true);
-  CHECK(n.evaluate(50.0f, 50.0f, 20.0, h) && std::fabs(h - 27.0f) < 1e-3f);
+  n.beginBatch();
+  n.addSample(50.0f, 50.0f, 27.0f);
+  n.addSample(50.0f, 50.0f, 27.0f);
+  CHECK(!n.evaluate(50.0f, 50.0f, h));
+  n.beginBatch();
+  n.addSample(50.0f, 50.0f, 27.0f);
+  CHECK(n.evaluate(50.0f, 50.0f, h) && std::fabs(h - 27.0f) < 1e-4f);
+  n.addSample(50.0f, 50.0f, -4000.0f);
+  CHECK(n.evaluate(50.0f, 50.0f, h) && std::fabs(h - 27.0f) < 1e-4f);
+  CHECK(GroundField::binRank(1) == 0 && GroundField::binRank(2) == 1 && GroundField::binRank(4) == 1
+        && GroundField::binRank(8) == 2 && GroundField::binRank(16) == 4);
   // A different grid is a different field.
   n.configure(50.0f, 200.0f);
-  CHECK(n.cellCount() == 0 && !n.evaluate(50.0f, 50.0f, 20.0, h));
+  CHECK(n.binCount() == 0 && !n.evaluate(50.0f, 50.0f, h));
+
+  // Full: the least recently measured bins go, the rest stay.
+  GroundField big;
+  big.configure(1.0f, 1e6f);
+  for (size_t i = 0; i < GroundField::kMaxBins + 100; ++i) {
+    big.beginBatch();
+    big.addSample(float(i % 1000) + 0.5f, float(i / 1000) + 0.5f, float(i));
+  }
+  CHECK(big.binCount() <= GroundField::kMaxBins && big.binCount() > GroundField::kMaxBins / 2);
 }
 
 // The ground level in the renderer: host ground points and readback probe hits both reach it, in the
@@ -901,6 +1090,210 @@ static void testGroundReset() {
   // measured through the cut (no fallback to the configured -500) and still averages the plateau.
   run(Cut::CameraCutOnly, 40.0f, allNew, gap, level, measured);
   CHECK(allNew && !gap && measured && std::fabs(level - 40.0f) < 1e-2f);
+}
+
+// The automatic ground datum against a synthetic host (ground_world.h): a culled TLAS and scripted cameras
+// (ground_scenarios.h). The plain run checks the game-scale, frustum-culled host on three scripts.
+// NUMOS_GROUND_REPORT=1 runs every script against every host model at two scales and prints a table per
+// run, NUMOS_GROUND_ONLY=<part of "scale-host-script"> picks runs, NUMOS_GROUND_TRACE=<dir> writes each
+// run's datum as CSV.
+static void testGroundWorld(bool report) {
+  namespace gw = groundworld;
+  struct Host { const char* name; gw::HostModel model; };
+  gw::HostModel complete, frustum, culled, lagged, holes;
+  complete.frustumCull = complete.occlusionCull = false;
+  frustum.occlusionCull = false;
+  lagged.lagged = true;
+  holes.holes = true;
+  const Host hosts[] = { { "culled", culled }, { "frustum", frustum }, { "complete", complete }, { "lagged", lagged },
+                         { "holes", holes } };
+  struct Scale { const char* name; double unitsPerMeter; float worldScale; };
+  // "game": 70 units a metre and World Scale 0.25, so the default smoothing spans 1 km of ground.
+  // "unit": 1 unit a metre at World Scale 1, 4 km.
+  const Scale scales[] = { { "game", 70.0, 0.25f }, { "unit", 1.0, 1.0f } };
+  struct Run { const char* name; gw::Script script; };
+  const Run runs[] = { { "town", gw::townScript() }, { "hillwalk", gw::hillWalkScript() }, { "hill", gw::hillScript() },
+                       { "teleport", gw::teleportScript() }, { "fly", gw::flyScript() }, { "deck", gw::deckScript() },
+                       { "river", gw::riverScript() }, { "lake", gw::lakeScript() }, { "lakebed", gw::lakeScript() } };
+  const char* traceDir = std::getenv("NUMOS_GROUND_TRACE");
+  const char* only = std::getenv("NUMOS_GROUND_ONLY");
+  for (const Scale& scale : scales) {
+    for (const Host& host : hosts) {
+      for (const Run& run : runs) {
+        const std::string id = std::string(scale.name) + "-" + host.name + "-" + run.name;
+        const bool plain = &scale == &scales[0] && &host == &hosts[1] && (&run == &runs[0] || &run == &runs[1] || &run == &runs[3] || &run == &runs[7]);
+        if (only != nullptr ? id.find(only) == std::string::npos : !report && !plain) {
+          continue;
+        }
+        Settings s;
+        s.worldScale = scale.worldScale;
+        s.groundLevelWorldUnits = float(-500.0 * scale.unitsPerMeter);
+        const auto t0 = std::chrono::steady_clock::now();
+        // The host names its water's mask bit as ground (FrameInputs::groundSurfaceMask), except in
+        // "lakebed": the lake again without that, where the probes fall through the water to the bed.
+        const bool waterIsGround = &run != &runs[8];
+        const gw::Trace trace = gw::simulate(host.model, scale.unitsPerMeter, s, run.script.seconds(), run.script, false,
+                                             waterIsGround ? gw::kWaterMask : 0u);
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (report) {
+          std::printf("== %s / %s / %s: %zu frames in %.1f s; probes %llu, hits %.1f %%, accepted %.2f %% (%.1f a frame), sea bed accepted %llu,"
+                      " lake bed %llu, water under land %llu\n",
+                      scale.name, host.name, run.name, trace.time.size(), wall, (unsigned long long)trace.probes,
+                      100.0 * double(trace.hits) / double(std::max<uint64_t>(trace.probes, 1)),
+                      100.0 * double(trace.accepted) / double(std::max<uint64_t>(trace.probes, 1)),
+                      64.0 * double(trace.accepted) / double(std::max<uint64_t>(trace.probes, 1)),
+                      (unsigned long long)trace.acceptedSeaBed, (unsigned long long)trace.acceptedLakeBed,
+                      (unsigned long long)trace.acceptedWaterUnderLand);
+          for (const gw::Script::Segment& seg : run.script.segments()) {
+            const gw::Span sp = gw::span(trace, seg.start, seg.end);
+            const gw::Pose end = seg.at(1.0);
+            std::printf("   %-16s %6.1f-%6.1f s  datum %8.2f .. %8.2f  (range %6.2f, end %8.2f, fastest %5.2f m/s)  camera above datum at end %7.2f%s\n",
+                        seg.name, seg.start, seg.end, sp.lo, sp.hi, sp.range(), sp.last, sp.fastest, end.position.y - sp.last,
+                        sp.allMeasured ? "" : "  [not measured at times]");
+          }
+        }
+        if (traceDir != nullptr) {
+          const std::string path = std::string(traceDir) + "/" + id + ".csv";
+          if (FILE* f = std::fopen(path.c_str(), "w")) {
+            std::fprintf(f, "t,datum,camera,measured\n");
+            for (size_t i = 0; i < trace.time.size(); i += 6) {
+              std::fprintf(f, "%.3f,%.3f,%.3f,%d\n", trace.time[i], trace.datum[i], trace.cameraY[i], int(trace.measured[i]));
+            }
+            std::fclose(f);
+          }
+        }
+        // What "usable" means, on every host model and at both scales. Nothing far under the land is ever
+        // taken for ground; measured within half a second of a cut (a few frames where the probes are dense,
+        // longer where the world is large against what the camera sees of it); and once a cut's first
+        // two seconds are over the level never moves faster than a walk warrants.
+        const bool sound = &host != &hosts[3] && &host != &hosts[4];  // no hole the camera can see through, ever
+        CHECK(!sound || trace.acceptedSeaBed == 0);
+        // With the water named as ground, nothing under it is, nor the water plane where it runs under the land.
+        CHECK(!sound || (trace.acceptedLakeBed == 0 && trace.acceptedWaterUnderLand == 0));
+        if (&host == &hosts[4]) {
+          continue;  // a TLAS with holes in view is outside what the probes can be asked to survive: reported only
+        }
+        for (size_t i = 0; i < trace.time.size(); ++i) {
+          bool afterCut = trace.time[i] < 0.5;
+          for (const gw::Script::Segment& seg : run.script.segments()) {
+            afterCut = afterCut || (std::strstr(seg.name, "arrive") && trace.time[i] >= seg.start && trace.time[i] < seg.start + 0.5);
+          }
+          CHECK(afterCut || trace.measured[i]);
+        }
+        for (const gw::Script::Segment& seg : run.script.segments()) {
+          const bool arrives = std::strstr(seg.name, "arrive") != nullptr || seg.start == 0.0;
+          const gw::Span sp = gw::span(trace, seg.start + (arrives ? 2.1 : 0.0), seg.end);
+          CHECK(sp.fastest <= (arrives ? 4.5 : 1.0));
+          // Standing, turning, looking down and jumping move it at the creep rate at most.
+          if (std::strstr(seg.name, "still") || std::strstr(seg.name, "turn") || std::strstr(seg.name, "jump")
+              || std::strstr(seg.name, "look") || std::strstr(seg.name, "again")) {
+            CHECK(arrives || sp.fastest <= 0.26);
+          }
+        }
+        if (&scale != &scales[0]) {
+          continue;  // the places below are judged at the game's scale (a region of 1 km)
+        }
+        if (&run == &runs[0]) {
+          // The town: in the streets, where the houses hide everything else, the level is the street's
+          // (standing, turning, walking). From the roof the land around the town comes into view, lower than
+          // the town, and the level sinks to the region's low ground, once and slowly; back in the street
+          // it stays there.
+          const gw::Span streets = gw::span(trace, 2.1, 127.0), all = gw::span(trace, 2.1, run.script.seconds());
+          const gw::Span back = gw::span(trace, 184.0, run.script.seconds());
+          CHECK(streets.range() < 1.0 && std::fabs(streets.last - gw::World::kTownLevel) < 1.0);
+          CHECK(all.range() < 12.0 && all.hi <= gw::World::kTownLevel + 0.01 && back.range() < 2.0);
+        } else if (&run == &runs[1]) {
+          // The hill, walked up from the valley: the level stays within a few metres of the valley's, so the
+          // top is 90 m and more above the fog's ground.
+          const gw::Span climb = gw::span(trace, 2.1, 160.0), top = gw::span(trace, 160.0, run.script.seconds());
+          CHECK(climb.range() < 8.0 && top.range() < 12.0);
+          CHECK(gw::eyeOnLand(gw::World::kHillX, gw::World::kHillZ - 20.0) - top.hi > 90.0);
+        } else if (&run == &runs[3]) {
+          // Arrivals: two seconds after each load the level is within a few metres of where it is half a
+          // minute later, and on the hilltop that is 90 m and more below the camera.
+          for (const gw::Script::Segment& seg : run.script.segments()) {
+            if (std::strstr(seg.name, "arrive")) {
+              CHECK(std::fabs(gw::datumAt(trace, seg.start + 2.1) - gw::datumAt(trace, seg.end - 0.1)) < 6.0);
+            }
+          }
+          CHECK(gw::eyeOnLand(gw::World::kHillX, gw::World::kHillZ) - gw::datumAt(trace, 2.1) > 90.0);
+        } else if (&run == &runs[7]) {
+          // The lake, its water named as ground: on the shore the level is the water's. Swimming, it is the
+          // camera's feet (1.4 m under the surface), and a dive of 8 m takes it down by the creep rate only.
+          const gw::Span shore = gw::span(trace, 2.1, 147.0), all = gw::span(trace, 2.1, run.script.seconds());
+          CHECK(std::fabs(shore.lo - gw::World::kLakeLevel) < 0.5 && std::fabs(shore.hi - gw::World::kLakeLevel) < 0.5);
+          CHECK(all.hi <= gw::World::kLakeLevel + 0.01 && all.lo > gw::World::kLakeLevel - 4.5);
+        } else if (&run == &runs[8]) {
+          // The same lake with the water not named: the probes fall through it and the level is the bed's
+          // (this is what a host sees that leaves FrameInputs::groundSurfaceMask at 0 over water).
+          CHECK(gw::span(trace, 2.1, run.script.seconds()).hi < gw::World::kLakeLevel - 5.0);
+        }
+      }
+    }
+  }
+
+  // A Z-up host measures the same world the same.
+  {
+    Settings s;
+    s.worldScale = 0.25f;
+    const gw::Script script = gw::teleportScript();
+    const gw::Trace yUp = gw::simulate(frustum, 70.0, s, 32.0, script, false);
+    const gw::Trace zUp = gw::simulate(frustum, 70.0, s, 32.0, script, true);
+    double worst = 0.0;
+    for (size_t i = 0; i < yUp.datum.size(); ++i) {
+      worst = std::max(worst, std::fabs(yUp.datum[i] - zUp.datum[i]));
+    }
+    CHECK(zUp.accepted > 1000 && worst < 0.05);
+  }
+  // No TLAS, and a TLAS with nothing in reach: nothing measured, the configured level.
+  {
+    Settings s;
+    s.worldScale = 0.25f;
+    s.groundLevelWorldUnits = -35000.0f;
+    const gw::Trace none = gw::simulate(frustum, 70.0, s, 3.0, [](double) {
+      gw::Pose p = gw::poseAt(0, gw::World::kTownLevel + gw::kEye, -100, 0);
+      p.tlas = false;
+      return p;
+    });
+    gw::HostModel empty = frustum;
+    empty.seaBed = false;
+    const gw::Trace far = gw::simulate(empty, 70.0, s, 3.0, [](double) { return gw::poseAt(60000, 50, 0, 0, -20); });
+    for (size_t i = 0; i < none.datum.size(); ++i) {
+      CHECK(!none.measured[i] && std::fabs(none.datum[i] + 500.0) < 1e-3);
+      CHECK(!far.measured[i] && std::fabs(far.datum[i] + 500.0) < 1e-3);
+    }
+  }
+
+  if (report) {
+    // The field's cost on the CPU: a full field (every bin within the kernel), one evaluation and one
+    // batch of 64 samples a frame.
+    GroundField field;
+    field.configure(1.0f, 16.0f);
+    uint32_t n = 0;
+    for (int iz = -64; iz < 64; ++iz) {
+      for (int ix = -64; ix < 64; ++ix) {
+        for (int k = 0; k < 4; ++k) {
+          field.beginBatch();
+          field.addSample(float(ix) + 0.5f, float(iz) + 0.5f, float((n++ * 2654435761u) >> 20) * 0.01f);
+        }
+      }
+    }
+    const int rounds = 2000;
+    float h = 0.0f, sum = 0.0f;
+    auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < rounds; ++i) {
+      field.evaluate(float(i % 7), float(i % 5), h);
+      sum += h;
+    }
+    const double evaluate = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / rounds;
+    t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < rounds * 64; ++i) {
+      field.addSample(float((i * 37) % 128) - 63.5f, float((i * 91) % 128) - 63.5f, float(i % 100));
+    }
+    const double add = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / rounds;
+    std::printf("ground field cost: %zu bins; evaluate %.1f us, 64 samples %.1f us (checksum %g)\n", field.binCount(),
+                evaluate * 1e6, add * 1e6, double(sum));
+  }
 }
 
 // The screen march rate: the deprecated switches migrate to fixed rates, Auto follows the resolutions.
@@ -1262,23 +1655,23 @@ static void testWeather() {
   CHECK(std::fabs(blendWeather(a, b, 0.5f).fogVisibilityMeters - 600.0f) < 1e-2f);
   CHECK(blendWeather(a, b, 0.0f).fogVisibilityMeters == 0.0f);
 
-  // Layer 2 fades in where Fog puts it: on through the transition, coverage from 0, and the fog
-  // bank's own height and depth from the first frame (not sweeping down from the settings' deck).
+  // Layer 2 fades in where Altostratus puts it: on through the transition, coverage from 0, and the
+  // sheet's own height and depth from the first frame (not sweeping down from the settings' deck).
   {
     const WeatherSnapshot fair = weatherPreset(WeatherPreset::Fair, base);
-    const WeatherSnapshot fog = weatherPreset(WeatherPreset::Fog, base);
-    CHECK(fair.cloudLayer2Enable == 0.0f && fog.cloudLayer2Enable == 1.0f && fog.cloudLayer2CoverageMean > 0.5f);
-    const WeatherSnapshot q = blendWeather(fair, fog, 0.25f);
+    const WeatherSnapshot deck = weatherPreset(WeatherPreset::Altostratus, base);
+    CHECK(fair.cloudLayer2Enable == 0.0f && deck.cloudLayer2Enable == 1.0f && deck.cloudLayer2CoverageMean > 0.5f);
+    const WeatherSnapshot q = blendWeather(fair, deck, 0.25f);
     CHECK(q.cloudLayer2Enable == 1.0f);
-    CHECK(std::fabs(q.cloudLayer2CoverageMean - 0.25f * fog.cloudLayer2CoverageMean) < 1e-6f);
-    CHECK(q.cloudLayer2BaseHeightMeters == fog.cloudLayer2BaseHeightMeters
-          && q.cloudLayer2DepthMeters == fog.cloudLayer2DepthMeters);
-    const WeatherSnapshot back = blendWeather(fog, fair, 0.75f);
-    CHECK(back.cloudLayer2Enable == 1.0f && back.cloudLayer2BaseHeightMeters == fog.cloudLayer2BaseHeightMeters);
-    CHECK(blendWeather(fog, fair, 1.0f).cloudLayer2Enable == 0.0f);
+    CHECK(std::fabs(q.cloudLayer2CoverageMean - 0.25f * deck.cloudLayer2CoverageMean) < 1e-6f);
+    CHECK(q.cloudLayer2BaseHeightMeters == deck.cloudLayer2BaseHeightMeters
+          && q.cloudLayer2DepthMeters == deck.cloudLayer2DepthMeters);
+    const WeatherSnapshot back = blendWeather(deck, fair, 0.75f);
+    CHECK(back.cloudLayer2Enable == 1.0f && back.cloudLayer2BaseHeightMeters == deck.cloudLayer2BaseHeightMeters);
+    CHECK(blendWeather(deck, fair, 1.0f).cloudLayer2Enable == 0.0f);
     Settings s = base;
-    applyWeather(fog, s);
-    CHECK(s.cloudLayer2Enable && s.cloudLayer2DepthMeters == fog.cloudLayer2DepthMeters);
+    applyWeather(deck, s);
+    CHECK(s.cloudLayer2Enable && s.cloudLayer2DepthMeters == deck.cloudLayer2DepthMeters);
   }
 
   // Cirrus fades in where its preset puts it, and is off by default and in every other preset.
@@ -1326,10 +1719,10 @@ static void testWeather() {
   CHECK(blender.current().cloudCoverageMean == weatherPreset(WeatherPreset::Overcast, base).cloudCoverageMean);
 
   // Every field names a float Settings field or a colour component (the X-lists would not compile
-  // otherwise) and is listed once: 28 scalars, then air and aerosol tint RGB.
+  // otherwise) and is listed once: 32 scalars, then air, aerosol and fog tint RGB.
   size_t n = 0;
   const WeatherFieldInfo* f = weatherFields(n);
-  CHECK(n == 38 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[37].member == &WeatherSnapshot::aerosolTintB);
+  CHECK(n == 41 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[40].member == &WeatherSnapshot::fogTintB);
 }
 
 // Seeds: a configuration, weather and simulation state survive the trip; damage is rejected.
@@ -1447,10 +1840,13 @@ int main(int argc, char** argv) {
   testSeed();
   testCloudRandomStart();
   testGpuLifetime();
+  testHazeNoTlas();
+  testHazeRollWind();
   testWorldScaleInvariance();
   testGroundField();
   testGroundLevel();
   testGroundReset();
+  testGroundWorld(std::getenv("NUMOS_GROUND_REPORT") != nullptr);
   testMarchRate();
   testNightGain();
   testNightGains();
