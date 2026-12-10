@@ -232,7 +232,7 @@ NUMOS_SETTING(bool, flipUpAxis, false, "rtx.atmosphere.flipUpAxis", NUMOS_NO_MIN
 NUMOS_SETTING(bool, timeCycleEnable, false, "rtx.atmosphere.timeCycleEnable", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Moves the sun with a built-in clock instead of Sun Elevation and Sun Rotation. Use it for games without a day and night cycle of their own. While on, the clock controls the sun, and those two settings (and any values a game sends for them) are ignored.")
 NUMOS_SETTING(float, timeOfDayHours, 12.0f, "rtx.atmosphere.timeOfDayHours", 0.0f, 24.0f, 0,
-  "The time of day in hours, from 0 to 24. 12 is solar noon. Around an equinox, 6 is about sunrise and 18 about sunset. While the time cycle runs, this is the start time, and editing it moves the clock. While the cycle is off it still places the sun, so it works as a manual time-of-day control.")
+  "The time of day in hours, from 0 to 24. 12 is solar noon. Around an equinox, 6 is about sunrise and 18 about sunset. While the time cycle runs, this is the start time, and editing it moves the clock. While the cycle is off, Sun Elevation and Sun Rotation place the sun, and this time only sets the moon and stars.")
 NUMOS_SETTING(float, dayLengthMinutes, 24.0f, "rtx.atmosphere.dayLengthMinutes", 0.01f, NUMOS_NO_MAX, 0,
   "How many real minutes one full 24-hour day lasts while the time cycle runs. 24 gives one minute per in-game hour. Raise it for a slower day.")
 NUMOS_SETTING(float, latitudeDegrees, 45.0f, "rtx.atmosphere.latitudeDegrees", -90.0f, 90.0f, 0,
