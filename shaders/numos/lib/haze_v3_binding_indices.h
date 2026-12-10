@@ -5,7 +5,7 @@
 
 // Binding slots of the haze v3 passes (lib/haze_v3.slangh).
 
-// haze_v3_lit_medium: medium and unshadowed light per froxel.
+// haze_v3_lit_medium: medium and light per froxel; the sun takes the scene's visibility (HAZE_LIT_SUN_VISIBILITY).
 #define HAZE_LIT_ATMOSPHERE_ARGS         0
 #define HAZE_LIT_CAMERA                  1
 #define HAZE_LIT_LINEAR_VIEW_Z           2
@@ -23,6 +23,7 @@
 #define HAZE_LIT_VOLUMES                 14
 #define HAZE_LIT_SKY_VIEW_INPUT          15
 #define HAZE_LIT_CLOUD_SKY_INPUT         16
+#define HAZE_LIT_SUN_VISIBILITY          17
 
 // haze_v3_integrate: cumulative in-scatter and optical-depth residual per column.
 #define HAZE_INTEGRATE_ATMOSPHERE_ARGS   0

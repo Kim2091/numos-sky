@@ -492,6 +492,58 @@ static void testHazeNoTlas() {
   }
 }
 
+// The v3 haze with a scene TLAS: with Scene Shadows the froxel lighting pass traces the sun's visibility every
+// frame (sun only) and the lit medium reads it; the legacy integration still does not run. Without Scene Shadows
+// nothing is traced and the lit medium's sun stays unshadowed. Every binding is live and everything is released.
+static void testHazeSunShadow() {
+  for (int shadows = 0; shadows <= 1; ++shadows) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();  // host-owned linear view Z
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveSceneShadow = shadows != 0;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 1.0f / 60.0f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.hostUnitsPerMeter = 1.0f;
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      in.opaqueTlas = 999;
+      renderer.beginFrame(gpu, in);
+      renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    }
+    auto count = [&](PassId p) { return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p)); };
+    CHECK(count(PassId::haze_v3_lit_medium) == 4 && count(PassId::haze_v3_integrate) == 4);
+    CHECK(count(PassId::aerial_perspective_froxel_lighting_traced) == (shadows ? 4 : 0));
+    CHECK(count(PassId::aerial_perspective_tile_depth) == (shadows ? 4 : 0));
+    CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
+    CHECK(count(PassId::aerial_perspective_froxel_integrate) == 0);
+    CHECK(count(PassId::aerial_perspective_froxel_filter) == 0);
+    // The lit medium runs after the lighting pass of its frame.
+    if (shadows) {
+      const auto lit = std::find(gpu.passes.begin(), gpu.passes.end(), uint32_t(PassId::haze_v3_lit_medium));
+      const auto traced = std::find(gpu.passes.begin(), gpu.passes.end(),
+                                    uint32_t(PassId::aerial_perspective_froxel_lighting_traced));
+      CHECK(traced < lit);
+    }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+}
+
 // The rolling fog's wind offset (src/haze_roll.h): wrapped to the noise's period, it must stand for the same
 // fog as the unwrapped distance in every octave, and still move every frame after days of wind.
 static void testHazeRollWind() {
@@ -1782,6 +1834,7 @@ int main(int argc, char** argv) {
   testSeed();
   testGpuLifetime();
   testHazeNoTlas();
+  testHazeSunShadow();
   testHazeRollWind();
   testWorldScaleInvariance();
   testGroundField();

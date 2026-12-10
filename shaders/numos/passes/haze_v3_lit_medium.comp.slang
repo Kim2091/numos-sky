@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Haze v3, lit medium: per froxel, medium() and its light, every frame and without history.
-// It lights the medium with the unshadowed sun, the isotropic sky light and the local lights of the
-// froxel's cluster, each integrated in closed form over the froxel's view segment (lib/haze_v3_lights.slangh).
+// It lights the medium with the sun, the isotropic sky light and the local lights of the froxel's
+// cluster, each integrated in closed form over the froxel's view segment (lib/haze_v3_lights.slangh).
+// The sun takes the scene's visibility of it at the froxel (sunVisibility) while Scene Shadows traces
+// it; the sky and the local lights stay unshadowed by the scene.
 // A light the per-pixel glow takes over (the tile's glow list) is weighted 1 - w at the column's centre ray.
 //
 // One sample per froxel, at the centre of its slice along the column's centre ray. Its depth follows
@@ -69,6 +71,12 @@ SamplerState shapingSampler;
 layout(binding = HAZE_LIT_VOLUMES)
 StructuredBuffer<HazeFogVolume> hazeVolumes;
 
+// The scene's visibility of the sun per froxel, in A: the traced froxel lighting volume of this frame
+// (aerial_perspective_froxel_lighting, run sun-only under v3), on the same grid. Read only while
+// args.apSceneShadow is set, which the host clears when it did not trace this frame.
+layout(binding = HAZE_LIT_SUN_VISIBILITY)
+Texture3D<float4> sunVisibility;
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 froxel : SV_DispatchThreadID) {
@@ -100,7 +108,17 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   s_hazeSunColumnScale = rollLight.x;
   s_hazeLayerColumnScale = rollLight.y;
   const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
-  const HazeSun sun = hazeSunLightAt(m, args, transmittanceLutInput, lutSampler, cloudT);
+  HazeSun sun = hazeSunLightAt(m, args, transmittanceLutInput, lutSampler, cloudT);
+  // Scene shadow (Scene Shadows): trees, cliffs and roofs between the froxel and the sun take its beam
+  // and the light the fog has diffused from it, as the legacy near field does (apIntegrateSegment).
+  // Without it the forward lobe toward a low sun lit the air in deep shade like open air.
+  if (args.apSceneShadow != 0u) {
+    // A half-float history blended toward 1 at the slowest weight can stop just short of it (about
+    // 0.992 at 1/32), so the top percent is stretched to 1: fully lit air stays exactly as unshadowed.
+    const float visible = saturate(sunVisibility.Load(int4(froxel, 0)).a * (1.0f / 0.99f));
+    sun.beam *= visible;
+    sun.diffuse *= visible;
+  }
   const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
   vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
 
