@@ -333,7 +333,7 @@ changes.
 
 ## Cirrus
 
-Cirrus (`cloudCirrus*`, off by default) is not a third marched layer. It is too thin to have inner
+Cirrus (`cloudCirrus*`, on by default) is not a third marched layer. It is too thin to have inner
 structure worth marching and too finely streaked for a march's steps to resolve, so it is a textured
 sphere around the planet (`lib/cloud_cirrus.slangh`): one optical depth per direction, from a baked
 tiling map, lit by single scattering on a forward ice lobe, a floor for the higher orders, and the
