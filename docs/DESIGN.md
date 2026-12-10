@@ -171,7 +171,8 @@ number for a whole map.
   teleport) both apply at once.
 - *The level in force* follows the field only while the camera moves (half a true metre from where it last
   followed) or within 10 s of a cut, at most 4 true metres per second; standing still it is held, and a
-  re-measurement (a new `groundSmoothingMeters`, which discards the field) glides instead of jumping.
+  re-measurement (a new `groundSmoothingMeters`, which discards the field) glides instead of jumping. The level
+  used is never above the camera's feet (1.7 true metres below the camera).
 - *Interiors* (`FrameInputs::interior`): nothing is measured. The level is the floor the camera entered at
   (1.7 true metres below it), lowered as the camera goes down, so it is never above the camera. The field
   is discarded on leaving.

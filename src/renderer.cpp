@@ -3473,6 +3473,12 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
       groundYUp = m_groundOutputYUp;  // re-measuring after a reset: hold, do not fall back to the configured level
       measured = true;
     }
+    if (measured) {
+      // Never above the camera's feet: whatever the camera stands on is at or above the ground, and probes
+      // that only see roofs (a street hidden by the buildings around it) would otherwise lift the fog base
+      // over the camera.
+      groundYUp = std::min(groundYUp, anchorYUp.y - kGroundEyeHeightMeters * unitsPerMeter);
+    }
     if (m_inputs.opaqueTlas != 0) {
       dispatchGroundProbes(rec, renderToWorld, sigmaWorld);
     }
