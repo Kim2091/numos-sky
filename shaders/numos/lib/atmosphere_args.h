@@ -485,7 +485,7 @@ struct AtmosphereArgs {
   float hazeFogDiffusion;            // gain on the fog's diffuse sun and sky light (0: the orders' octaves only)
   uint  hazeRefLights;               // which lights the haze takes, in v3 and the reference (kHazeLights*)
   float hazeRollWispGaps;            // rolling fog: how far the wisps break into separate wisps with clear gaps (0-1)
-  uint  padHaze4;
+  uint  hazeFarSunShadow;            // 1: FrameOutputs::hazeFarSun holds this frame's sun visibility past the froxel range (haze_v3_far_sun)
   uint  padHaze5;
 
 };

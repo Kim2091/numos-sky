@@ -307,7 +307,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 46);
+  CHECK(passCount() == 47);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -532,6 +532,11 @@ static void testHazeSunShadow() {
     CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
     CHECK(count(PassId::aerial_perspective_froxel_integrate) == 0);
     CHECK(count(PassId::aerial_perspective_froxel_filter) == 0);
+    // The far field past the froxel range takes the scene's sun shadow from haze_v3_far_sun, published with
+    // its flag only on frames that wrote it.
+    CHECK(count(PassId::haze_v3_far_sun) == (shadows ? 4 : 0));
+    CHECK((renderer.outputs().hazeFarSun != 0) == (shadows != 0));
+    CHECK(renderer.outputs().args.hazeFarSunShadow == (shadows ? 1u : 0u));
     // The lit medium runs after the lighting pass of its frame.
     if (shadows) {
       const auto lit = std::find(gpu.passes.begin(), gpu.passes.end(), uint32_t(PassId::haze_v3_lit_medium));

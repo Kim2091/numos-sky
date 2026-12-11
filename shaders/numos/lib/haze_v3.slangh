@@ -17,6 +17,7 @@
 
 #include "numos/lib/aerial_perspective.slangh"
 #include "numos/lib/haze_v3_volume.h"
+#include "numos/lib/haze_v3_binding_indices.h"
 
 static const uint kHazeModeLegacy = 0u;
 static const uint kHazeModeV3 = 1u;
@@ -1282,13 +1283,14 @@ vec2 hazeFarCloudSpan(vec2 mean0, vec2 share0, vec2 mean1, vec2 share1) {
   return vec2(span.x > 1e-4f * share1.x ? mean.x : mean1.x, span.y > 1e-4f * share1.y ? mean.y : mean1.y);
 }
 
-// Fog in-scatter over [startWorld, endWorld] along a Y-up ray from the camera (the fog seen alone,
-// unshadowed by the scene), and its transmittance.
+// Fog in-scatter over [startWorld, endWorld] along a Y-up ray from the camera, and its transmittance.
+// sceneSun is the share of that fog the scene leaves in the sun (hazeFarSunVisibility; 1: the fog seen
+// alone, unshadowed by the scene). It scales the sun's beam and its diffused light, as the cloud shadow does.
 vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs args,
                 Texture2D<float4> transmittanceLut, Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut,
                 SamplerState lutSampler, Texture3D<float2> cloudShadowMap, SamplerState cloudSampler,
                 Texture3D<float4> farScatter, Texture3D<float4> farTransmittance, SamplerState farSampler,
-                out float fogT) {
+                float sceneSun, out float fogT) {
   const float tau = hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args);
   fogT = exp(-min(tau, 80.0f));
   const float opacity = 1.0f - fogT;
@@ -1334,11 +1336,93 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
       const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(km, args);
       cloudT = vec2(apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler));
     }
+    cloudT *= sceneSun;
     const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT.x, cloudT.y);
     const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler);
     sum += hazeFogSourcePerExtinction(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
   }
   return sum * (0.5f * opacity);
+}
+
+vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs args,
+                Texture2D<float4> transmittanceLut, Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut,
+                SamplerState lutSampler, Texture3D<float2> cloudShadowMap, SamplerState cloudSampler,
+                Texture3D<float4> farScatter, Texture3D<float4> farTransmittance, SamplerState farSampler,
+                out float fogT) {
+  return hazeFarFog(dirYUp, startWorld, endWorld, args, transmittanceLut, skyViewLut, cloudSkyLut, lutSampler,
+                    cloudShadowMap, cloudSampler, farScatter, farTransmittance, farSampler, 1.0f, fogT);
+}
+
+// ============================================================================
+// The sun's visibility past the froxel range (haze_v3_far_sun)
+// ============================================================================
+// The near field's froxels see the scene's shadow out to the froxel range. Past it the fog and the air are
+// the far field's, which knows nothing of the scene: a low sun behind a ridge or a mountain more than the
+// range away lit the air in front of its shaded face at full strength, and v3's uncapped forward lobe
+// (aerialPerspectiveMieAnisotropyMax is 1 under v3) drew it as a glow over the mountain.
+// haze_v3_far_sun traces, per froxel column, the sun's visibility at HAZE_FAR_SUN_SAMPLES points from the
+// range out to HAZE_FAR_SUN_SPAN times it, evenly in log distance, along the ray of the column's deepest
+// pixel (its air lies in front of every surface the pixel sees). Slice k of its volume holds, for the stretch
+// [b_k, b_k+1] of forward distance (b_k = hazeFarSunBoundary(k)):
+//   r: the visibility of its sample (slice HAZE_FAR_SUN_SAMPLES: the last sample's, for the stretch past b_K);
+//   g: the mean visibility over [b_0, b_k], by forward distance (1 for k = 0);
+//   b: the column's deepest surface, forward distance / froxel range (65000: the column sees the sky).
+// The composite (hazeFarSunVisibility) takes the mean over [b_0, the pixel's surface] from the columns
+// around the pixel whose deepest surface lies at the pixel's depth, so a ridge's pixels do not take the
+// sunlit air above it from the sky's columns beside them.
+
+static const uint kHazeFarSunSamples = HAZE_FAR_SUN_SAMPLES;
+static const float kHazeFarSunSpan = HAZE_FAR_SUN_SPAN;
+static const float kHazeFarSunNoSurface = 65000.0f;
+// A column stands for a pixel when its deepest surface lies within this factor of the pixel's depth.
+static const float kHazeFarSunDepthTolerance = 1.25f;
+
+// Forward distance (world units) of boundary j (0 to kHazeFarSunSamples) of the far-sun stretches.
+float hazeFarSunBoundary(float j, AtmosphereArgs args) {
+  return args.apFroxelRange * pow(kHazeFarSunSpan, j / float(kHazeFarSunSamples));
+}
+
+// The share of the far field's sun light the scene leaves to the air between the froxel range and a surface
+// at `forward` (forward distance, world units) through screenUV: 1 for a surface within the range, and
+// without the far-sun volume (args.hazeFarSunShadow 0).
+float hazeFarSunVisibility(AtmosphereArgs args, Texture3D<float4> farSun, vec2 screenUV, float forward) {
+  const float range = args.apFroxelRange;
+  if (args.hazeFarSunShadow == 0u || !(forward > range) || !(range > 0.0f)) {
+    return 1.0f;
+  }
+  const float n = float(kHazeFarSunSamples);
+  const float k = min(floor(log(forward / range) / log(kHazeFarSunSpan) * n), n);
+  const float lo = hazeFarSunBoundary(k, args);
+  const float depth = forward / range;
+  const vec2 grid = vec2(max(args.apFroxelSizeX, 1u), max(args.apFroxelSizeY, 1u));
+  const vec2 g = screenUV * grid - 0.5f;
+  const vec2 center = round(g);
+  const float tolerance = log(kHazeFarSunDepthTolerance);
+  float sum = 0.0f;
+  float weightSum = 0.0f;
+  float best = 1.0f;
+  float bestError = 1e30f;
+  for (int dy = -1; dy <= 1; ++dy) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      const vec2 column = center + vec2(float(dx), float(dy));
+      if (any(column < vec2(0.0f)) || any(column >= grid)) {
+        continue;
+      }
+      const vec4 s = farSun.Load(int4(int2(column), int(k), 0));
+      // The mean over [b_0, lo], then this stretch's sample out to the surface.
+      const float v = saturate((s.g * (lo - range) + s.r * (forward - lo)) / (forward - range));
+      const float error = abs(log(max(s.b, 1e-3f) / depth));
+      if (error < bestError) {
+        bestError = error;
+        best = v;
+      }
+      const vec2 d = abs(column - g);
+      const float w = max(1.5f - d.x, 0.0f) * max(1.5f - d.y, 0.0f) * (error <= tolerance ? 1.0f : 0.0f);
+      sum += w * v;
+      weightSum += w;
+    }
+  }
+  return weightSum > 1e-6f ? sum / weightSum : best;
 }
 
 // ============================================================================

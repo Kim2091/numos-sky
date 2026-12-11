@@ -265,6 +265,10 @@ struct FrameOutputs {
   // in-scatter over the near field in rgb and the frames summed in a. 0 outside the reference mode.
   // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh).
   GpuHandle hazeReference = 0;
+  // Haze v3 with Scene Shadows and a TLAS (Texture3D, RGBA16F, froxel columns x (HAZE_FAR_SUN_SAMPLES + 1)):
+  // the sun's visibility of the air past the froxel range, which numosApplyHaze's hazeFarSun takes. 0, with
+  // args.hazeFarSunShadow 0, when this frame's dispatchPostDepth did not write it.
+  GpuHandle hazeFarSun = 0;
   // The light shaping atlas the haze reads (FrameInputs::lightShapingAtlas, or a 1x1 white stand-in), for
   // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
   GpuHandle hazeShapingAtlas = 0;

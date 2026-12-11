@@ -25,6 +25,18 @@
 #define HAZE_LIT_CLOUD_SKY_INPUT         16
 #define HAZE_LIT_SUN_VISIBILITY          17
 
+// haze_v3_far_sun: the sun's visibility of the air past the froxel range, per froxel column.
+#define HAZE_FAR_SUN_ATMOSPHERE_ARGS         0
+#define HAZE_FAR_SUN_CAMERA                  1
+#define HAZE_FAR_SUN_LINEAR_VIEW_Z           2
+#define HAZE_FAR_SUN_SURFACE_ARGS            3
+#define HAZE_FAR_SUN_ACCELERATION_STRUCTURE  4
+#define HAZE_FAR_SUN_OUTPUT                  5
+// Samples per column, at forward distances from the froxel range to HAZE_FAR_SUN_SPAN times it, evenly in
+// log distance. The volume holds one more slice: the column's mean past the last boundary.
+#define HAZE_FAR_SUN_SAMPLES                 16
+#define HAZE_FAR_SUN_SPAN                    32.0f
+
 // haze_v3_integrate: cumulative in-scatter and optical-depth residual per column.
 #define HAZE_INTEGRATE_ATMOSPHERE_ARGS   0
 #define HAZE_INTEGRATE_CAMERA            1

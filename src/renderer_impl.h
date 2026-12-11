@@ -201,6 +201,7 @@ struct Renderer::Impl {
   void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
   void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
                       bool sunShadow);
+  void dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
@@ -333,6 +334,10 @@ struct Renderer::Impl {
   // allocated with their final shapes and hold their "off" values until their phase writes them.
   Texture  m_hazeLitMedium;
   Texture  m_hazeIntegrated;
+  // The sun's visibility past the froxel range per froxel column (haze_v3_far_sun), and whether this frame's
+  // dispatchPostDepth wrote it (FrameOutputs::hazeFarSun, AtmosphereArgs::hazeFarSunShadow).
+  Texture  m_hazeFarSun;
+  bool     m_hazeFarSunValid = false;
   Texture  m_hazeSunShadow[2];     // R16F, cleared to 1 (unshadowed)
   Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
   Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0
