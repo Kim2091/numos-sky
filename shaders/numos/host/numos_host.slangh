@@ -754,6 +754,43 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
 #endif
 }
 
+// The scene's visibility of the sun (x) and the sky (y) at a surface pixel's froxel: the air in front of the
+// surface at `viewDistance` (world units along the pixel's ray), from FrameOutputs::apFroxelAux (A the sun's,
+// R the sky's) while args.hazeSkyShadow says this frame traced them. 1 where nothing was traced, and past the
+// froxel range. For the haze along a secondary ray that leaves that surface (numosHazeSegment's visibility
+// overload): a mirror in a room reflects the room's dark haze, not the open air's.
+vec2 numosHazeSurfaceVisibility(Camera camera, AtmosphereArgs args, Texture3D<float4> apFroxelAux, SamplerState apSampler,
+                                uint2 pixelCoordinate, float viewDistance)
+{
+  if (args.hazeSkyShadow == 0u)
+  {
+    return vec2(1.0f);
+  }
+  const vec2 screenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
+  const CameraDirections ray = cameraScreenUVToDirection(camera, screenUV, false);
+  const float forward = max(viewDistance, 0.0f) * max(abs(ray.viewDirection.z), 1e-6f);
+  if (!(forward < args.apFroxelRange))
+  {
+    return vec2(1.0f);
+  }
+  const vec4 aux = apFroxelAux.SampleLevel(apSampler, vec3(screenUV, apFroxelSliceCoordBefore(forward, forward, args)), 0);
+  // Stretched as the lit medium stretches them, so open air stays exactly unshadowed.
+  return saturate(vec2(aux.a, aux.r) * (1.0f / 0.99f));
+}
+
+// numosHazeSegment with the scene's visibility of the sun (x) and the sky (y) at the segment's origin
+// (numosHazeSurfaceVisibility), which scales their light along the whole segment.
+vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, float lengthWorld, uint nodes,
+                      bool includeAir, vec2 visibility, out vec3 transmittance)
+{
+  s_hazeSegmentSunVisibility = visibility.x;
+  s_hazeSegmentSkyVisibility = visibility.y;
+  const vec3 inScatter = numosHazeSegment(args, originWorld, dirWorld, lengthWorld, nodes, includeAir, transmittance);
+  s_hazeSegmentSunVisibility = 1.0f;
+  s_hazeSegmentSkyVisibility = 1.0f;
+  return inScatter;
+}
+
 // `glow` is the per-pixel glow of the local lights (hazeGlow) over the near field: it adds to the froxel
 // in-scatter, and the reference replaces both.
 // `hazeFarSun` is FrameOutputs::hazeFarSun, read when farSunBound is set: past the froxel range the sun light
@@ -972,6 +1009,24 @@ void numosApplyHaze(
                                                 saturate(cloudOverPixel.a), v3NearInScatter);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter,
                 airTransmittance);
+  // The visibility debug views (rtx.atmosphere.aerialPerspectiveDebugView 1, 2, 6 and 7) under v3: the
+  // froxels' traced sun and sky visibility. A sealed space shows none, a frame that traced nothing all.
+  const uint view = args.apDebugView;
+  if (froxelAuxBound && (view == kApDebugViewSunVisibility || view == kApDebugViewSkyVisibility
+                         || view == kApDebugViewSunVisibilityNear || view == kApDebugViewSkyVisibilityNear))
+  {
+    vec3 color;
+    if (args.hazeSkyShadow != 0u || apDebugLegend(view, screenUV, color))
+    {
+      color = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss, viewDistance,
+                               airInScatter, airTransmittance);
+    }
+    else
+    {
+      color = apDebugVisibilityColor(args.hazeSealed != 0u ? 0.0f : 1.0f);
+    }
+    radianceOutput = color * args.apDebugRadianceScale;
+  }
 }
 
 // With the far-sun volume and the froxel aux volume (the full set; Remix's sky composite).

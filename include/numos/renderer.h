@@ -149,8 +149,23 @@ struct FrameInputs {
 
   // The camera is inside an interior cell (a room with no sky of its own). The host may keep its last exterior
   // weather indoors so leaving does not flash; with this set NUMOS still drops what has no place indoors:
-  // cloud layer 2, a ground-hugging deck that would sit inside the room.
+  // cloud layer 2, a ground-hugging deck that would sit inside the room. The v3 haze takes the interior's own
+  // fog (Interior Fog Visibility, or hostFogVisibilityMeters) instead of the exterior's height fog and freezes
+  // the ground level. It does NOT drop the sun or the sky: rooms have windows, and the scene's visibility of the
+  // sun and sky (Scene Shadows) keeps their light where it comes in. Only `sealed`, or a frame with nothing to
+  // measure that visibility by (no opaqueTlas, or Scene Shadows off), takes them out of the haze.
   bool     interior = false;
+  // With `interior`: the host has checked that this interior lets no daylight in (no open window, door or
+  // hole to the outside). The haze then takes no sun or sky light in it, whatever the scene's rays find through
+  // gaps in the walls or geometry the host left out. Leave it false when unsure: a false "sealed" darkens a lit
+  // room, a missing one only costs the measurement's own leaks.
+  bool     sealed = false;
+  // A fog the host's game draws (Remix: the D3D9 fixed-function fog), as a visibility in meters (contrast down
+  // to 2 %), 0 for none, and its colour (linear, 0-1). The v3 haze's fog is at least this dense: outdoors at the
+  // fog's base max(Fog Visibility, this), in an interior max(Interior Fog Visibility, this); its tint follows
+  // the denser of the two. The host smooths it; NUMOS takes it as given.
+  float    hostFogVisibilityMeters = 0.0f;
+  Vector3  hostFogColor = Vector3(1.0f, 1.0f, 1.0f);
 
   // Camera. `camera` is the shader constant block NUMOS binds; makeCamera() builds one from plain
   // matrices for hosts that have no such struct. Positions are in render space (world units).

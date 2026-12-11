@@ -148,6 +148,36 @@ float apSurfaceForward(Texture2D<float> linearViewZ, ApSurfaceArgs s, vec2 scree
   return apSurfaceDepthValid(z, s) ? z : kApNoSurface;
 }
 
+// The deepest (x) and the nearest (y) visible surface over a froxel column's screen tile. x is
+// kApNoSurface if any of its pixels sees the sky, y only if all of them do (both without depth). Past x
+// no pixel of the tile looks, so nothing there is used; past y some pixel of the tile looks at a surface
+// in front, so a froxel of the column there is partly hidden.
+vec2 apTileSurfaceRange(Texture2D<float> linearViewZ, ApSurfaceArgs s, uint2 column, AtmosphereArgs args) {
+  if (!(s.params.x > 0.5f)) {
+    return vec2(kApNoSurface);
+  }
+  uint width, height;
+  linearViewZ.GetDimensions(width, height);
+  const uint2 size = uint2(width, height);
+  const uint2 grid = max(uint2(args.apFroxelSizeX, args.apFroxelSizeY), uint2(1u));
+  const uint2 first = min(column * size / grid, size - 1u);
+  const uint2 last = clamp(((column + 1u) * size + grid - 1u) / grid, first + 1u, size);
+  float deepest = 0.0f;
+  float nearest = kApNoSurface;
+  for (uint y = first.y; y < last.y; ++y) {
+    for (uint x = first.x; x < last.x; ++x) {
+      const float z = abs(linearViewZ.Load(int3(x, y, 0)));
+      if (!apSurfaceDepthValid(z, s)) {
+        deepest = kApNoSurface;
+      } else {
+        deepest = max(deepest, z);
+        nearest = min(nearest, z);
+      }
+    }
+  }
+  return vec2(deepest, nearest);
+}
+
 // The deepest visible surface over a froxel column's screen tile; kApNoSurface if any of its pixels
 // sees the sky (or without depth). Past it no pixel of the tile looks, so nothing there is used.
 float apTileSurfaceForward(Texture2D<float> linearViewZ, ApSurfaceArgs s, uint2 column, AtmosphereArgs args) {
