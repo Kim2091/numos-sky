@@ -207,6 +207,21 @@ One participating medium, evaluated identically by both volumes:
     holds the haze mode, so legacy never inherits v3's untraced sky visibility. Until 2026-12-10 v3's
     near field ignored the scene entirely: a low sun behind trees or a cliff lit the air in front of
     them like open air (a sun glow over shadowed foliage, no shafts).
+    Past the froxel range v3 also traces the sun for its far field (`haze_v3_far_sun`, after the v3
+    passes): per froxel column, 16 sun rays from points spread evenly in log forward distance between
+    the range and 32 times it, along the ray of the column's deepest pixel and kept in front of its
+    surface, so every point is air the camera sees. A column whose deepest surface lies within the
+    range traces nothing. The volume (`FrameOutputs::hazeFarSun`, `AtmosphereArgs::hazeFarSunShadow`)
+    holds each sample's visibility and the running mean before it; the composite
+    (`hazeFarSunVisibility`) takes the mean between the range and a surface pixel's depth from the
+    3x3 columns around it whose deepest surface lies within 25 % of that depth (the column nearest
+    in depth when none does), so a ridge's pixels never take the sunlit air above it from the sky's
+    columns. It scales the far fog's sun beam and diffused light (`hazeFarFog`'s `sceneSun`) and
+    the sun's share of the far air (`apFarAirVisibility`); sky pixels, clouds and a visibility of 1
+    are unchanged. Until 2026-12-10 a low sun behind a ridge more than the range away lit the air in
+    front of its shaded face at full strength, and v3's uncapped forward lobe drew it as a glow over
+    the mountain. Legacy keeps its own answer for that air (`aerialPerspectiveFarCarryVisibility`,
+    and its forward lobe capped at `aerialPerspectiveMieAnisotropyMax`).
   * What is stored is lighting only, never the medium: sun visibility (scene only), sky
     visibility, and local-light in-scatter per unit scattering coefficient. Cloud shadow, sun
     transmittance, phase and density are smooth and analytic, so they are recomputed every frame

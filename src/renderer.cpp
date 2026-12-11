@@ -2491,6 +2491,7 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
 // visible surface in `linearViewZ` (docs/aerial-perspective-v2.md 4.2.2). Without depth (0) they run
 // as before, unclamped.
 void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ) {
+  m_hazeFarSunValid = false;
   if (!m_apNearPending) {
     return;
   }
@@ -2620,6 +2621,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     m_apHistoryValid = true;
     m_apLastFrame = m_apNearFrame;
     dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, true);
+    dispatchHazeFarSun(rec, depth, surfaceArgs);
     return;
   }
 
@@ -2718,6 +2720,30 @@ void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid
       replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Reference Probe Readback", BufferUsage::Readback, bytes));
     }
   }
+}
+
+// Haze v3 with Scene Shadows and a TLAS: the sun's visibility of the air past the froxel range, per froxel
+// column (haze_v3_far_sun, lib/haze_v3.slangh). The composite scales the far fog's and the far air's sun light
+// by it (hazeFarSunVisibility), so a low sun behind a ridge beyond the range no longer lights the air in front
+// of the ridge's shaded face.
+void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]) {
+  const ApGrid grid = m_apNearGrid;
+  const Texture& t = m_hazeFarSun;
+  if (!(t.isValid() && t.desc.width == grid.x && t.desc.height == grid.y)) {
+    replaceTexture(rec, m_hazeFarSun, createTexture(rec, "Haze v3 Far Sun", TextureType::Tex3D,
+      Format::RGBA16Float, grid.x, grid.y, HAZE_FAR_SUN_SAMPLES + 1u, 1));
+  }
+  GpuZone inner(rec.gpu(), "Haze v3 Far Sun");
+  rec.bindConstants(HAZE_FAR_SUN_ATMOSPHERE_ARGS, &m_apNearArgs, sizeof(AtmosphereArgs));
+  rec.bindConstants(HAZE_FAR_SUN_CAMERA, &m_inputs.camera, sizeof(Camera));
+  rec.bindTexture(HAZE_FAR_SUN_LINEAR_VIEW_Z, depth);
+  rec.bindConstants(HAZE_FAR_SUN_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
+  rec.bindAccelerationStructure(HAZE_FAR_SUN_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
+  rec.bindTexture(HAZE_FAR_SUN_OUTPUT, m_hazeFarSun);
+  rec.setPass(PassId::haze_v3_far_sun);
+  rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
+  rec.barrier();
+  m_hazeFarSunValid = true;
 }
 
 // Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
@@ -4890,6 +4916,9 @@ void Renderer::Impl::publishOutputs() {
   const bool hazeV3 = o.args.apHazeMode != 0u && m_hazeIntegrated.isValid();
   o.apNearScatter = hazeV3 ? m_hazeIntegrated.handle : m_apNearScatter.handle;
   o.hazeReference = o.args.apHazeMode == 2u && m_hazeRefAccumulation.isValid() ? m_hazeRefAccumulation.handle : 0;
+  const bool farSun = hazeV3 && m_hazeFarSunValid && m_hazeFarSun.isValid();
+  o.hazeFarSun = farSun ? m_hazeFarSun.handle : 0;
+  o.args.hazeFarSunShadow = farSun ? 1u : 0u;
   o.hazeShapingAtlas = hazeShapingAtlas();
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
