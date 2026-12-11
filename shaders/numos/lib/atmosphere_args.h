@@ -486,7 +486,7 @@ struct AtmosphereArgs {
   uint  hazeRefLights;               // which lights the haze takes, in v3 and the reference (kHazeLights*)
   float hazeRollWispGaps;            // rolling fog: how far the wisps break into separate wisps with clear gaps (0-1)
   uint  hazeFarSunShadow;            // 1: FrameOutputs::hazeFarSun holds this frame's sun visibility past the froxel range (haze_v3_far_sun)
-  uint  padHaze5;
+  uint  hazeLocalShadow;             // 1: FrameOutputs::apFroxelAux B holds this frame's traced local-light visibility (haze v3, Local Light Shadows)
 
 };
 

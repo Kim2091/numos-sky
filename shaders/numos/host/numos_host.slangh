@@ -919,6 +919,9 @@ NumosAirComposite numosEvaluateHaze(
 // near field's in-scatter at the pixel even when the reference replaced it, for the error view.
 // hazeFarSun is FrameOutputs::hazeFarSun (bind any 3D texture when there is none: args.hazeFarSunShadow is
 // then 0 and it is not read). The overload without it leaves the air past the froxel range unshadowed.
+// apFroxelAux is FrameOutputs::apFroxelAux, whose B the per-pixel lamp glow takes as the scene's shadowing of
+// the local lights while args.hazeLocalShadow is set (Local Light Shadows). The overloads without it leave the
+// glow unshadowed (the froxels' own local light is shadowed either way).
 void numosApplyHaze(
   Camera camera,
   AtmosphereArgs args,
@@ -930,6 +933,8 @@ void numosApplyHaze(
   Texture3D<float4> apFarTransmittance,
   Texture3D<float4> hazeFarSun,
   bool farSunBound,
+  Texture3D<float4> apFroxelAux,
+  bool froxelAuxBound,
   SamplerState apSampler,
   StructuredBuffer<AerialPerspectiveLight> apLights,
   StructuredBuffer<uint> apLightClusters,
@@ -958,8 +963,8 @@ void numosApplyHaze(
   const float rangeDistance = args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
   const vec3 dirWorld = normalize(ray.worldDirection);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
-  const vec3 glow = hazeGlow(apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeIntegrated, apSampler,
-                             args, screenUV, dirWorld, dirYUp, max(abs(ray.viewDirection.z), 1e-6f),
+  const vec3 glow = hazeGlow(apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeIntegrated,
+                             apFroxelAux, froxelAuxBound && args.hazeLocalShadow != 0u, apSampler, args, screenUV, dirWorld, dirYUp, max(abs(ray.viewDirection.z), 1e-6f),
                              primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
   const NumosAirComposite c = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, useReference,
                                                 apFarScatter, apFarTransmittance, apSampler, hazeFarSun, farSunBound,
@@ -967,6 +972,40 @@ void numosApplyHaze(
                                                 saturate(cloudOverPixel.a), v3NearInScatter);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter,
                 airTransmittance);
+}
+
+// With the far-sun volume and the froxel aux volume (the full set; Remix's sky composite).
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> hazeFarSun,
+  Texture3D<float4> apFroxelAux,
+  SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  numosApplyHaze(camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter,
+                 apFarTransmittance, hazeFarSun, true, apFroxelAux, true, apSampler, apLights, apLightClusters,
+                 hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+                 radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
 }
 
 void numosApplyHaze(
@@ -996,8 +1035,8 @@ void numosApplyHaze(
   out vec3 v3NearInScatter)
 {
   numosApplyHaze(camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter,
-                 apFarTransmittance, hazeFarSun, true, apSampler, apLights, apLightClusters, hazeShapingAtlas,
-                 hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation, radianceThroughput,
+                 apFarTransmittance, hazeFarSun, true, hazeIntegrated, false, apSampler, apLights, apLightClusters,
+                 hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation, radianceThroughput,
                  cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
 }
 
@@ -1027,8 +1066,8 @@ void numosApplyHaze(
   out vec3 v3NearInScatter)
 {
   numosApplyHaze(camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter,
-                 apFarTransmittance, hazeIntegrated, false, apSampler, apLights, apLightClusters, hazeShapingAtlas,
-                 hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation, radianceThroughput,
+                 apFarTransmittance, hazeIntegrated, false, hazeIntegrated, false, apSampler, apLights, apLightClusters,
+                 hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation, radianceThroughput,
                  cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
 }
 

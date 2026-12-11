@@ -5,7 +5,8 @@
 // It lights the medium with the sun, the isotropic sky light and the local lights of the froxel's
 // cluster, each integrated in closed form over the froxel's view segment (lib/haze_v3_lights.slangh).
 // The sun takes the scene's visibility of it at the froxel (sunVisibility) while Scene Shadows traces
-// it; the sky and the local lights stay unshadowed by the scene.
+// it, and the local lights take the froxel's local-light visibility (localVisibility) while Local Light
+// Shadows traces it; the sky stays unshadowed by the scene.
 // A light the per-pixel glow takes over (the tile's glow list) is weighted 1 - w at the column's centre ray.
 //
 // One sample per froxel, at the centre of its slice along the column's centre ray. Its depth follows
@@ -76,6 +77,14 @@ StructuredBuffer<HazeFogVolume> hazeVolumes;
 // args.apSceneShadow is set, which the host clears when it did not trace this frame.
 layout(binding = HAZE_LIT_SUN_VISIBILITY)
 Texture3D<float4> sunVisibility;
+
+// The scene's visibility of the froxel's local lights, in B: the share of the cluster's unshadowed light
+// (weighted by each light's brightness at the froxel) that its shadow rays found unblocked, one ray a frame
+// over the froxel's history (aerial_perspective_froxel_lighting), after the local-light visibility filter.
+// The composite's per-pixel glow reads the same volume. Read only while args.apLocalLightShadows is set,
+// which the host clears when it did not trace this frame.
+layout(binding = HAZE_LIT_LOCAL_VISIBILITY)
+Texture3D<float4> localVisibility;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -149,6 +158,12 @@ void main(uint3 froxel : SV_DispatchThreadID) {
         local += weight * hazeLightSegment(light, args.cameraPosition, dirWorld, a, b, m, args.hazeLightTaps, footprint,
                                            shapingAtlas, shapingSampler, args);
       }
+    }
+    // Local Light Shadows: walls, floors and furniture between the froxel and its lamps take their light, as
+    // in the legacy near field. One visibility for the cluster, weighted by the lights' brightness, so the
+    // sum stays exact when the lights' shares match the weights the lighting pass picked them by.
+    if (args.apLocalLightShadows != 0u) {
+      local *= saturate(localVisibility.Load(int4(froxel, 0)).b);
     }
     // The slice's mean source: what the integration multiplies by the slice's optical depth.
     source += local / max(numosWorldToAirKm(b - a, args), 1e-9f);

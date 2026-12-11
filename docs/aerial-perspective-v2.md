@@ -200,10 +200,11 @@ One participating medium, evaluated identically by both volumes:
     nothing; it now writes 1, and the flag is part of the history key, so a toggle resets the grid.
   * **Haze v3** (`hazeMode` 1 and 2) runs this pass too while Scene Shadows is on and the host has a
     TLAS, for the sun alone (`ApLightingArgs::sunOnly`): the tile depth (and the hidden depth), then
-    the lighting pass with the sun ray every frame, no sky ray and no local lights. The v3 lit medium
+    the lighting pass with the sun ray every frame, no sky ray, and no local lights unless Local
+    Light Shadows traces them (below). The v3 lit medium
     (`haze_v3_lit_medium`, binding `HAZE_LIT_SUN_VISIBILITY`) multiplies the sun's beam and its
     diffused light by the froxel's sun visibility, the top percent stretched to 1 so open air stays
-    exactly unshadowed. The integration, the filter and the composite are v3's own. The history key
+    exactly unshadowed. The integration and the composite are v3's own. The history key
     holds the haze mode, so legacy never inherits v3's untraced sky visibility. Until 2026-12-10 v3's
     near field ignored the scene entirely: a low sun behind trees or a cliff lit the air in front of
     them like open air (a sun glow over shadowed foliage, no shafts).
@@ -222,6 +223,23 @@ One participating medium, evaluated identically by both volumes:
     front of its shaded face at full strength, and v3's uncapped forward lobe drew it as a glow over
     the mountain. Legacy keeps its own answer for that air (`aerialPerspectiveFarCarryVisibility`,
     and its forward lobe capped at `aerialPerspectiveMieAnisotropyMax`).
+    With Local Light Shadows (`aerialPerspectiveLocalLightShadows`, on by default), local lights in the
+    view (`apLocalLightCount` > 0) and a TLAS, v3 runs the same tile depth and lighting pass for its lamps
+    too, with or without Scene Shadows: one light of the froxel's cluster picked by its unshadowed
+    luminance and one shadow ray toward it, exactly as legacy, into aux B (the luminance-weighted share
+    of the cluster's light that reaches the froxel). The local-light visibility filter
+    (`aerialPerspectiveLocalLightFilterRadius`) then runs as for legacy. The v3 lit medium (binding
+    `HAZE_LIT_LOCAL_VISIBILITY`) multiplies the cluster's closed-form local in-scatter by the filtered
+    B, and the composite's per-pixel glow (`hazeGlow`) multiplies each light's glow by B where the ray
+    passes closest to the light (legacy's `apLocalLightAirlight` reads B per tap; one read per light
+    keeps `composite_sky_provider_haze_check` from compiling 16 s longer) (`FrameOutputs::apFroxelAux`, flag `AtmosphereArgs::hazeLocalShadow`;
+    `numosApplyHaze` takes the aux volume in its full overload). The RGB local in-scatter that the
+    lighting pass still writes is legacy's and v3 never reads it. The host's light injection stays off
+    under v3. One visibility per froxel for the whole cluster is exact when the lights' shares in v3's
+    closed form match the luminance weights of the pick; legacy makes the same approximation. Until
+    2026-12-11 v3 lit the haze with its lamps unshadowed: a lamp behind a wall glowed in the air on the
+    other side, and doorways cast no light shafts. Without the option, without lamps or without a TLAS
+    v3's local light is unshadowed, as before.
   * What is stored is lighting only, never the medium: sun visibility (scene only), sky
     visibility, and local-light in-scatter per unit scattering coefficient. Cloud shadow, sun
     transmittance, phase and density are smooth and analytic, so they are recomputed every frame

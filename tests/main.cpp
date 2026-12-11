@@ -21,6 +21,7 @@
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/ground_probe.h"
 #include "numos/lib/atmosphere_args.h"
+#include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/log.h"
 #include "numos/renderer.h"
 #include "numos/seed.h"
@@ -327,6 +328,7 @@ public:
   size_t created = 0;
   size_t dispatches = 0;
   std::vector<uint32_t> passes;  // every dispatch's pass, in order
+  GpuHandle litLocalVisibility = 0;  // what the last haze_v3_lit_medium bound at HAZE_LIT_LOCAL_VISIBILITY
   static constexpr GpuHandle kRing = 1;  // the host's constant ring, not NUMOS's to destroy
 
   bool known(GpuHandle h) const { return h == 0 || h == kRing || live.count(h) != 0; }
@@ -350,6 +352,9 @@ public:
       CHECK(d.bindings[i].slot == passInfo(d.pass).bindings[i].slot);
       if (d.bindings[i].kind != BindingKind::AccelerationStructure) {
         CHECK(known(d.bindings[i].resource) && known(d.bindings[i].sampler));
+      }
+      if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_LOCAL_VISIBILITY) {
+        litLocalVisibility = d.bindings[i].resource;
       }
     }
   }
@@ -543,6 +548,80 @@ static void testHazeSunShadow() {
       const auto traced = std::find(gpu.passes.begin(), gpu.passes.end(),
                                     uint32_t(PassId::aerial_perspective_froxel_lighting_traced));
       CHECK(traced < lit);
+    }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+}
+
+// The v3 haze with local lights and a scene TLAS: with Local Light Shadows the froxel lighting pass traces one
+// shadow ray per froxel toward a light of its cluster (with or without Scene Shadows), the local-light
+// visibility filter runs, the lit medium reads the filtered aux volume the composite's glow also gets
+// (FrameOutputs::apFroxelAux) and the flag says so. Without lamps or without the option nothing is traced for
+// them and the flag stays 0. The sun's far-field pass stays tied to Scene Shadows alone.
+static void testHazeLocalShadow() {
+  struct Case { bool sun, local, lamps; };
+  const Case cases[] = {
+    { false, true, true }, { true, true, true }, { true, false, true }, { false, true, false }, { false, false, true },
+  };
+  for (const Case& c : cases) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();  // host-owned linear view Z
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveSceneShadow = c.sun;
+    s.aerialPerspectiveLocalLightShadows = c.local;
+    s.aerialPerspectiveLocalLights = true;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    LocalLight lamp;
+    lamp.type = LocalLight::Type::Sphere;
+    lamp.position = Vector3(0.0f, 2.0f, 20.0f);
+    lamp.radiance = Vector3(5e4f, 4e4f, 3e4f);
+    lamp.radius = 0.2f;
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 1.0f / 60.0f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.hostUnitsPerMeter = 1.0f;
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      in.opaqueTlas = 999;
+      in.localLights = c.lamps ? &lamp : nullptr;
+      in.localLightCount = c.lamps ? 1u : 0u;
+      renderer.beginFrame(gpu, in);
+      renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    }
+    const bool localTraced = c.local && c.lamps;
+    const bool traced = c.sun || localTraced;
+    auto count = [&](PassId p) { return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p)); };
+    CHECK(renderer.outputs().args.apLocalLightCount == (c.lamps ? 1u : 0u));
+    CHECK(count(PassId::haze_v3_lit_medium) == 4 && count(PassId::haze_v3_integrate) == 4);
+    CHECK(count(PassId::aerial_perspective_froxel_lighting_traced) == (traced ? 4 : 0));
+    CHECK(count(PassId::aerial_perspective_tile_depth) == (traced ? 4 : 0));
+    CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
+    CHECK(count(PassId::aerial_perspective_froxel_integrate) == 0);
+    CHECK(count(PassId::aerial_perspective_froxel_filter) == (localTraced ? 4 : 0));
+    CHECK(count(PassId::haze_v3_far_sun) == (c.sun ? 4 : 0));
+    CHECK(renderer.outputs().args.hazeFarSunShadow == (c.sun ? 1u : 0u));
+    CHECK(renderer.outputs().args.hazeLocalShadow == (localTraced ? 1u : 0u));
+    // The lit medium and the composite's glow read the same (filtered) local-light visibility.
+    CHECK(gpu.litLocalVisibility != 0 && gpu.litLocalVisibility == renderer.outputs().apFroxelAux);
+    if (localTraced) {
+      const auto lit = std::find(gpu.passes.begin(), gpu.passes.end(), uint32_t(PassId::haze_v3_lit_medium));
+      const auto filter = std::find(gpu.passes.begin(), gpu.passes.end(),
+                                    uint32_t(PassId::aerial_perspective_froxel_filter));
+      CHECK(filter < lit);
     }
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
@@ -782,7 +861,7 @@ static void testWorldScaleInvariance() {
     offsetof(AtmosphereArgs, apStartDistance), offsetof(AtmosphereArgs, hazeRollFadeStart),
   };
   // Up to the last member: the bytes after it are the struct's tail padding, which holds no value.
-  const size_t end = offsetof(AtmosphereArgs, padHaze5) + sizeof(uint32_t);
+  const size_t end = offsetof(AtmosphereArgs, hazeLocalShadow) + sizeof(uint32_t);
   const uint8_t* a = reinterpret_cast<const uint8_t*>(&full.args);
   const uint8_t* b = reinterpret_cast<const uint8_t*>(&small.args);
   size_t mismatches = 0;
@@ -1899,6 +1978,7 @@ int main(int argc, char** argv) {
   testGpuLifetime();
   testHazeNoTlas();
   testHazeSunShadow();
+  testHazeLocalShadow();
   testHazeRollWind();
   testWorldScaleInvariance();
   testGroundField();

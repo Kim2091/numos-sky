@@ -100,7 +100,7 @@ NUMOS_SETTING(bool, aerialPerspectiveLocalLightWindow, false, "rtx.atmosphere.ae
 NUMOS_SETTING(float, aerialPerspectiveLocalLightIntensity, 1.0f, "rtx.atmosphere.aerialPerspectiveLocalLightIntensity", 0.0f, 100.0f, 0,
   "A gain on the glow of local lights in the haze. 1 is physical. Raise it when a game's lights are authored dimmer than the haze that looks right at a distance.")
 NUMOS_SETTING(bool, aerialPerspectiveLocalLightShadows, true, "rtx.atmosphere.aerialPerspectiveLocalLightShadows", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
-  "Traces a shadow ray from each froxel toward the local light it sampled. Without it, a lamp lights the fog on both sides of the wall it stands behind. With it, light through a doorway casts a real shaft. Needs ray-traced scene geometry.")
+  "Traces a shadow ray from each froxel toward the local light it sampled. Without it, a lamp lights the fog on both sides of the wall it stands behind. With it, light through a doorway casts a real shaft. Needs ray-traced scene geometry. Also applies to the v3 haze (rtx.atmosphere.hazeMode 1 and 2): walls, floors and furniture block a lamp's light in the haze and in the glow around it, as in Legacy. Costs one ray a frame for each froxel a lamp reaches.")
 NUMOS_SETTING(int32_t, aerialPerspectiveLocalLightMaxCount, 256, "rtx.atmosphere.aerialPerspectiveLocalLightMaxCount", 0, 4096, 0,
   "The maximum number of scene lights the near-field haze uses per frame. The lights that can glow brightest in view are kept. Lower it to save GPU time in scenes with very many lights.")
 NUMOS_SETTING(int32_t, aerialPerspectiveLocalLightTileMaxCount, 64, "rtx.atmosphere.aerialPerspectiveLocalLightTileMaxCount", 1, 64, 0,
