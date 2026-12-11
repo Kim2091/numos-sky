@@ -602,6 +602,30 @@ void Renderer::Impl::updateCelestial() {
 // light (updateCelestial) in the sun's slot, so they light with the moon exactly as with the sun:
 // phase octaves, shadow map, planet shadow, transmittance. Everything else (the sky, the ground, the
 // host) reads getAtmosphereArgs() with the real sun.
+// The host's game fog (FrameInputs::hostFogVisibilityWorldUnits) laid over the fog in `args`: the denser of the
+// two at the fog's base (Koschmieder, sigma = ln(50) / V), and a tint that follows the host's colour, fully
+// once its fog is the denser, in proportion to its density below that. A black host colour leaves the tint.
+void Renderer::Impl::applyHostFog(AtmosphereArgs& args) const {
+  const float visibilityKm = m_inputs.hostFogVisibilityWorldUnits / hazeWorldUnitsPerKm();
+  if (!(visibilityKm > 0.0f) || !std::isfinite(visibilityKm)) {
+    return;
+  }
+  const float host = 3.912f / visibilityKm;
+  const float own = args.fogExtinctionPerKm;
+  const float share = host >= own ? 1.0f : host / own;
+  args.fogExtinctionPerKm = std::max(own, host);
+  const Vector3 c = m_inputs.hostFogColor;
+  const float peak = std::max(std::max(c.x, c.y), c.z);
+  if (peak > 1e-4f && std::isfinite(peak)) {
+    const auto tint = [&](float own, float host) {
+      return std::min(std::max(own + (std::min(std::max(host / peak, 0.0f), 1.0f) - own) * share, 0.0f), 1.0f);
+    };
+    args.fogTintR = tint(args.fogTintR, c.x);
+    args.fogTintG = tint(args.fogTintG, c.y);
+    args.fogTintB = tint(args.fogTintB, c.z);
+  }
+}
+
 AtmosphereArgs Renderer::Impl::getCloudArgs() const {
   AtmosphereArgs args = getAtmosphereArgs();
   if (m_cloudKeyLight != 0u) {
@@ -1303,6 +1327,12 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.fogTintR = std::min(std::max(m_settings.fogTint.x, 0.0f), 1.0f);
     args.fogTintG = std::min(std::max(m_settings.fogTint.y, 0.0f), 1.0f);
     args.fogTintB = std::min(std::max(m_settings.fogTint.z, 0.0f), 1.0f);
+    // The host's game fog (FrameInputs::hostFogVisibilityWorldUnits, v3 only): the fog is at least as dense at
+    // its base, and its tint follows the denser of the two (applyHostFog). An interior's fog takes it below.
+    const bool hazeV3Fog = active && m_settings.hazeMode != 0;
+    if (hazeV3Fog) {
+      applyHostFog(args);
+    }
     args.apFarCarryVisibility = m_settings.aerialPerspectiveFarCarryVisibility && m_settings.aerialPerspectiveSceneShadow ? 1u : 0u;
 
     // Fog multiple scattering (docs/aerial-perspective-v2.md, 4.1). Deep in a fog layer of albedo w, light
@@ -1384,16 +1414,26 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       args.hazeDropletAlpha = std::exp(3.62489f - 8.29288f / (d + 5.52825f));
       args.hazeDropletWeight = std::exp(-0.599085f / (d - 0.641583f) - 0.665888f);
     }
-    // Interior cells (FrameInputs::interior): no sun, sky or atmosphere, and none of the exterior's height
-    // fog (the host may hold its last exterior weather indoors). The interior's own fog is even through the
-    // room, and its ambient light stands in for the light bounced around it, in the fog's colour. The
-    // ambient's scale is a placeholder until the game's interior fog colour is calibrated.
+    // Interior cells (FrameInputs::interior) pick the medium: no atmosphere and none of the exterior's height
+    // fog (the host may hold its last exterior weather indoors). The interior's own fog (Interior Fog
+    // Visibility, at least the host's game fog) is even through the room, and its ambient light (Interior Fog
+    // Light, 0 by default) stands in for the light bounced around it, in the fog's colour. The sun and the sky
+    // stay: they come in through windows, and the scene's visibility of them (Scene Shadows, sun and sky
+    // visibility per froxel) keeps them where they come in. hazeSealed takes them out only where the host
+    // reports the interior sealed (FrameInputs::sealed) or nothing can measure that visibility this frame (no
+    // TLAS, or Scene Shadows off): then the old behaviour, no sun or sky in the haze at all.
     args.hazeInterior = 0u;
+    args.hazeSealed = 0u;
     args.hazeAmbientR = args.hazeAmbientG = args.hazeAmbientB = 0.0f;
     if (args.apHazeMode != 0u && m_inputs.interior) {
       args.hazeInterior = 1u;
+      args.hazeSealed = m_inputs.sealed || m_inputs.opaqueTlas == 0 || !m_settings.aerialPerspectiveSceneShadow ? 1u : 0u;
       args.fogExtinctionPerKm = m_settings.hazeInteriorFogVisibilityMeters > 0.0f
         ? 3.912f / (m_settings.hazeInteriorFogVisibilityMeters * 0.001f) : 0.0f;
+      args.fogTintR = std::min(std::max(m_settings.fogTint.x, 0.0f), 1.0f);
+      args.fogTintG = std::min(std::max(m_settings.fogTint.y, 0.0f), 1.0f);
+      args.fogTintB = std::min(std::max(m_settings.fogTint.z, 0.0f), 1.0f);
+      applyHostFog(args);
       args.fogScaleHeightKm = 1.0e4f;
       args.fogBaseAltitudeKm = 0.0f;
       const float ambient = std::clamp(m_settings.hazeInteriorAmbient, 0.0f, 1.0f) * 0.01f * m_radianceScale;
@@ -2072,6 +2112,8 @@ Renderer::Impl::ApGrid Renderer::Impl::apGrid() const {
 // iterates only the lights that can matter.
 void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
   m_apLightCount = 0u;
+  m_apLightStats = ApLightStats {};
+  m_apLightStats.host = m_inputs.localLights != nullptr ? m_inputs.localLightCount : 0u;
 
   const int maxLightCount = m_settings.aerialPerspectiveLocalLightMaxCount;
   const uint32_t hostLightCount = m_inputs.localLights != nullptr ? m_inputs.localLightCount : 0u;
@@ -2106,6 +2148,7 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
 
     const float peakRadiance = std::max(std::max(radiance.x, radiance.y), radiance.z);
     if (!(peakRadiance > 0.0f) || !(equivalentRadius > 0.0f)) {
+      ++m_apLightStats.dark;
       continue;
     }
 
@@ -2118,7 +2161,10 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
     // sphere, because the frustum is long and narrow and a sphere around it would reject nothing.
     const Vector3 relative = position - m_apCameraPosition;
     const float forward = dot(relative, m_apCameraForward);
+    m_apLightStats.reachMin = std::min(m_apLightStats.reachMin, influenceRadius);
+    m_apLightStats.reachMax = std::max(m_apLightStats.reachMax, influenceRadius);
     if (forward + influenceRadius < 0.0f || forward - influenceRadius > maxInfluence) {
+      ++m_apLightStats.outOfView;
       continue;
     }
     bool outsideFrustum = false;
@@ -2126,6 +2172,7 @@ void Renderer::Impl::buildAerialPerspectiveLights(PassRecorder& rec) {
       outsideFrustum |= dot(relative, plane) < -influenceRadius;
     }
     if (outsideFrustum) {
+      ++m_apLightStats.outOfView;
       continue;
     }
 
@@ -2354,11 +2401,11 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
   }
   replaceTexture(rec, m_apLightInjection, createTexture(rec, "Atmosphere AP Light Injection", TextureType::Tex3D,
     Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
-  // R32F: kApNoSurface (1e30) does not fit a half.
+  // RG32F (the deepest and the nearest surface of each column's tile): kApNoSurface (1e30) does not fit a half.
   for (uint32_t i = 0; i < 2; ++i) {
     replaceTexture(rec, m_apTileDepth[i], createTexture(rec,
       i == 0 ? "Atmosphere AP Tile Depth 0" : "Atmosphere AP Tile Depth 1", TextureType::Tex2D,
-      Format::R32Float, grid.x, grid.y, 1, 1));
+      Format::RG32Float, grid.x, grid.y, 1, 1));
   }
   replaceTexture(rec, m_apHiddenDepth, createTexture(rec, "Atmosphere AP Hidden Depth", TextureType::Tex2D,
     Format::R32Float, grid.x, grid.y, 1, 1));
@@ -2371,6 +2418,36 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
   const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
   rec.gpu().clearTexture(m_apLightInjection.handle, zero);
   m_apHistoryValid = false;
+}
+
+// One [Haze] line with the v3 haze's medium and its local lights: when the haze mode, the interior state, the
+// sealed state, the world or whether any light reaches the haze changes, and every 600 frames indoors. It says
+// why an interior's haze is dark: no fog (sigma 0), or no light (no host lights, all dark, or every light's
+// reach, the distance at which its glow falls to Local Light Cutoff, outside the view).
+void Renderer::Impl::logHazeState(const AtmosphereArgs& args) {
+  if (args.apHazeMode == 0u) {
+    m_hazeLogKey = ~0ull;
+    return;
+  }
+  const uint64_t key = uint64_t(args.apHazeMode) | (uint64_t(args.hazeInterior) << 4) | (uint64_t(args.hazeSealed) << 5)
+                     | (uint64_t(m_apLightCount != 0u) << 6) | (uint64_t(m_inputs.opaqueTlas != 0) << 7)
+                     | (uint64_t(m_inputs.hostFogVisibilityWorldUnits > 0.0f) << 8);
+  const bool periodic = args.hazeInterior != 0u && m_inputs.frameIndex - m_hazeLogFrame >= 600u;
+  if (key == m_hazeLogKey && !m_inputs.worldChanged && !periodic) {
+    return;
+  }
+  m_hazeLogKey = key;
+  m_hazeLogFrame = m_inputs.frameIndex;
+  const ApLightStats& l = m_apLightStats;
+  logInfo(format("[Haze] mode=", args.apHazeMode, " interior=", args.hazeInterior, " sealed=", args.hazeSealed,
+                 " tlas=", m_inputs.opaqueTlas != 0 ? 1 : 0, " sceneShadow=", args.apSceneShadow,
+                 " fog: sigma=", args.fogExtinctionPerKm, "/km H=", args.fogScaleHeightKm, "km hostFog=",
+                 1000.0f * m_inputs.hostFogVisibilityWorldUnits / hazeWorldUnitsPerKm(), "m interiorFog=", m_settings.hazeInteriorFogVisibilityMeters,
+                 "m ambient=", m_settings.hazeInteriorAmbient,
+                 " lights: host=", l.host, " used=", m_apLightCount, " dark=", l.dark, " outOfView=", l.outOfView,
+                 " reach=", l.reachMax > 0.0f ? l.reachMin : 0.0f, "-", l.reachMax, " cutoff=",
+                 m_settings.aerialPerspectiveLocalLightCutoff, " enabled=", m_settings.aerialPerspectiveLocalLights ? 1 : 0,
+                 " max=", m_settings.aerialPerspectiveLocalLightMaxCount, " radianceScale=", m_radianceScale));
 }
 
 // Far LUT and light cull (docs/aerial-perspective-v2.md). The froxel lighting and integration need
@@ -2386,10 +2463,12 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   buildAerialPerspectiveLights(rec);
   buildHazeVolumes(rec);
   AtmosphereArgs args = getCloudArgs();
+  logHazeState(args);
 
   // History is only meaningful for the same grid over consecutive frames.
   const ApHistoryKey key { grid.x, grid.y, grid.z, args.apFroxelRange, args.apWorldUnitsPerKm, args.apSceneShadow,
-                          args.apHazeMode != 0u ? 1u : 0u };
+                          args.apHazeMode != 0u ? 1u : 0u,
+                          args.apHazeMode != 0u && args.hazeSealed == 0u && m_inputs.opaqueTlas != 0 ? 1u : 0u };
   const bool historyUsable = m_apHistoryValid && !m_inputs.cameraCut
     && m_apLastFrame + 1u == m_inputs.frameIndex && std::memcmp(&key, &m_apHistoryKey, sizeof(key)) == 0;
   args.apHistoryReset = historyUsable ? 0u : 1u;
@@ -2493,19 +2572,25 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
 void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ) {
   m_hazeFarSunValid = false;
   m_hazeLocalShadowValid = false;
+  m_hazeSkyShadowValid = false;
   if (!m_apNearPending) {
     return;
   }
   m_apNearPending = false;
   GpuZone zone(rec.gpu(), "Atmosphere Aerial Perspective Near");
   // Haze v3 with Scene Shadows runs the tile depth and the froxel lighting pass below for the sun's
-  // visibility (sunOnly: no sky ray), then its own passes. With Local Light Shadows and local lights in
+  // visibility (sunOnly: the sun ray every frame) and the sky's (skyWithSun: the sky ray on the froxel's sky
+  // turns, every other frame), then the edge-aware filter of the sky visibility, then its own passes. With
+  // Local Light Shadows and local lights in
   // view, the same pass also traces one shadow ray per froxel toward a light of its cluster, as legacy
   // does; v3 takes only the resulting visibility (aux B), never the pass's own local in-scatter, and
   // lights the haze with its own closed-form light segments (dispatchHazeV3). The host's light injection
   // stays legacy's.
   const bool hazeV3 = m_apNearArgs.apHazeMode != 0u;
   const bool hazeV3SunShadow = hazeV3 && m_apNearArgs.apSceneShadow != 0u && m_inputs.opaqueTlas != 0;
+  // The sky's visibility comes with the sun's, except where the host reports the space sealed: there the
+  // haze takes no sky light at all (AtmosphereArgs::hazeSealed), and nothing reads it.
+  const bool hazeV3SkyShadow = hazeV3SunShadow && m_apNearArgs.hazeSealed == 0u;
   const bool hazeV3LocalShadow = hazeV3 && m_apNearArgs.apLocalLightShadows != 0u
     && m_apNearArgs.apLocalLightCount != 0u && m_inputs.opaqueTlas != 0;
   AtmosphereArgs nearArgs = m_apNearArgs;
@@ -2539,7 +2624,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   const uint32_t hazeWidth = linearViewZ != 0 ? std::max(m_inputs.renderWidth, 1u) : 1u;
   const uint32_t hazeHeight = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
   if (hazeV3 && !hazeV3SunShadow && !hazeV3LocalShadow) {
-    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, false, false);
+    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, false, false, false);
     return;
   }
 
@@ -2560,12 +2645,16 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   // ---- hidden depth: the tile depth's maximum over the columns a froxel's readers reach ----
   // The composite's bilinear aux taps reach one column, the local-light filter (when it runs) its
   // radius more.
+  // The filter's sky radius applies under v3 only: legacy filters its sky visibility in its integration.
   const uint32_t localFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightFilterRadius, 0, 2));
   const bool localFilter = localFilterRadius > 0u && args.apLocalLightCount != 0u && args.apLocalLightShadows != 0u
     && m_inputs.opaqueTlas != 0;
+  const uint32_t skyFilterRadius = hazeV3SkyShadow
+    ? static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSkyFilterRadius, 0, 2)) : 0u;
+  const uint32_t filterReach = std::max(localFilter ? localFilterRadius : 0u, skyFilterRadius);
   if (m_settings.aerialPerspectiveSkipHiddenFroxels) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Hidden Depth");
-    const float dilateArgs[4] = { surfaceArgs[0], surfaceArgs[1], float(1u + (localFilter ? localFilterRadius : 0u)), 0.0f };
+    const float dilateArgs[4] = { surfaceArgs[0], surfaceArgs[1], float(1u + filterReach), 0.0f };
     rec.bindConstants(AP_TILE_DEPTH_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
     rec.bindConstants(AP_TILE_DEPTH_SURFACE_ARGS, dilateArgs, sizeof(dilateArgs));
     rec.bindTexture(AP_TILE_DEPTH_INPUT, m_apTileDepth[current]);
@@ -2604,7 +2693,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       float disagreementWeight, edgeMargin;
       float revealAge;
       uint32_t revealUncovered, holdMovedSamples, skipHidden;
-      uint32_t hashedTurnPhase, sunOnly, pad10, pad11;
+      uint32_t hashedTurnPhase, sunOnly, skyWithSun, pad11;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2616,6 +2705,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.skipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
     lightingArgs.hashedTurnPhase = m_settings.aerialPerspectiveHashedTurnPhase ? 1u : 0u;
     lightingArgs.sunOnly = hazeV3 ? 1u : 0u;
+    lightingArgs.skyWithSun = hazeV3SkyShadow ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
@@ -2623,27 +2713,23 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   rec.barrier();
 
   if (hazeV3) {
-    // The lit medium reads this frame's sun visibility (lighting A) and local-light visibility (aux B); the
-    // legacy integration does not run. With local shadows the local-light visibility filter runs as for
-    // legacy, into the spare aux volume, and both the lit medium and the composite's per-pixel glow read that
-    // filtered copy, so the froxels and the glow they hand over to agree.
+    // The lit medium reads this frame's sun visibility (lighting A), sky visibility (aux R) and local-light
+    // visibility (aux B); the legacy integration does not run. The filter runs over the sky visibility (when
+    // traced) and the local-light visibility (with local shadows), edge-aware, into the spare aux volume, and
+    // the lit medium, the composite's per-pixel glow and its reflected segments read that filtered copy, so
+    // the froxels and the glow they hand over to agree.
     m_apAuxOutputIndex = current;
-    if (hazeV3LocalShadow && localFilter) {
-      GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
-      const uint32_t filterArgs[4] = { localFilterRadius, grid.x, grid.y, grid.z };
-      rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));
-      rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);
-      rec.bindTexture(AP_FILTER_OUTPUT, m_apFroxelAux[m_apHistoryIndex]);
-      rec.setPass(PassId::aerial_perspective_froxel_filter);
-      rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
+    const uint32_t localRadius = hazeV3LocalShadow && localFilter ? localFilterRadius : 0u;
+    if (localRadius > 0u || skyFilterRadius > 0u) {
+      dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius);
       rec.barrier();
-      m_apAuxOutputIndex = m_apHistoryIndex;
     }
     m_apHistoryIndex = current;
     m_apHistoryValid = true;
     m_apLastFrame = m_apNearFrame;
     m_hazeLocalShadowValid = hazeV3LocalShadow;
-    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, hazeV3SunShadow, hazeV3LocalShadow);
+    m_hazeSkyShadowValid = hazeV3SkyShadow;
+    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, hazeV3SunShadow, hazeV3LocalShadow, hazeV3SkyShadow);
     if (hazeV3SunShadow) {
       dispatchHazeFarSun(rec, depth, surfaceArgs);
     }
@@ -2656,14 +2742,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   // stays the unfiltered current volume.
   m_apAuxOutputIndex = current;
   if (localFilter) {
-    GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
-    const uint32_t filterArgs[4] = { localFilterRadius, grid.x, grid.y, grid.z };
-    rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));
-    rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);
-    rec.bindTexture(AP_FILTER_OUTPUT, m_apFroxelAux[m_apHistoryIndex]);
-    rec.setPass(PassId::aerial_perspective_froxel_filter);
-    rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
-    m_apAuxOutputIndex = m_apHistoryIndex;
+    dispatchApFroxelFilter(rec, args, grid, current, localFilterRadius, 0u);
   }
 
   // ---- froxel integration ----
@@ -2691,6 +2770,26 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   m_apHistoryIndex = current;
   m_apHistoryValid = true;
   m_apLastFrame = m_apNearFrame;
+}
+
+// The froxel visibility filter (aerial_perspective_froxel_filter): this frame's aux volume (m_apFroxelAux at
+// `current`) into the spare one with B over localRadius and R over skyRadius froxels, edge-aware against this
+// frame's tile depth. The outputs then name the filtered copy; the next frame's history stays the unfiltered
+// current volume.
+void Renderer::Impl::dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid,
+                                            uint32_t current, uint32_t localRadius, uint32_t skyRadius) {
+  GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
+  // ApFilterArgs (aerial_perspective_froxel_filter.comp.slang).
+  const uint32_t filterArgs[8] = { localRadius, grid.x, grid.y, grid.z, skyRadius,
+                                   m_settings.aerialPerspectiveEdgeAwareFilter ? 1u : 0u, 0u, 0u };
+  rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));
+  rec.bindConstants(AP_FILTER_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+  rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);
+  rec.bindTexture(AP_FILTER_OUTPUT, m_apFroxelAux[current ^ 1u]);
+  rec.bindTexture(AP_FILTER_TILE_DEPTH, m_apTileDepth[current]);
+  rec.setPass(PassId::aerial_perspective_froxel_filter);
+  rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
+  m_apAuxOutputIndex = current ^ 1u;
 }
 
 void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height,
@@ -2779,8 +2878,10 @@ void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, cons
 // localShadow: the same pass traced the local lights' visibility this frame (m_apFroxelAux at
 // m_apAuxOutputIndex, B, filtered when the filter ran), and the lit medium takes it. Otherwise the lit
 // medium's apLocalLightShadows is 0 and the local lights are unshadowed by the scene.
+// skyShadow: the same pass traced the sky's visibility this frame (the same volume, R), and the lit medium
+// takes it (hazeSkyShadow). Otherwise the sky light is unshadowed by the scene.
 void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height,
-                                    const float surfaceArgs[4], bool sunShadow, bool localShadow) {
+                                    const float surfaceArgs[4], bool sunShadow, bool localShadow, bool skyShadow) {
   AtmosphereArgs args = m_apNearArgs;
   const ApGrid grid = m_apNearGrid;
   const bool reference = args.apHazeMode == 2u;
@@ -2794,6 +2895,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     AtmosphereArgs litArgs = args;
     litArgs.apSceneShadow = sunShadow ? 1u : 0u;
     litArgs.apLocalLightShadows = localShadow ? 1u : 0u;
+    litArgs.hazeSkyShadow = skyShadow ? 1u : 0u;
     rec.bindConstants(HAZE_LIT_ATMOSPHERE_ARGS, &litArgs, sizeof(AtmosphereArgs));
     rec.bindConstants(HAZE_LIT_CAMERA, &m_inputs.camera, sizeof(Camera));
     rec.bindTexture(HAZE_LIT_LINEAR_VIEW_Z, depth);
@@ -4950,6 +5052,7 @@ void Renderer::Impl::publishOutputs() {
   o.hazeFarSun = farSun ? m_hazeFarSun.handle : 0;
   o.args.hazeFarSunShadow = farSun ? 1u : 0u;
   o.args.hazeLocalShadow = hazeV3 && m_hazeLocalShadowValid ? 1u : 0u;
+  o.args.hazeSkyShadow = hazeV3 && m_hazeSkyShadowValid ? 1u : 0u;
   o.hazeShapingAtlas = hazeShapingAtlas();
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;

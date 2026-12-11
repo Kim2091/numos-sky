@@ -3,21 +3,34 @@
 
 // Aerial perspective near field, filter (docs/aerial-perspective-v2.md, section 4.2).
 //
-// One thread per froxel. Copies this frame's aux volume into the spare one with the local-light
-// visibility (B) averaged over the neighboring froxels of the same slice, under a tent of
-// rtx.atmosphere.aerialPerspectiveLocalLightFilterRadius froxels. The per-pixel lamp glow reads its
-// shadowing from that copy. Each froxel's visibility is a running average of one 0/1 shadow ray a
-// frame, so in a dark scene lit by lamps it stays grainy at froxel scale; the glow itself is smooth
-// and analytic, so it only shows that grain. The lighting pass keeps the unfiltered volume as its
+// One thread per froxel. Copies this frame's aux volume into the spare one with the sky visibility (R)
+// and the local-light visibility (B) averaged over the neighboring froxels of the same slice, each under
+// its own tent: rtx.atmosphere.aerialPerspectiveSkyFilterRadius froxels for R (when the sky was traced
+// this frame), rtx.atmosphere.aerialPerspectiveLocalLightFilterRadius for B. Radius 0 copies the channel.
+// The per-pixel lamp glow and the v3 lit medium read their shadowing from that copy. Each froxel's
+// visibility is a running average of one 0/1 ray a frame, so in a dark scene lit by lamps or a room lit
+// by a window it stays grainy at froxel scale. The lighting pass keeps the unfiltered volume as its
 // history, so the filter never feeds back into itself. The other channels are copied unchanged.
+//
+// Edge-aware: a neighbor whose column, or the column between it and this one, has a surface nearer than
+// this froxel's slice is left out. Its froxel at this depth lies behind that surface for part of its tile,
+// on the other side of a wall or a door frame, and took its sample in front of the surface, in different
+// air: a dark room's air blended into a lit doorway, or a lit street's into the room behind its wall
+// (the thin-wall leak). The nearest surface of each column is the tile depth's G
+// (aerial_perspective_tile_depth). This froxel itself is always kept.
 
+#include "numos/lib/aerial_perspective.slangh"
 #include "numos/lib/aerial_perspective_binding_indices.h"
 
 struct ApFilterArgs {
-  uint radius;
+  uint radius;     // B (local-light visibility); 0 copies it
   uint gridX;
   uint gridY;
   uint gridZ;
+  uint skyRadius;  // R (sky visibility); 0 copies it
+  uint edgeAware;  // 1: the edge test above; 0: every neighbor in the tent
+  uint pad6;
+  uint pad7;
 };
 
 layout(binding = AP_FILTER_ARGS)
@@ -29,7 +42,15 @@ Texture3D<float4> auxInput;
 layout(binding = AP_FILTER_OUTPUT, rgba16f)
 RWTexture3D<float4> auxOutput;
 
+layout(binding = AP_FILTER_ATMOSPHERE_ARGS)
+ConstantBuffer<AtmosphereArgs> atmosphereArgs;
+
+// The deepest (R) and nearest (G) surface of each froxel column's screen tile, this frame.
+layout(binding = AP_FILTER_TILE_DEPTH)
+Texture2D<float2> tileDepth;
+
 static const int kApLocalFilterMaxRadius = 2;
+static const int kApFilterSide = 2 * kApLocalFilterMaxRadius + 1;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -39,20 +60,55 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     return;
   }
   float4 center = auxInput.Load(int4(froxel, 0));
-  const int radius = int(min(a.radius, uint(kApLocalFilterMaxRadius)));
-  float sum = 0.0f;
-  float weightSum = 0.0f;
+  const int localRadius = int(min(a.radius, uint(kApLocalFilterMaxRadius)));
+  const int skyRadius = int(min(a.skyRadius, uint(kApLocalFilterMaxRadius)));
+  const int radius = max(localRadius, skyRadius);
+  if (radius == 0) {
+    auxOutput[froxel] = center;
+    return;
+  }
+  // The columns whose nearest surface lies in front of this froxel's slice.
+  const float nearFace = apFroxelSliceToDepth(float(froxel.z) / float(max(a.gridZ, 1u)), atmosphereArgs);
+  bool blocked[kApFilterSide][kApFilterSide];
+  for (int dy = -radius; dy <= radius; ++dy) {
+    for (int dx = -radius; dx <= radius; ++dx) {
+      const int2 column = clamp(int2(froxel.xy) + int2(dx, dy), int2(0), int2(a.gridX, a.gridY) - 1);
+      blocked[dy + kApLocalFilterMaxRadius][dx + kApLocalFilterMaxRadius] =
+        a.edgeAware != 0u && tileDepth.Load(int3(column, 0)).y < nearFace;
+    }
+  }
+  float2 sum = float2(0.0f);
+  float2 weightSum = float2(0.0f);
   for (int dy = -radius; dy <= radius; ++dy) {
     for (int dx = -radius; dx <= radius; ++dx) {
       const int2 neighbor = int2(froxel.xy) + int2(dx, dy);
       if (any(neighbor < 0) || neighbor.x >= int(a.gridX) || neighbor.y >= int(a.gridY)) {
         continue;
       }
-      const float w = float((radius + 1 - abs(dx)) * (radius + 1 - abs(dy)));
-      sum += auxInput.Load(int4(neighbor, froxel.z, 0)).b * w;
-      weightSum += w;
+      // This froxel is always kept. A neighbor two columns away is also left out when the column halfway
+      // to it is blocked: the wall may lie between them.
+      if (dx != 0 || dy != 0) {
+        const int2 half = int2(dx, dy) / 2;
+        if (blocked[dy + kApLocalFilterMaxRadius][dx + kApLocalFilterMaxRadius]
+            || ((half.x != 0 || half.y != 0)
+                && blocked[half.y + kApLocalFilterMaxRadius][half.x + kApLocalFilterMaxRadius])) {
+          continue;
+        }
+      }
+      const float4 v = auxInput.Load(int4(neighbor, froxel.z, 0));
+      if (abs(dx) <= skyRadius && abs(dy) <= skyRadius) {
+        const float w = float((skyRadius + 1 - abs(dx)) * (skyRadius + 1 - abs(dy)));
+        sum.x += v.r * w;
+        weightSum.x += w;
+      }
+      if (abs(dx) <= localRadius && abs(dy) <= localRadius) {
+        const float w = float((localRadius + 1 - abs(dx)) * (localRadius + 1 - abs(dy)));
+        sum.y += v.b * w;
+        weightSum.y += w;
+      }
     }
   }
-  center.b = weightSum > 0.0f ? sum / weightSum : center.b;
+  center.r = weightSum.x > 0.0f ? sum.x / weightSum.x : center.r;
+  center.b = weightSum.y > 0.0f ? sum.y / weightSum.y : center.b;
   auxOutput[froxel] = center;
 }

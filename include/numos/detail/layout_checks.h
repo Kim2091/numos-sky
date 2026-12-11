@@ -16,7 +16,7 @@
 
 namespace numos::detail {
 
-// AtmosphereArgs: 252 members, 1740 bytes in the shader layout
+// AtmosphereArgs: 256 members, 1756 bytes in the shader layout
 static_assert(offsetof(AtmosphereArgs, sunDirection) == 0, "AtmosphereArgs::sunDirection offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, planetRadius) == 12, "AtmosphereArgs::planetRadius offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, sunIlluminance) == 16, "AtmosphereArgs::sunIlluminance offset differs from the shader");
@@ -269,7 +269,11 @@ static_assert(offsetof(AtmosphereArgs, hazeRefLights) == 1724, "AtmosphereArgs::
 static_assert(offsetof(AtmosphereArgs, hazeRollWispGaps) == 1728, "AtmosphereArgs::hazeRollWispGaps offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeFarSunShadow) == 1732, "AtmosphereArgs::hazeFarSunShadow offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeLocalShadow) == 1736, "AtmosphereArgs::hazeLocalShadow offset differs from the shader");
-static_assert(sizeof(AtmosphereArgs) >= 1740, "AtmosphereArgs is smaller than the shader layout");
+static_assert(offsetof(AtmosphereArgs, hazeSkyShadow) == 1740, "AtmosphereArgs::hazeSkyShadow offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeSealed) == 1744, "AtmosphereArgs::hazeSealed offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, padHaze6) == 1748, "AtmosphereArgs::padHaze6 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, padHaze7) == 1752, "AtmosphereArgs::padHaze7 offset differs from the shader");
+static_assert(sizeof(AtmosphereArgs) >= 1756, "AtmosphereArgs is smaller than the shader layout");
 
 // MoonParams: 12 members, 96 bytes in the shader layout
 static_assert(offsetof(MoonParams, direction) == 0, "MoonParams::direction offset differs from the shader");

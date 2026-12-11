@@ -5,8 +5,9 @@
 // It lights the medium with the sun, the isotropic sky light and the local lights of the froxel's
 // cluster, each integrated in closed form over the froxel's view segment (lib/haze_v3_lights.slangh).
 // The sun takes the scene's visibility of it at the froxel (sunVisibility) while Scene Shadows traces
-// it, and the local lights take the froxel's local-light visibility (localVisibility) while Local Light
-// Shadows traces it; the sky stays unshadowed by the scene.
+// it, the sky the froxel's sky visibility (localVisibility R) while Scene Shadows traces that too, and
+// the local lights the froxel's local-light visibility (localVisibility B) while Local Light Shadows
+// traces it.
 // A light the per-pixel glow takes over (the tile's glow list) is weighted 1 - w at the column's centre ray.
 //
 // One sample per froxel, at the centre of its slice along the column's centre ray. Its depth follows
@@ -83,6 +84,9 @@ Texture3D<float4> sunVisibility;
 // over the froxel's history (aerial_perspective_froxel_lighting), after the local-light visibility filter.
 // The composite's per-pixel glow reads the same volume. Read only while args.apLocalLightShadows is set,
 // which the host clears when it did not trace this frame.
+// In R the share of the sky the froxel sees (a cosine-weighted kilometer ray on its sky turns, over its
+// history), after the edge-aware sky filter. Read only while args.hazeSkyShadow is set, which the host
+// sets when it traced it this frame.
 layout(binding = HAZE_LIT_LOCAL_VISIBILITY)
 Texture3D<float4> localVisibility;
 
@@ -128,7 +132,13 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     sun.beam *= visible;
     sun.diffuse *= visible;
   }
-  const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
+  HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
+  // Sky shadow (Scene Shadows): roofs, walls and canopies take the sky light, and the light the fog has
+  // diffused from it, as the legacy near field does. Without it a room filled with the sky-lit fog of the
+  // open air outside. Stretched as the sun's visibility is, so open air stays exactly as unshadowed.
+  if (args.hazeSkyShadow != 0u) {
+    sky = hazeScaleSky(sky, saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)));
+  }
   vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
 
   // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.

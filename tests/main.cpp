@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "numos/gpu.h"
+#include "numos/lib/aerial_perspective_binding_indices.h"
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/ground_probe.h"
 #include "numos/lib/atmosphere_args.h"
@@ -48,7 +49,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 272 + 7 * kMaxMoons);
+  CHECK(infos.size() == 273 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -329,6 +330,9 @@ public:
   size_t dispatches = 0;
   std::vector<uint32_t> passes;  // every dispatch's pass, in order
   GpuHandle litLocalVisibility = 0;  // what the last haze_v3_lit_medium bound at HAZE_LIT_LOCAL_VISIBILITY
+  AtmosphereArgs litArgs {};         // the atmosphere args the last haze_v3_lit_medium bound
+  uint32_t filterArgs[8] = {};       // the args the last aerial_perspective_froxel_filter bound
+  std::vector<std::vector<char>> constants;  // every constants upload, at offset index x 256
   static constexpr GpuHandle kRing = 1;  // the host's constant ring, not NUMOS's to destroy
 
   bool known(GpuHandle h) const { return h == 0 || h == kRing || live.count(h) != 0; }
@@ -338,7 +342,10 @@ public:
   GpuHandle createBuffer(const BufferDesc&) override { return make(); }
   GpuHandle createSampler(const SamplerDesc&) override { return make(); }
   void destroy(GpuHandle h) override { CHECK(h != 0 && live.erase(h) == 1); }
-  ConstantsRegion uploadConstants(const void*, size_t size) override { return { kRing, 0, size }; }
+  ConstantsRegion uploadConstants(const void* data, size_t size) override {
+    constants.emplace_back(static_cast<const char*>(data), static_cast<const char*>(data) + size);
+    return { kRing, (constants.size() - 1u) * 256u, size };
+  }
   void updateBuffer(GpuHandle b, size_t, size_t, const void*) override { CHECK(b != 0 && known(b)); }
   void copyBuffer(GpuHandle d, size_t, GpuHandle s, size_t, size_t) override { CHECK(known(d) && known(s)); }
   void copyTexture(GpuHandle d, GpuHandle s) override { CHECK(known(d) && known(s)); }
@@ -355,6 +362,18 @@ public:
       }
       if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_LOCAL_VISIBILITY) {
         litLocalVisibility = d.bindings[i].resource;
+      }
+      const Binding& b = d.bindings[i];
+      if (b.kind == BindingKind::ConstantBuffer && b.offset / 256u < constants.size()) {
+        const std::vector<char>& c = constants[b.offset / 256u];
+        if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && b.slot == HAZE_LIT_ATMOSPHERE_ARGS
+            && c.size() >= sizeof(AtmosphereArgs)) {
+          std::memcpy(&litArgs, c.data(), sizeof(AtmosphereArgs));
+        }
+        if (d.pass == uint32_t(PassId::aerial_perspective_froxel_filter) && b.slot == AP_FILTER_ARGS
+            && c.size() >= sizeof(filterArgs)) {
+          std::memcpy(filterArgs, c.data(), sizeof(filterArgs));
+        }
       }
     }
   }
@@ -536,7 +555,9 @@ static void testHazeSunShadow() {
     CHECK(count(PassId::aerial_perspective_tile_depth) == (shadows ? 4 : 0));
     CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
     CHECK(count(PassId::aerial_perspective_froxel_integrate) == 0);
-    CHECK(count(PassId::aerial_perspective_froxel_filter) == 0);
+    // The sky's visibility is traced with the sun's and filtered (Sky Filter Radius 1).
+    CHECK(count(PassId::aerial_perspective_froxel_filter) == (shadows ? 4 : 0));
+    CHECK(renderer.outputs().args.hazeSkyShadow == (shadows ? 1u : 0u));
     // The far field past the froxel range takes the scene's sun shadow from haze_v3_far_sun, published with
     // its flag only on frames that wrote it.
     CHECK(count(PassId::haze_v3_far_sun) == (shadows ? 4 : 0));
@@ -611,7 +632,8 @@ static void testHazeLocalShadow() {
     CHECK(count(PassId::aerial_perspective_tile_depth) == (traced ? 4 : 0));
     CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
     CHECK(count(PassId::aerial_perspective_froxel_integrate) == 0);
-    CHECK(count(PassId::aerial_perspective_froxel_filter) == (localTraced ? 4 : 0));
+    CHECK(count(PassId::aerial_perspective_froxel_filter) == (localTraced || c.sun ? 4 : 0));
+    CHECK(renderer.outputs().args.hazeSkyShadow == (c.sun ? 1u : 0u));
     CHECK(count(PassId::haze_v3_far_sun) == (c.sun ? 4 : 0));
     CHECK(renderer.outputs().args.hazeFarSunShadow == (c.sun ? 1u : 0u));
     CHECK(renderer.outputs().args.hazeLocalShadow == (localTraced ? 1u : 0u));
@@ -626,6 +648,224 @@ static void testHazeLocalShadow() {
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
+}
+
+// Runs the v3 haze for four frames (camera at y 2 looking down +Z, 64x32) and returns the renderer's outputs.
+struct HazeRun {
+  bool interior = false, sealed = false, tlas = true;
+  float hostFogMeters = 0.0f;  // world units (FrameInputs::hostFogVisibilityWorldUnits)
+  Vector3 hostFogColor = Vector3(1.0f, 1.0f, 1.0f);
+  const LocalLight* lights = nullptr;
+  uint32_t lightCount = 0u;
+};
+
+static void runHaze(Renderer& renderer, LifetimeGpu& gpu, GpuHandle depth, const HazeRun& r) {
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  for (uint32_t frame = 1; frame <= 4; ++frame) {
+    FrameInputs in;
+    in.frameIndex = frame;
+    in.deltaSeconds = 1.0f / 60.0f;
+    in.cameraCut = frame == 1;
+    in.lastCameraCutFrame = 1;
+    in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+    in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+    in.cameraPositionGame = in.cameraPosition;
+    in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+    std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+    std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+    in.hostUnitsPerMeter = 1.0f;
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    in.opaqueTlas = r.tlas ? 999 : 0;
+    in.interior = r.interior;
+    in.sealed = r.sealed;
+    in.hostFogVisibilityWorldUnits = r.hostFogMeters;  // 1 unit per meter here
+    in.hostFogColor = r.hostFogColor;
+    in.localLights = r.lights;
+    in.localLightCount = r.lightCount;
+    renderer.beginFrame(gpu, in);
+    renderer.dispatchPostDepth(gpu, depth, 1e9f);
+  }
+}
+
+// Interiors (FrameInputs::interior) pick the medium only: the interior's own fog, even through the room, and
+// no atmosphere. The sun and the sky stay, shadowed by the scene: the sky's visibility is traced and filtered
+// (edge-aware) and the lit medium takes it. Only a host-verified sealed interior, or one with nothing to measure
+// by (no TLAS, Scene Shadows off), drops them (hazeSealed), as interiors always did before. Exteriors trace the
+// sky too. The interior's fog visibility reaches the args (the "RedRocket01 = 0 at 60 m" question):
+// sigma = ln(50) / 60 m = 65.2 / km, H = 10 000 km.
+static void testHazeOpenness() {
+  struct Case { bool interior, sealed, tlas, sceneShadow; uint32_t sealedArg, skyShadow, interiorArg; };
+  const Case cases[] = {
+    { false, false, true, true, 0u, 1u, 0u },   // exterior: sky traced
+    { true, false, true, true, 0u, 1u, 1u },    // interior with windows: medium only, sky traced
+    { true, true, true, true, 1u, 0u, 1u },     // sealed (host-verified): no sun or sky
+    { true, false, false, true, 1u, 0u, 1u },   // no TLAS: the old fallback
+    { true, false, true, false, 1u, 0u, 1u },   // Scene Shadows off: the old fallback
+    { false, true, true, true, 0u, 1u, 0u },    // sealed without interior means nothing
+  };
+  for (const Case& c : cases) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveSceneShadow = c.sceneShadow;
+    s.hazeInteriorFogVisibilityMeters = 60.0f;
+    s.fogVisibilityMeters = 1000.0f;
+    renderer.setSettings(s);
+    HazeRun r;
+    r.interior = c.interior;
+    r.sealed = c.sealed;
+    r.tlas = c.tlas;
+    runHaze(renderer, gpu, depth, r);
+    auto count = [&](PassId p) { return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p)); };
+    const AtmosphereArgs& o = renderer.outputs().args;
+    CHECK(o.hazeInterior == c.interiorArg && o.hazeSealed == c.sealedArg && o.hazeSkyShadow == c.skyShadow);
+    CHECK(gpu.litArgs.hazeInterior == c.interiorArg && gpu.litArgs.hazeSealed == c.sealedArg);
+    CHECK(gpu.litArgs.hazeSkyShadow == c.skyShadow);
+    CHECK(count(PassId::aerial_perspective_froxel_filter) == (c.skyShadow ? 4 : 0));
+    if (c.skyShadow) {
+      // ApFilterArgs: B radius 0 (no lamps), the grid, the sky radius 1, edge-aware on.
+      CHECK(gpu.filterArgs[0] == 0u && gpu.filterArgs[4] == 1u && gpu.filterArgs[5] == 1u);
+      // The lit medium and the composite read the filtered copy.
+      CHECK(gpu.litLocalVisibility == renderer.outputs().apFroxelAux);
+    }
+    if (c.interior) {
+      CHECK(std::fabs(o.fogExtinctionPerKm - 3.912f / 0.06f) < 1e-3f && o.fogScaleHeightKm == 1.0e4f);
+      CHECK(std::fabs(gpu.litArgs.fogExtinctionPerKm - 3.912f / 0.06f) < 1e-3f);
+    } else {
+      CHECK(std::fabs(o.fogExtinctionPerKm - 3.912f) < 1e-4f);
+    }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+
+  // Edge-aware filter off.
+  {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveEdgeAwareFilter = false;
+    renderer.setSettings(s);
+    runHaze(renderer, gpu, depth, HazeRun {});
+    CHECK(gpu.filterArgs[5] == 0u);
+    renderer.releaseGpuResources(gpu);
+  }
+}
+
+// The host's game fog (FrameInputs::hostFogVisibilityWorldUnits, Remix's D3D9 fog): the v3 fog is the denser of it and
+// the configured one at the fog's base, outdoors and in an interior, and its tint follows the denser one.
+static void testHazeHostFog() {
+  struct Case { bool interior; float host; float expectSigma; bool hostTint; };
+  const float sigma1000 = 3.912f, sigma300 = 3.912f / 0.3f, sigma60 = 3.912f / 0.06f, sigma30 = 3.912f / 0.03f;
+  const Case cases[] = {
+    { false, 0.0f, sigma1000, false }, { false, 300.0f, sigma300, true }, { false, 4000.0f, sigma1000, false },
+    { true, 0.0f, sigma60, false }, { true, 30.0f, sigma30, true }, { true, 300.0f, sigma60, false },
+  };
+  for (const Case& c : cases) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.fogVisibilityMeters = 1000.0f;
+    s.hazeInteriorFogVisibilityMeters = 60.0f;
+    s.fogTint = Vector3(1.0f, 1.0f, 1.0f);
+    renderer.setSettings(s);
+    HazeRun r;
+    r.interior = c.interior;
+    r.hostFogMeters = c.host;
+    r.hostFogColor = Vector3(0.4f, 0.2f, 0.1f);  // normalised to (1, 0.5, 0.25)
+    runHaze(renderer, gpu, depth, r);
+    const AtmosphereArgs& o = renderer.outputs().args;
+    CHECK(std::fabs(o.fogExtinctionPerKm - c.expectSigma) < 1e-3f * c.expectSigma);
+    if (c.hostTint) {
+      CHECK(std::fabs(o.fogTintR - 1.0f) < 1e-5f && std::fabs(o.fogTintG - 0.5f) < 1e-5f && std::fabs(o.fogTintB - 0.25f) < 1e-5f);
+    } else if (c.host > 0.0f) {
+      // A thinner game fog pulls the tint toward its colour in proportion to its density.
+      const float share = (3.912f / (c.host * 0.001f)) / c.expectSigma;
+      CHECK(std::fabs(o.fogTintG - (1.0f - 0.5f * share)) < 1e-4f);
+    } else {
+      CHECK(o.fogTintR == 1.0f && o.fogTintG == 1.0f && o.fogTintB == 1.0f);
+    }
+    renderer.releaseGpuResources(gpu);
+  }
+  // The host gives world units; NUMOS converts with the haze's scale (unitsPerMeter x hazeWorldScale):
+  // 42000 units at 70 units per meter and haze world scale 2 are 300 haze meters.
+  {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.fogVisibilityMeters = 1000.0f;
+    s.unitsPerMeter = 70.0f;
+    s.hazeWorldScale = 2.0f;
+    renderer.setSettings(s);
+    HazeRun r;
+    r.hostFogMeters = 42000.0f;
+    runHaze(renderer, gpu, depth, r);
+    CHECK(std::fabs(renderer.outputs().args.fogExtinctionPerKm - sigma300) < 1e-3f * sigma300);
+    renderer.releaseGpuResources(gpu);
+  }
+  // Legacy takes no host fog (its composite draws the game's fog itself).
+  {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 0;
+    s.fogVisibilityMeters = 1000.0f;
+    renderer.setSettings(s);
+    HazeRun r;
+    r.hostFogMeters = 100.0f;
+    runHaze(renderer, gpu, depth, r);
+    CHECK(std::fabs(renderer.outputs().args.fogExtinctionPerKm - sigma1000) < 1e-4f);
+    renderer.releaseGpuResources(gpu);
+  }
+}
+
+// RedRocket01 (a cave interior lit by 37 dim lamps, fade 0.16-0.27) read exactly 0 haze in v3 and the reference
+// with Interior Fog Visibility 60 m. FO4's lamps (FO4-Remix light_record.h, engine-matched): emitter radius r,
+// radiance 0.1138 x fade x (1 - f^2)^2 x (f R / r)^2 x colour with f = 0.5 and the game radius R. Their reach at
+// Local Light Cutoff 0.002 is r sqrt(pi L / cutoff): with R = 5.7 m and r = 0.15 m about 12 m. They must all reach
+// the haze (in front of the camera) and the fog must be there.
+static void testHazeInteriorDimLamps() {
+  std::vector<LocalLight> lamps;
+  for (int i = 0; i < 37; ++i) {
+    const float fade = 0.16f + 0.11f * float(i % 4) / 3.0f;
+    const float gameRadius = 5.7f, emitter = 0.15f, f = 0.5f;
+    const float w = (1.0f - f * f) * (1.0f - f * f);
+    const float l = 0.1138f * fade * w * (f * gameRadius / emitter) * (f * gameRadius / emitter);
+    LocalLight lamp;
+    lamp.type = LocalLight::Type::Sphere;
+    lamp.position = Vector3(-6.0f + 0.35f * float(i), 1.0f + 0.1f * float(i % 5), 3.0f + 0.3f * float(i));
+    lamp.radiance = Vector3(l, 0.8f * l, 0.6f * l);
+    lamp.radius = emitter;
+    lamps.push_back(lamp);
+  }
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  Settings s;
+  s.hazeMode = 1;
+  s.hazeInteriorFogVisibilityMeters = 60.0f;
+  renderer.setSettings(s);
+  HazeRun r;
+  r.interior = true;
+  r.lights = lamps.data();
+  r.lightCount = uint32_t(lamps.size());
+  runHaze(renderer, gpu, depth, r);
+  const AtmosphereArgs& o = renderer.outputs().args;
+  CHECK(o.hazeInterior == 1u && o.hazeSealed == 0u);
+  CHECK(std::fabs(o.fogExtinctionPerKm - 3.912f / 0.06f) < 1e-3f);
+  CHECK(o.apLocalLightCount == 37u);
+  CHECK(gpu.litArgs.apLocalLightCount == 37u && gpu.litArgs.apLocalLightShadows == 1u);
+  renderer.releaseGpuResources(gpu);
 }
 
 // The rolling fog's wind offset (src/haze_roll.h): wrapped to the noise's period, it must stand for the same
@@ -1979,6 +2219,9 @@ int main(int argc, char** argv) {
   testHazeNoTlas();
   testHazeSunShadow();
   testHazeLocalShadow();
+  testHazeOpenness();
+  testHazeHostFog();
+  testHazeInteriorDimLamps();
   testHazeRollWind();
   testWorldScaleInvariance();
   testGroundField();

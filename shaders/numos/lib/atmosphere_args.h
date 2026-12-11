@@ -470,7 +470,7 @@ struct AtmosphereArgs {
   float hazeDropletGHg;              // droplet phase: the HG lobe's anisotropy
   float hazeDropletGDraine;          // droplet phase: the Draine lobe's anisotropy
   float hazeDropletAlpha;            // droplet phase: the Draine lobe's alpha
-  uint  hazeInterior;                // 1: an interior cell: no sun, sky or atmosphere; the fog is the interior's
+  uint  hazeInterior;                // 1: an interior's medium: the fog is the interior's (even through the room), no atmosphere, no far field
   float hazeAmbientR;                // isotropic ambient radiance every scatterer scatters (interior fog light)
   float hazeAmbientG;
   float hazeAmbientB;
@@ -487,6 +487,10 @@ struct AtmosphereArgs {
   float hazeRollWispGaps;            // rolling fog: how far the wisps break into separate wisps with clear gaps (0-1)
   uint  hazeFarSunShadow;            // 1: FrameOutputs::hazeFarSun holds this frame's sun visibility past the froxel range (haze_v3_far_sun)
   uint  hazeLocalShadow;             // 1: FrameOutputs::apFroxelAux B holds this frame's traced local-light visibility (haze v3, Local Light Shadows)
+  uint  hazeSkyShadow;               // 1: FrameOutputs::apFroxelAux R holds this frame's traced sky visibility (filtered) and A the sun's (haze v3, Scene Shadows)
+  uint  hazeSealed;                  // 1: no sun or sky reaches the haze (an interior the host reports sealed, or an interior with nothing to measure the light by)
+  uint  padHaze6;
+  uint  padHaze7;
 
 };
 

@@ -114,7 +114,7 @@ HazeMedium hazeMediumAtRel(vec3 rel, AtmosphereArgs args) {
   const float fog = hazeFogExtinctionAt(m.fogAltitudeKm, args);
   m.fogScattering = fog * apFogAlbedo(args);
   m.extinction = vec3(fog);
-  // An interior cell has no atmosphere; its fog (if any) is the interior's, set on the CPU.
+  // An interior's medium (hazeInterior) has no atmosphere; its fog (if any) is the interior's, set on the CPU.
   if (args.hazeInterior == 0u) {
     const AtmosphereMedium a = sampleAtmosphereMedium(m.altitudeKm, args);
     m.rayleighScattering = a.rayleighScattering;
@@ -479,8 +479,12 @@ vec3 hazeTauMean(vec3 dirYUp, float lengthKm, AtmosphereArgs args) {
 static float s_hazeSunColumnScale = 1.0f;
 static float s_hazeLayerColumnScale = 1.0f;
 
-// Fog transmittance from a point toward a direction, out of the fog.
+// Fog transmittance from a point toward a direction, out of the fog. An interior's fog fills the room, not
+// the sky above it: the light from outside crosses none of it on its way in (hazeInterior).
 float hazeFogTransmittanceOut(float fogAltitudeKm, vec3 dirYUp, AtmosphereArgs args) {
+  if (args.hazeInterior != 0u) {
+    return 1.0f;
+  }
   return exp(-min(s_hazeLayerColumnScale * hazeFogColumn(fogAltitudeKm, dirYUp.y, kHazeInfiniteKm, args), 80.0f));
 }
 
@@ -492,11 +496,13 @@ float hazeFogTransmittanceOut(float fogAltitudeKm, vec3 dirYUp, AtmosphereArgs a
 // cloud transmittance `cloudSunT`, and the fog column toward the sun. A test medium takes the
 // atmosphere's transmittance at the camera and no clouds, so its closed form stays exact.
 // hazeSunAtmosphere is the sun without the fog column, hazeSunFogTau the fog column, so the fog's
-// scattering orders (hazeFogOctaves) can weigh it apart. None in an interior cell, and none while
-// Reference Lights keeps the sky only.
+// scattering orders (hazeFogOctaves) can weigh it apart. None where the host reports the space sealed or
+// nothing can measure what reaches it (hazeSealed), and none while Reference Lights keeps the sky only.
+// An interior that is not sealed keeps its sun: it comes in through the windows, and the scene's
+// visibility of it (Scene Shadows) keeps it out of the rest of the room.
 vec3 hazeSunAtmosphere(HazeMedium m, AtmosphereArgs args, Texture2D<float4> transmittanceLut, SamplerState lutSampler,
                        float cloudSunT) {
-  if (args.hazeInterior != 0u || args.hazeRefLights == kHazeLightsSky) {
+  if (args.hazeSealed != 0u || args.hazeRefLights == kHazeLightsSky) {
     return vec3(0.0f);
   }
   const vec3 sunDir = normalize(args.sunDirection);
@@ -545,6 +551,9 @@ HazeSun hazeSunLightAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4> tran
 }
 
 float hazeSunFogTau(HazeMedium m, AtmosphereArgs args) {
+  if (args.hazeInterior != 0u) {
+    return 0.0f;  // the interior's fog is the room's (hazeFogTransmittanceOut)
+  }
   return min(s_hazeSunColumnScale * hazeFogColumn(m.fogAltitudeKm, normalize(args.sunDirection).y, kHazeInfiniteKm, args), 80.0f);
 }
 
@@ -580,6 +589,9 @@ float hazeE4(float x) {
 // The share of isotropic sky light that the ground under the fog still receives: the irradiance through a
 // vertical column tau of an isotropic sky, 2 E3(tau).
 float hazeGroundSkyKeep(AtmosphereArgs args) {
+  if (args.hazeInterior != 0u) {
+    return 1.0f;  // the interior's fog is the room's (hazeFogTransmittanceOut)
+  }
   const float tau = min(s_hazeLayerColumnScale * hazeFogColumn(0.0f, 1.0f, kHazeInfiniteKm, args), 80.0f);
   return tau < 1e-6f ? 1.0f : max(exp(-tau) - tau * hazeE2(tau), 0.0f);
 }
@@ -759,7 +771,7 @@ vec2 hazeSkyDiffuseResponse(float fogAltitudeKm, float viewY, AtmosphereArgs arg
 // The fog's transmittance for sky light arriving at a point from `dirYUp`. From below, the light comes off the
 // ground: the fog between the point and the ground, times the share of the sky the ground receives.
 float hazeFogSkyTransmittance(float fogAltitudeKm, vec3 dirYUp, AtmosphereArgs args) {
-  if (dirYUp.y >= 0.0f) {
+  if (dirYUp.y >= 0.0f || args.hazeInterior != 0u) {
     return hazeFogTransmittanceOut(fogAltitudeKm, dirYUp, args);
   }
   const float toGround = max(fogAltitudeKm, 0.0f) / max(-dirYUp.y, 1e-4f);
@@ -882,17 +894,20 @@ vec3 hazeSkyHemisphere(float tau, float sign, float altitudeKm, Texture2D<float4
   return 2.0f * kPi * e2 * hazeSkyRings(lobe, spread, sign, altitudeKm, skyViewLut, cloudSkyLut, lutSampler, args);
 }
 
-// The sky light at the point: none in a test medium or an interior, and none while Reference Lights keeps
-// the sun only. The clouds dim the clear sky and add their own light (hazeSkyRadiance), as in the reference.
+// The sky light at the point: none in a test medium or a sealed space (hazeSealed), and none while Reference
+// Lights keeps the sun only. The clouds dim the clear sky and add their own light (hazeSkyRadiance), as in
+// the reference. An interior that is not sealed keeps its sky, which its windows let in; the scene's
+// visibility of the sky (HazeSkyLight scaled by hazeScaleSky) keeps it out of the rest of the room. Its fog
+// fills the room, not the sky above it, so the sky reaches it through no fog column.
 HazeSkyLight hazeSkyLightAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4> skyViewLut,
                             Texture2D<float4> cloudSkyLut, SamplerState lutSampler) {
   HazeSkyLight sky;
   sky.up = sky.down = sky.fluxTop = sky.fluxGround = vec3(0.0f);
   sky.lobeUp = sky.lobeDown = 1.0f;
-  if (args.hazeTestMedium != kHazeTestOff || args.hazeInterior != 0u || args.hazeRefLights == kHazeLightsSun) {
+  if (args.hazeTestMedium != kHazeTestOff || args.hazeSealed != 0u || args.hazeRefLights == kHazeLightsSun) {
     return sky;
   }
-  const bool fog = args.fogExtinctionPerKm > 0.0f;
+  const bool fog = args.fogExtinctionPerKm > 0.0f && args.hazeInterior == 0u;
   const float tauUp = fog ? s_hazeLayerColumnScale * hazeFogColumn(m.fogAltitudeKm, 1.0f, kHazeInfiniteKm, args) : 0.0f;
   const float tauDown = fog && m.fogAltitudeKm > 0.0f
     ? s_hazeLayerColumnScale * hazeFogColumn(m.fogAltitudeKm, -1.0f, m.fogAltitudeKm, args) : 0.0f;
@@ -908,6 +923,17 @@ HazeSkyLight hazeSkyLightAt(HazeMedium m, AtmosphereArgs args, Texture2D<float4>
                                                lutSampler, args);
   }
   return sky;
+}
+
+// The sky light with the share of the sky the scene leaves the point (its sky visibility, 0-1): every term
+// scales alike, the light the fog has diffused from the sky included.
+HazeSkyLight hazeScaleSky(HazeSkyLight sky, float visibility) {
+  HazeSkyLight r = sky;
+  r.up *= visibility;
+  r.down *= visibility;
+  r.fluxTop *= visibility;
+  r.fluxGround *= visibility;
+  return r;
 }
 
 // The sky light at a point with the ground's reflection added (hazeGroundBounce): the sun's share from
@@ -1073,6 +1099,14 @@ struct HazeNear {
 
 // `distanceWorld` along the pixel's ray (camera to the point), never past the range. Bilinear across
 // the screen; along depth only the two slices around the point.
+//
+// Near-half rule: the slice that holds a surface is read bilinearly from four columns, and a neighbor column
+// past the edge of a wall, a door frame or a window lit that slice from behind the surface (the air on the
+// other side). A wall pixel next to an opening then took up to one slice of that light, a rim of lit fog
+// along every edge within a few pixels of the opening. So where the surface lies in the near part of its
+// slice the partial slice takes the previous slice's source instead (one more fetch, the slice before it),
+// which lies wholly in front of the surface: fully over the slice's first quarter, blended into the slice's
+// own source over the middle half so that a floor receding through the slice shows no step.
 HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler, AtmosphereArgs args, vec2 screenUv,
                         vec3 dirYUp, float forwardPerDistance, float distanceWorld) {
   HazeNear r;
@@ -1098,6 +1132,22 @@ HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler
                         (1.0f - exp(-(tau - tauPrev))) / max(1.0f - exp(-sliceTau), vec3(1e-7f)),
                         vec3(f));
   r.inScatter = max(lerp(prev.rgb, next.rgb, saturate(w)), vec3(0.0f));
+  const float own = smoothstep(0.25f, 0.75f, f);
+  if (k > 0.0f && own < 1.0f) {
+    // Slice k - 1 added prev - before, through the transmittance to its front and its opacity. Over the
+    // partial slice [zPrev, point] the same source adds that times the transmittance across slice k - 1 and
+    // the partial slice's opacity over slice k - 1's.
+    const vec4 before = k > 1.0f ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (k - 1.5f) / n), 0) : vec4(0.0f);
+    const float tBeforeKm = apFroxelSliceToDepth((k - 1.0f) / n, args) * kmPerForward;
+    const vec3 tauBefore = min(k > 1.0f ? hazeTauMean(dirYUp, tBeforeKm, args) + before.a : vec3(0.0f), tauPrev);
+    const vec3 prevTau = tauPrev - tauBefore;
+    const vec3 partialTau = tau - tauPrev;
+    const vec3 extend = select(prevTau > vec3(1e-3f),
+                               exp(-prevTau) * (1.0f - exp(-partialTau)) / max(1.0f - exp(-prevTau), vec3(1e-7f)),
+                               partialTau / max(prevTau, vec3(1e-9f)));
+    const vec3 extended = prev.rgb + max(prev.rgb - before.rgb, vec3(0.0f)) * min(extend, vec3(1e4f));
+    r.inScatter = max(lerp(extended, r.inScatter, own), vec3(0.0f));
+  }
   r.transmittance = exp(-tau);
   return r;
 }
@@ -1543,6 +1593,11 @@ vec3 hazeGroundLevelFogFar(vec3 dirYUp, float groundKm, AtmosphereArgs args, Tex
 // is the segment's RGB transmittance.
 // A ray that reaches the sky (lengthKm at kHazeInfiniteKm or more) while it points down is followed to the
 // ground level and then along it (hazeGroundLevelFog), as the camera's rays are.
+// The scene's visibility of the sun and the sky at a secondary segment's origin (numosHazeSegment's visibility
+// overload sets them for one call): their light along the segment scales by it. 1 everywhere else.
+static float s_hazeSegmentSunVisibility = 1.0f;
+static float s_hazeSegmentSkyVisibility = 1.0f;
+
 vec3 hazeSegmentToEnd(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, float lengthKm, uint nodes,
                       bool includeAir, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
                       Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
@@ -1569,8 +1624,11 @@ vec3 hazeSegmentToEnd(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWor
       const HazeMedium m = hazeMediumAtRel(originRel + dirYUp * s, args);
       const vec3 worldPos = originWorld + dirWorld * numosAirKmToWorld(s, args);
       const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
-      const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT);
-      const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler);
+      HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT);
+      sun.beam *= s_hazeSegmentSunVisibility;
+      sun.diffuse *= s_hazeSegmentSunVisibility;
+      const HazeSkyLight sky = hazeScaleSky(hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler),
+                                            s_hazeSegmentSkyVisibility);
       fogIn += hazeFogSourcePerExtinction(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
     }
     fogIn *= opacity / float(count);
@@ -1591,8 +1649,12 @@ vec3 hazeSegmentToEnd(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWor
   m.ambientSource = (m.rayleighScattering + m.mieScattering) * hazeAmbient(args);
   const vec3 worldMid = originWorld + dirWorld * numosAirKmToWorld(0.5f * len, args);
   const float cloudT = apCloudSunTransmittance(worldMid, args, cloudShadowMap, cloudSampler);
-  const vec3 airSource = hazeSource(m, dirYUp, hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT),
-                                    hazeSunFogTau(m, args), hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler), args);
+  HazeSun airSun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT);
+  airSun.beam *= s_hazeSegmentSunVisibility;
+  airSun.diffuse *= s_hazeSegmentSunVisibility;
+  const vec3 airSource = hazeSource(m, dirYUp, airSun, hazeSunFogTau(m, args),
+                                    hazeScaleSky(hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler),
+                                                 s_hazeSegmentSkyVisibility), args);
   const vec3 airIn = airSource * len * hazeEscape(airTau);
   const vec3 airT = exp(-airTau);
   transmittance = fogT * airT;
