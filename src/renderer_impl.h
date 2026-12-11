@@ -188,8 +188,26 @@ struct Renderer::Impl {
     // Haze v3 traces the sun alone and leaves the sky visibility and local light stale; legacy may not
     // inherit that history, nor v3 legacy's.
     uint32_t hazeV3;
+    // Haze v3 traces the sky too, or leaves it stale (a sealed interior): one may not inherit the other's.
+    uint32_t hazeV3Sky;
   };
   ApGrid apGrid() const;
+  void applyHostFog(AtmosphereArgs& args) const;
+  // What buildAerialPerspectiveLights did with the host's lights this frame, for the [Haze] log line.
+  struct ApLightStats {
+    uint32_t host = 0;       // lights the host passed
+    uint32_t dark = 0;       // no radiance or no size
+    uint32_t outOfView = 0;  // reach (the cutoff's distance) touches no froxel in view
+    float reachMin = 1e30f;  // world units, over the lights with radiance
+    float reachMax = 0.0f;
+  };
+  ApLightStats m_apLightStats;
+  // The last [Haze] line's state and frame (logHazeState).
+  uint64_t m_hazeLogKey = ~0ull;
+  uint32_t m_hazeLogFrame = 0u;
+  void logHazeState(const AtmosphereArgs& args);
+  void dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid, uint32_t current,
+                              uint32_t localRadius, uint32_t skyRadius);
   void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void buildHazeVolumes(PassRecorder& rec);
@@ -200,7 +218,7 @@ struct Renderer::Impl {
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
   void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
   void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
-                      bool sunShadow, bool localShadow);
+                      bool sunShadow, bool localShadow, bool skyShadow);
   void dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
@@ -328,7 +346,7 @@ struct Renderer::Impl {
   Texture  m_apFroxelAux[2];       // R sky visibility, G age, B local-light visibility, A sun visibility
   Texture  m_apLightInjection;     // host-written local light, same grid
   Texture  m_apHiddenDepth;         // the tile depth's maximum over the columns a froxel's readers reach
-  Texture  m_apTileDepth[2];       // per froxel column: the deepest surface of its screen tile (paired with the history)
+  Texture  m_apTileDepth[2];       // per froxel column: the deepest (R) and nearest (G) surface of its screen tile (paired with the history)
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
   // Haze v3 volumes (the plan's section 2.3). Lit medium and integrated are live. The rest are
   // allocated with their final shapes and hold their "off" values until their phase writes them.
@@ -341,6 +359,9 @@ struct Renderer::Impl {
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;
+  // dispatchPostDepth traced and filtered the sky's visibility this frame (FrameOutputs::apFroxelAux R,
+  // AtmosphereArgs::hazeSkyShadow); A then holds the sun's.
+  bool     m_hazeSkyShadowValid = false;
   Texture  m_hazeSunShadow[2];     // R16F, cleared to 1 (unshadowed)
   Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
   Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0

@@ -62,7 +62,10 @@
 #define AP_TILE_DEPTH_OUTPUT             3
 #define AP_TILE_DEPTH_INPUT              4
 
-// aerial_perspective_froxel_filter: this frame's aux volume with the local-light visibility filtered.
+// aerial_perspective_froxel_filter: this frame's aux volume with the sky (R) and local-light (B)
+// visibility filtered, edge-aware against the tile depth's nearest surface (G).
 #define AP_FILTER_ARGS                   0
 #define AP_FILTER_INPUT                  1
 #define AP_FILTER_OUTPUT                 2
+#define AP_FILTER_ATMOSPHERE_ARGS        3
+#define AP_FILTER_TILE_DEPTH             4

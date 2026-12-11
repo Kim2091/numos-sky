@@ -141,7 +141,7 @@ vec3 hazeRefDirect(HazeMedium m, vec3 worldPos, vec3 viewDirYUp, bool fogOnly, A
     result += hazeSunAt(m, args, transmittanceLutInput, lutSampler, cloudT)
             * hazePhaseScattering(s, viewDirYUp, sunDir, args);
   }
-  if (args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u && args.hazeRefLights != kHazeLightsSun) {
+  if (args.hazeTestMedium == kHazeTestOff && args.hazeSealed == 0u && args.hazeRefLights != kHazeLightsSun) {
     const vec3 skyDir = hazeUniformSphere(rng);
     if (hazeRefVisible(worldPos, toWorld(skyDir, args))) {
       const vec3 sky = hazeSkyRadiance(skyDir, m.altitudeKm, args, skyViewLutInput, cloudSkyLutInput, lutSampler)

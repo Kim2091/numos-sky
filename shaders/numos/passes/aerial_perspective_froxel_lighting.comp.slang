@@ -106,10 +106,12 @@ struct ApLightingArgs {
   // 1: a froxel's sun or sky turn follows a per-froxel hashed phase; 0: the (x + y + z + frame)
   // checkerboard.
   uint hashedTurnPhase;
-  // 1: the sun ray every frame and no sky ray (haze v3 reads the sun visibility only; its sky light is
-  // not shadowed by the scene). The sky visibility keeps its history.
+  // 1: the sun ray every frame (haze v3, whose sun light takes this frame's visibility). Without
+  // skyWithSun no sky ray, and the sky visibility keeps its history.
   uint sunOnly;
-  uint pad10;
+  // With sunOnly, 1: the sky ray on the froxel's sky turns too, as without sunOnly (haze v3 with its sky
+  // light shadowed by the scene): the sun every frame, the sky every other frame.
+  uint skyWithSun;
   uint pad11;
 };
 
@@ -399,11 +401,12 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     // at the single rate.
     const bool penumbra = !fresh && lightingArgs.penumbraEveryFrame != 0u;
     const bool sunOnly = lightingArgs.sunOnly != 0u;
+    const bool skyTraced = !sunOnly || lightingArgs.skyWithSun != 0u;
     const bool sunEveryFrame = sunTraced && (sunOnly || (penumbra && apInPenumbra(previous.a)));
     const bool skyEveryFrame = (!sunTraced && lightingArgs.skyEveryFrameWithoutSun != 0u)
                             || (penumbra && apInPenumbra(previousAux.r));
     const bool sunTurn = !visibilityHeld && (fresh || sunParity || sunEveryFrame);
-    const bool skyTurn = !visibilityHeld && !sunOnly && (fresh || !sunParity || skyEveryFrame);
+    const bool skyTurn = !visibilityHeld && skyTraced && (fresh || !sunParity || skyEveryFrame);
     const float sunWeight = fresh ? 1.0f : sunEveryFrame ? weight : alternateWeight;
     const float skyWeight = fresh ? 1.0f
       : skyEveryFrame ? max(1.0f / newAge, args.apSkyHistoryWeightMin) : skyAlternateWeight;
