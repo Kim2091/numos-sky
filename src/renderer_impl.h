@@ -200,7 +200,7 @@ struct Renderer::Impl {
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
   void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
   void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
-                      bool sunShadow);
+                      bool sunShadow, bool localShadow);
   void dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
@@ -338,6 +338,9 @@ struct Renderer::Impl {
   // dispatchPostDepth wrote it (FrameOutputs::hazeFarSun, AtmosphereArgs::hazeFarSunShadow).
   Texture  m_hazeFarSun;
   bool     m_hazeFarSunValid = false;
+  // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
+  // AtmosphereArgs::hazeLocalShadow).
+  bool     m_hazeLocalShadowValid = false;
   Texture  m_hazeSunShadow[2];     // R16F, cleared to 1 (unshadowed)
   Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
   Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0

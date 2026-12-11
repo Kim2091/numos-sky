@@ -288,10 +288,13 @@ static const uint kHazeGlowTaps = 8u;
 
 // The glow of the tile's listed lights along one pixel's ray from the camera to endWorld, each weighted
 // by its glow weight w for this ray: radiance toward the camera, attenuated by the mean medium. Midpoint
-// taps in equiangular space; the medium is taken at every tap.
+// taps in equiangular space; the medium is taken at every tap. With localShadow (args.hazeLocalShadow and the
+// host bound the volume) each light's glow also takes the froxels' local-light visibility (froxelAux B,
+// Local Light Shadows) once, where the ray passes closest to the light, so a lamp behind a wall does not glow
+// in the air in front of it. One read per light, not per tap, keeps the sky composite's compile time.
 vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
               Texture2DArray<float4> atlas, SamplerState atlasSampler, Texture3D<float4> integrated,
-              SamplerState volumeSampler, AtmosphereArgs args,
+              Texture3D<float4> froxelAux, bool localShadow, SamplerState volumeSampler, AtmosphereArgs args,
               vec2 screenUv, vec3 dirWorld, vec3 dirYUp, float forwardPerDistance, float endWorld) {
   vec3 total = vec3(0.0f);
   if (args.apLocalLightCount == 0u || args.hazeGlowTileCap == 0u || !(endWorld > 0.0f)) {
@@ -351,6 +354,14 @@ vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<
       const float tauLight = hazeLightFogTau(m, toLightDir, length(light.position - p), args);
       sum += incident * hazeLightScattering(m, dot(dirWorld, toLightDir), tauLight, args)
            * exp(-(hazeTauMean(dirYUp, tKm, args) + residual)) * dsKm;
+    }
+    // The visibility at the ray's closest approach to the light within [a, b], where the glow is brightest.
+    // It is read no deeper than the slice holding the pixel's surface (endWorld), because the froxels behind
+    // it hold other rays' air, moved in front of their own surfaces.
+    if (localShadow) {
+      const float tv = clamp(t0, a, b);
+      sum *= saturate(froxelAux.SampleLevel(volumeSampler,
+        vec3(screenUv, apFroxelSliceCoordBefore(tv * forwardPerDistance, endWorld * forwardPerDistance, args)), 0).b);
     }
     if (all(isfinite(sum))) {
       total += w * sum;

@@ -2492,20 +2492,28 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
 // as before, unclamped.
 void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ) {
   m_hazeFarSunValid = false;
+  m_hazeLocalShadowValid = false;
   if (!m_apNearPending) {
     return;
   }
   m_apNearPending = false;
   GpuZone zone(rec.gpu(), "Atmosphere Aerial Perspective Near");
   // Haze v3 with Scene Shadows runs the tile depth and the froxel lighting pass below for the sun's
-  // visibility alone (sunOnly), then its own passes. Its local lights are its own (dispatchHazeV3),
-  // so the lighting pass's copy of the args has none.
+  // visibility (sunOnly: no sky ray), then its own passes. With Local Light Shadows and local lights in
+  // view, the same pass also traces one shadow ray per froxel toward a light of its cluster, as legacy
+  // does; v3 takes only the resulting visibility (aux B), never the pass's own local in-scatter, and
+  // lights the haze with its own closed-form light segments (dispatchHazeV3). The host's light injection
+  // stays legacy's.
   const bool hazeV3 = m_apNearArgs.apHazeMode != 0u;
   const bool hazeV3SunShadow = hazeV3 && m_apNearArgs.apSceneShadow != 0u && m_inputs.opaqueTlas != 0;
+  const bool hazeV3LocalShadow = hazeV3 && m_apNearArgs.apLocalLightShadows != 0u
+    && m_apNearArgs.apLocalLightCount != 0u && m_inputs.opaqueTlas != 0;
   AtmosphereArgs nearArgs = m_apNearArgs;
   if (hazeV3) {
-    nearArgs.apLocalLightCount = 0u;
-    nearArgs.apLocalLightShadows = 0u;
+    if (!hazeV3LocalShadow) {
+      nearArgs.apLocalLightCount = 0u;
+      nearArgs.apLocalLightShadows = 0u;
+    }
     nearArgs.apHostLightInjection = 0u;
   }
   const AtmosphereArgs& args = nearArgs;
@@ -2530,8 +2538,8 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   // The host's linear view Z is at the render resolution. Without it the 1x1 stand-in is read.
   const uint32_t hazeWidth = linearViewZ != 0 ? std::max(m_inputs.renderWidth, 1u) : 1u;
   const uint32_t hazeHeight = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
-  if (hazeV3 && !hazeV3SunShadow) {
-    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, false);
+  if (hazeV3 && !hazeV3SunShadow && !hazeV3LocalShadow) {
+    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, false, false);
     return;
   }
 
@@ -2615,13 +2623,30 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   rec.barrier();
 
   if (hazeV3) {
-    // The lit medium reads this frame's sun visibility; the legacy filter and integration do not run.
+    // The lit medium reads this frame's sun visibility (lighting A) and local-light visibility (aux B); the
+    // legacy integration does not run. With local shadows the local-light visibility filter runs as for
+    // legacy, into the spare aux volume, and both the lit medium and the composite's per-pixel glow read that
+    // filtered copy, so the froxels and the glow they hand over to agree.
     m_apAuxOutputIndex = current;
+    if (hazeV3LocalShadow && localFilter) {
+      GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
+      const uint32_t filterArgs[4] = { localFilterRadius, grid.x, grid.y, grid.z };
+      rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));
+      rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);
+      rec.bindTexture(AP_FILTER_OUTPUT, m_apFroxelAux[m_apHistoryIndex]);
+      rec.setPass(PassId::aerial_perspective_froxel_filter);
+      rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
+      rec.barrier();
+      m_apAuxOutputIndex = m_apHistoryIndex;
+    }
     m_apHistoryIndex = current;
     m_apHistoryValid = true;
     m_apLastFrame = m_apNearFrame;
-    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, true);
-    dispatchHazeFarSun(rec, depth, surfaceArgs);
+    m_hazeLocalShadowValid = hazeV3LocalShadow;
+    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, hazeV3SunShadow, hazeV3LocalShadow);
+    if (hazeV3SunShadow) {
+      dispatchHazeFarSun(rec, depth, surfaceArgs);
+    }
     return;
   }
 
@@ -2751,8 +2776,11 @@ void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, cons
 // sunShadow: the froxel lighting pass traced the sun's visibility this frame (m_apFroxelLighting at
 // m_apHistoryIndex, A), and the lit medium takes it. Otherwise the lit medium's apSceneShadow is 0 and the
 // sun is unshadowed by the scene.
+// localShadow: the same pass traced the local lights' visibility this frame (m_apFroxelAux at
+// m_apAuxOutputIndex, B, filtered when the filter ran), and the lit medium takes it. Otherwise the lit
+// medium's apLocalLightShadows is 0 and the local lights are unshadowed by the scene.
 void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height,
-                                    const float surfaceArgs[4], bool sunShadow) {
+                                    const float surfaceArgs[4], bool sunShadow, bool localShadow) {
   AtmosphereArgs args = m_apNearArgs;
   const ApGrid grid = m_apNearGrid;
   const bool reference = args.apHazeMode == 2u;
@@ -2765,6 +2793,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     GpuZone inner(rec.gpu(), "Haze v3 Lit Medium");
     AtmosphereArgs litArgs = args;
     litArgs.apSceneShadow = sunShadow ? 1u : 0u;
+    litArgs.apLocalLightShadows = localShadow ? 1u : 0u;
     rec.bindConstants(HAZE_LIT_ATMOSPHERE_ARGS, &litArgs, sizeof(AtmosphereArgs));
     rec.bindConstants(HAZE_LIT_CAMERA, &m_inputs.camera, sizeof(Camera));
     rec.bindTexture(HAZE_LIT_LINEAR_VIEW_Z, depth);
@@ -2783,6 +2812,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
     rec.bindBuffer(HAZE_LIT_VOLUMES, m_hazeVolumeBuffer);
     rec.bindTexture(HAZE_LIT_SUN_VISIBILITY, m_apFroxelLighting[m_apHistoryIndex]);
+    rec.bindTexture(HAZE_LIT_LOCAL_VISIBILITY, m_apFroxelAux[m_apAuxOutputIndex]);
     rec.setPass(PassId::haze_v3_lit_medium);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
@@ -4919,6 +4949,7 @@ void Renderer::Impl::publishOutputs() {
   const bool farSun = hazeV3 && m_hazeFarSunValid && m_hazeFarSun.isValid();
   o.hazeFarSun = farSun ? m_hazeFarSun.handle : 0;
   o.args.hazeFarSunShadow = farSun ? 1u : 0u;
+  o.args.hazeLocalShadow = hazeV3 && m_hazeLocalShadowValid ? 1u : 0u;
   o.hazeShapingAtlas = hazeShapingAtlas();
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
