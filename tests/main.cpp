@@ -653,7 +653,7 @@ static void testHazeLocalShadow() {
 // Runs the v3 haze for four frames (camera at y 2 looking down +Z, 64x32) and returns the renderer's outputs.
 struct HazeRun {
   bool interior = false, sealed = false, tlas = true;
-  float hostFogMeters = 0.0f;
+  float hostFogMeters = 0.0f;  // world units (FrameInputs::hostFogVisibilityWorldUnits)
   Vector3 hostFogColor = Vector3(1.0f, 1.0f, 1.0f);
   const LocalLight* lights = nullptr;
   uint32_t lightCount = 0u;
@@ -680,7 +680,7 @@ static void runHaze(Renderer& renderer, LifetimeGpu& gpu, GpuHandle depth, const
     in.opaqueTlas = r.tlas ? 999 : 0;
     in.interior = r.interior;
     in.sealed = r.sealed;
-    in.hostFogVisibilityMeters = r.hostFogMeters;
+    in.hostFogVisibilityWorldUnits = r.hostFogMeters;  // 1 unit per meter here
     in.hostFogColor = r.hostFogColor;
     in.localLights = r.lights;
     in.localLightCount = r.lightCount;
@@ -757,7 +757,7 @@ static void testHazeOpenness() {
   }
 }
 
-// The host's game fog (FrameInputs::hostFogVisibilityMeters, Remix's D3D9 fog): the v3 fog is the denser of it and
+// The host's game fog (FrameInputs::hostFogVisibilityWorldUnits, Remix's D3D9 fog): the v3 fog is the denser of it and
 // the configured one at the fog's base, outdoors and in an interior, and its tint follows the denser one.
 static void testHazeHostFog() {
   struct Case { bool interior; float host; float expectSigma; bool hostTint; };
@@ -792,6 +792,24 @@ static void testHazeHostFog() {
     } else {
       CHECK(o.fogTintR == 1.0f && o.fogTintG == 1.0f && o.fogTintB == 1.0f);
     }
+    renderer.releaseGpuResources(gpu);
+  }
+  // The host gives world units; NUMOS converts with the haze's scale (unitsPerMeter x hazeWorldScale):
+  // 42000 units at 70 units per meter and haze world scale 2 are 300 haze meters.
+  {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.fogVisibilityMeters = 1000.0f;
+    s.unitsPerMeter = 70.0f;
+    s.hazeWorldScale = 2.0f;
+    renderer.setSettings(s);
+    HazeRun r;
+    r.hostFogMeters = 42000.0f;
+    runHaze(renderer, gpu, depth, r);
+    CHECK(std::fabs(renderer.outputs().args.fogExtinctionPerKm - sigma300) < 1e-3f * sigma300);
     renderer.releaseGpuResources(gpu);
   }
   // Legacy takes no host fog (its composite draws the game's fog itself).

@@ -602,14 +602,15 @@ void Renderer::Impl::updateCelestial() {
 // light (updateCelestial) in the sun's slot, so they light with the moon exactly as with the sun:
 // phase octaves, shadow map, planet shadow, transmittance. Everything else (the sky, the ground, the
 // host) reads getAtmosphereArgs() with the real sun.
-// The host's game fog (FrameInputs::hostFogVisibilityMeters) laid over the fog in `args`: the denser of the
+// The host's game fog (FrameInputs::hostFogVisibilityWorldUnits) laid over the fog in `args`: the denser of the
 // two at the fog's base (Koschmieder, sigma = ln(50) / V), and a tint that follows the host's colour, fully
 // once its fog is the denser, in proportion to its density below that. A black host colour leaves the tint.
 void Renderer::Impl::applyHostFog(AtmosphereArgs& args) const {
-  if (!(m_inputs.hostFogVisibilityMeters > 0.0f)) {
+  const float visibilityKm = m_inputs.hostFogVisibilityWorldUnits / hazeWorldUnitsPerKm();
+  if (!(visibilityKm > 0.0f) || !std::isfinite(visibilityKm)) {
     return;
   }
-  const float host = 3.912f / (m_inputs.hostFogVisibilityMeters * 0.001f);
+  const float host = 3.912f / visibilityKm;
   const float own = args.fogExtinctionPerKm;
   const float share = host >= own ? 1.0f : host / own;
   args.fogExtinctionPerKm = std::max(own, host);
@@ -1326,7 +1327,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.fogTintR = std::min(std::max(m_settings.fogTint.x, 0.0f), 1.0f);
     args.fogTintG = std::min(std::max(m_settings.fogTint.y, 0.0f), 1.0f);
     args.fogTintB = std::min(std::max(m_settings.fogTint.z, 0.0f), 1.0f);
-    // The host's game fog (FrameInputs::hostFogVisibilityMeters, v3 only): the fog is at least as dense at
+    // The host's game fog (FrameInputs::hostFogVisibilityWorldUnits, v3 only): the fog is at least as dense at
     // its base, and its tint follows the denser of the two (applyHostFog). An interior's fog takes it below.
     const bool hazeV3Fog = active && m_settings.hazeMode != 0;
     if (hazeV3Fog) {
@@ -2430,7 +2431,7 @@ void Renderer::Impl::logHazeState(const AtmosphereArgs& args) {
   }
   const uint64_t key = uint64_t(args.apHazeMode) | (uint64_t(args.hazeInterior) << 4) | (uint64_t(args.hazeSealed) << 5)
                      | (uint64_t(m_apLightCount != 0u) << 6) | (uint64_t(m_inputs.opaqueTlas != 0) << 7)
-                     | (uint64_t(m_inputs.hostFogVisibilityMeters > 0.0f) << 8);
+                     | (uint64_t(m_inputs.hostFogVisibilityWorldUnits > 0.0f) << 8);
   const bool periodic = args.hazeInterior != 0u && m_inputs.frameIndex - m_hazeLogFrame >= 600u;
   if (key == m_hazeLogKey && !m_inputs.worldChanged && !periodic) {
     return;
@@ -2441,7 +2442,7 @@ void Renderer::Impl::logHazeState(const AtmosphereArgs& args) {
   logInfo(format("[Haze] mode=", args.apHazeMode, " interior=", args.hazeInterior, " sealed=", args.hazeSealed,
                  " tlas=", m_inputs.opaqueTlas != 0 ? 1 : 0, " sceneShadow=", args.apSceneShadow,
                  " fog: sigma=", args.fogExtinctionPerKm, "/km H=", args.fogScaleHeightKm, "km hostFog=",
-                 m_inputs.hostFogVisibilityMeters, "m interiorFog=", m_settings.hazeInteriorFogVisibilityMeters,
+                 1000.0f * m_inputs.hostFogVisibilityWorldUnits / hazeWorldUnitsPerKm(), "m interiorFog=", m_settings.hazeInteriorFogVisibilityMeters,
                  "m ambient=", m_settings.hazeInteriorAmbient,
                  " lights: host=", l.host, " used=", m_apLightCount, " dark=", l.dark, " outOfView=", l.outOfView,
                  " reach=", l.reachMax > 0.0f ? l.reachMin : 0.0f, "-", l.reachMax, " cutoff=",
