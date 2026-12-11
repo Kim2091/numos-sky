@@ -199,9 +199,9 @@ One participating medium, evaluated identically by both volumes:
     held instead of writing 1, so switching scene shadows off in a room traced as dark changed
     nothing; it now writes 1, and the flag is part of the history key, so a toggle resets the grid.
   * **Haze v3** (`hazeMode` 1 and 2) runs this pass too while Scene Shadows is on and the host has a
-    TLAS, for the sun alone (`ApLightingArgs::sunOnly`): the tile depth (and the hidden depth), then
-    the lighting pass with the sun ray every frame, no sky ray, and no local lights unless Local
-    Light Shadows traces them (below). The v3 lit medium
+    TLAS (`ApLightingArgs::sunOnly`): the tile depth (and the hidden depth), then the lighting pass
+    with the sun ray every frame, the sky ray on alternate frames (`ApLightingArgs::skyWithSun`, below)
+    and no local lights unless Local Light Shadows traces them (below). The v3 lit medium
     (`haze_v3_lit_medium`, binding `HAZE_LIT_SUN_VISIBILITY`) multiplies the sun's beam and its
     diffused light by the froxel's sun visibility, the top percent stretched to 1 so open air stays
     exactly unshadowed. The integration and the composite are v3's own. The history key
@@ -240,6 +240,52 @@ One participating medium, evaluated identically by both volumes:
     2026-12-11 v3 lit the haze with its lamps unshadowed: a lamp behind a wall glowed in the air on the
     other side, and doorways cast no light shafts. Without the option, without lamps or without a TLAS
     v3's local light is unshadowed, as before.
+    **Sky visibility under v3** (2026-12-11). With Scene Shadows and a TLAS, and unless the host says the
+    space is sealed, v3 traces the sky ray too (`skyWithSun`: on the frames the sun's parity leaves free,
+    4 stratified rays for a fresh froxel, as legacy) into aux R. The lit medium scales the whole sky term of
+    the froxel (`hazeScaleSky`: the sky's up and down radiance and the top and ground flux that light the
+    fog) by R, the top percent stretched to 1 so open air is bit-identical to an untraced frame
+    (`AtmosphereArgs::hazeSkyShadow`). Until then v3 lit the air of a room, a cave or a street canyon with
+    the full sky dome, which read as a fog-coloured veil indoors. Estimated cost: half a ray per froxel per
+    frame on top of the sun's, plus 4 for each fresh froxel.
+    **Edge-aware visibility filter.** The froxel filter (`aerial_perspective_froxel_filter`) blurs aux R
+    (radius `aerialPerspectiveSkyFilterRadius`) and B (radius `aerialPerspectiveLocalLightFilterRadius`)
+    with separate tents. With `aerialPerspectiveEdgeAwareFilter` (on by default) a neighbour column is
+    dropped when its nearest surface, or the nearest surface of the column halfway to it, lies in front
+    of the froxel's slice: a wall between a lit and an unlit space no longer blurs the lit side's
+    visibility into the dark side (fog showing through thin geometry). The tile depth pass therefore
+    writes two channels (`apTileSurfaceRange`: x the deepest surface of the tile, y the nearest), and the
+    filter reads y. Every other reader takes x as before.
+    **Interiors.** `FrameInputs::interior` picks the indoor medium only: an even fog
+    (`hazeInteriorFogVisibilityMeters`, or the host's fog), no atmosphere, no far field, no fog diffusion
+    and no rolling fog (`AtmosphereArgs::hazeInterior`). It no longer takes the sun and the sky away: both
+    FO4 and FNV show the sky through windows in interior cells, and the traced sun and sky visibility keep
+    their light where it comes in. Light columns toward the sun and the sky cross no interior fog. The
+    sun and the sky leave the haze only with `FrameInputs::sealed` (a host that verified the space has
+    no openings), or when nothing can measure their visibility (no TLAS, or Scene Shadows off), which
+    keeps the old interior answer (`AtmosphereArgs::hazeSealed`). The far field stays off indoors: it
+    holds the exterior air, and an even interior fog out to infinity would turn the window sky into
+    fog colour. `hazeInteriorAmbient` stays an opt-in.
+    **Host fog.** `FrameInputs::hostFogVisibilityWorldUnits` and `hostFogColor` carry a fog the host's
+    game draws (Remix: the D3D9 fixed-function fog, `rtx.numos.gameFogInHaze`). v3's fog at its base is
+    the denser of the configured fog and this one (`applyHostFog`), outdoors and indoors, and the tint
+    follows the host's colour in proportion to its share. The distance converts with the haze's scale.
+    **Reflections.** A PSR reflection's reflected segment (`numosHazeSegment` with a visibility pair)
+    lights its fog with the sun and sky visibility of the froxel at the reflecting surface
+    (`numosHazeSurfaceVisibility`, aux A and R), so a reflection indoors does not glow with daylight
+    the room does not get.
+    **Near-half rule** (`hazeNearLookup`). A surface's slice is read bilinearly from four columns, and a
+    neighbour column past the edge of a wall or a window frame carries the lit air behind the surface
+    into that slice: a rim of fog along edges next to openings. Where the surface lies in the first
+    quarter of its slice the lookup takes the previous slice's source over the partial slice instead
+    (one more fetch), blended back to the slice's own over the middle half. A 1-D model with a 20 times
+    brighter space behind the opening (deploy notes, `near_half_model.py`) puts the rim at +6 to +31 %
+    of the true in-scatter without the rule, 0 % for surfaces in the slice's first quarter with it, and
+    unchanged (+1 to +25 %) for surfaces in its second half. Removing that rest needs the neighbour
+    columns' own depths (more fetches) and is not done.
+    **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
+    the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
+    whenever that state changes and every 600 frames indoors.
   * What is stored is lighting only, never the medium: sun visibility (scene only), sky
     visibility, and local-light in-scatter per unit scattering coefficient. Cloud shadow, sun
     transmittance, phase and density are smooth and analytic, so they are recomputed every frame
@@ -531,7 +577,7 @@ matching it to the strip, never by how bright it looks. Auto exposure may stay o
 | --- | --- | --- |
 | 0 | Off | |
 | 1 | Sun Visibility | Sun visibility (scene only) of the froxel at the pixel's own forward depth, clamped to the near range; sky pixels show the grid's last slice. Gray, white = sees the sun. |
-| 2 | Sky Visibility | Sky visibility, same place. |
+| 2 | Sky Visibility | Sky visibility, same place. Views 1, 2, 6 and 7 also work under v3: with v3's sky trace on they show the traced values; otherwise white, or black when the haze takes the sun and sky away (`hazeSealed`). |
 | 3 | Haze Brightness | Luminance the composite adds at the pixel (`airInScatter`: near-field in-scatter including the per-pixel lamp glow, and past the near range the fog and far field; on a sky pixel the near field and the fog only, since the sky carries the far air), in absolute cd/m^2: pre-exposure removed, times `FrameOutputs::luxPerUnit`. False color, one color per power of ten: 1e-4 dark blue, 1e-3 blue, 1e-2 cyan, 0.1 green, 1 yellow, 10 orange, 100 red, 1e3 magenta, 1e4 white; a dark line at every power of ten; black below 1e-4. |
 | 4 | No Sun or Sky Light | The normal image, with the near field integrated as if every froxel's sun and sky visibility were 0. Local lights, host injection, the per-pixel glow and everything past the near range are untouched. Only the near-field integration changes (`numosAirSegment` for secondary rays does not). |
 | 5 | Haze Transmittance | RGB transmittance the composite applies to the surface (or to the sky beyond the near field). White = clear. |
