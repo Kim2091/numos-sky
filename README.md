@@ -100,6 +100,9 @@ The viewer renders the sky, clouds and aerial perspective over a flat ground pla
 writes a PNG. It needs `build/spirv`, `build/viewer_spirv` (both made by `tools/regen.py`) and the
 built `numos_viewer`. `tools/run_viewer.py` lists its options.
 
+`python tools/check_aureole.py` renders the glow around the sun behind cloud and fails if it lights cloud
+the sun does not reach (docs/night-sky.md, "Disk aureole").
+
 ### Interactive viewer
 
 ```
