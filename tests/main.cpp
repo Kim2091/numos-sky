@@ -1119,6 +1119,17 @@ static void testGroundStandIn() {
     CHECK(o.back().groundLevelMeasured && std::fabs(o.back().groundLevelWorldUnits - 230.0f) < 1e-2f);
   }
   {
+    // ... and the measurement eases in from it: 35 m in 2 s, no step.
+    std::vector<FrameOutputs> o;
+    run(195.0f, true, true, o);
+    float fastest = 0.0f;
+    for (size_t i = 5; i < o.size(); ++i) {
+      fastest = std::max(fastest, std::fabs(o[i].groundLevelWorldUnits - o[i - 1].groundLevelWorldUnits));
+    }
+    CHECK(o[200].groundLevelWorldUnits == 195.0f && std::fabs(o.back().groundLevelWorldUnits - 230.0f) < 1e-2f);
+    CHECK(fastest > 0.1f && fastest < 0.5f);
+  }
+  {
     // A host that never gives anything to measure keeps the configured level, 0 included.
     std::vector<FrameOutputs> o;
     run(0.0f, false, false, o);

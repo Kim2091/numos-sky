@@ -536,13 +536,15 @@ struct Renderer::Impl {
   bool            m_groundFieldValid = false;
   Vector3         m_groundHoldAnchorYUp { 0.0f, 0.0f, 0.0f };  // the anchor of the previous frame
   double          m_groundSettleUntil = -1.0;  // after a cut or world change the output may move at the settle rate until then
-  // Before the first measurement with no level configured: the camera's feet stand in, and the first
-  // measurement is eased in from there (updateGroundLevel).
+  // Before the first measurement: the configured level, or with none the camera's feet, stand in, and the
+  // first measurement is eased in from there (updateGroundLevel).
   bool            m_groundProbesSeen = false;  // the host has given a TLAS or ground points this session
   bool            m_groundStandInValid = false;
   float           m_groundStandInYUp = 0.0f;
+  float           m_groundWaitedSeconds = 0.0f;  // how long nothing was measured, with the level at m_groundWaitedYUp
+  float           m_groundWaitedYUp = 0.0f;
   Vector3         m_groundStandInAnchorYUp { 0.0f, 0.0f, 0.0f };  // the anchor of its last frame
-  float           m_groundEaseOffsetYUp = 0.0f;   // stand-in less the first measured level, faded out over
+  float           m_groundEaseOffsetYUp = 0.0f;   // level used until then less the first measured one, faded out over
   float           m_groundEaseSeconds = -1.0f;    // ... kGroundEaseSeconds; the time since then, < 0 = no ease
   bool            m_groundInterior = false;    // last frame was inside an interior cell
   float           m_groundInteriorYUp = 0.0f;  // the floor the camera entered the interior at

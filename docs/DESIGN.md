@@ -208,7 +208,8 @@ fog and the deck stay where they were and the player rises out of them.
   false. A configured level (`groundLevelWorldUnits` other than 0) then stays in force, for every
   consumer. With none, the host's origin would be a guess that can lie hundreds of metres off, so the
   camera's feet stand in: held where they first were, lowered as the camera goes down, seated again by a
-  cut or a step over 25 true metres. The first measurement fades in from the stand-in over 2 s, so
+  cut or a step over 25 true metres. The first measurement fades in from the stand-in, or from a configured level that
+  was in force for more than half a second, over 2 s, so
   the fog and the clouds do not jump. A host that has never given a TLAS or ground points keeps the
   configured level, 0 included, and the v3 haze stands its height fog on the camera's own height less
   Haze Eye Height (as with `hazeGroundFromCamera`).
