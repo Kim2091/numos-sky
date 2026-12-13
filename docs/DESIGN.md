@@ -255,7 +255,9 @@ froxel is about 1.6% of its distance wide and 6.5% deep (0.1 m by 0.6 m at 7 m w
 slices, at 16:9 and a 70 degree field of view),
 so the grid resolves a wisp of a few meters over the first tens of meters, which is as far as a fog dense
 enough to show such a wisp lets one see; a grid of 3 px and 256 slices gives the same picture to a third of
-an 8-bit level on average. Each octave fades out where the froxels no longer resolve it, so nothing
+an 8-bit level on average. A slice takes the wisps' mean over its depth (`hazeRollFroxelFactor`, up to 6
+samples), not its middle: with one sample a slice deeper than a wisp caught it by chance, and the fog turned to
+noise as the camera moved forward. Each octave fades out where the samples no longer resolve it, so nothing
 shimmers. Every path that reads the camera's haze takes the wisps with it, lit as the fog around them: sky
 and surface pixels, what the host lays in front of them, the local lights' glow, and the reference mode.
 Secondary rays (`numosHazeSegment`) take the fog's mean, without rolling fog. What a wisp shows depends on

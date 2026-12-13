@@ -112,10 +112,10 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   }
 
   const vec3 worldPos = args.cameraPosition + rayVector * z;
-  // The full medium (rolling fog and local volumes), band-limited to the froxel's width.
+  // The full medium: the rolling fog's mean over the whole slice, and the local volumes.
   float excess;
-  const HazeMedium m = hazeMediumFull(worldPos, hazeFroxelWidthAt(z * length(rayVector), args), z, hazeVolumes, args,
-                                      excess);
+  const float roll = hazeRollFroxelFactor(rayVector, zNear, zFar, hazeFroxelWidthAt(z * length(rayVector), args), args);
+  const HazeMedium m = hazeMediumRolled(worldPos, roll, hazeVolumes, args, excess);
   // Under a bank of rolling fog the light crosses a denser column.
   const vec2 rollLight = hazeRollLight(worldPos, m.fogAltitudeKm, hazeFroxelWidthAt(z * length(rayVector), args), z, args);
   s_hazeSunColumnScale = rollLight.x;
