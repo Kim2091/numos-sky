@@ -3940,6 +3940,7 @@ namespace {
   constexpr float  kGroundEyeHeightMeters = 1.7f;  // the camera's feet (and an interior's floor) are this far below it
   constexpr float  kGroundEaseSeconds = 2.0f;      // the first measurement after a stand-in level fades in over this
   constexpr float  kGroundEaseMaxStepSeconds = 0.1f;  // ... and a hitch counts as this much of it at most
+  constexpr float  kGroundEaseAfterSeconds = 0.5f;  // a configured level gives way at once to a measurement sooner than this
   constexpr float  kGroundStandInStepMeters = 25.0f;  // a camera step above this (true metres) re-seats the stand-in
   constexpr float  kGroundVisibilitySlack = 0.02f; // a probe hit is hidden if a blocker lies in front of its last 2 %
   constexpr float  kGroundFrustumMargin = 0.9f;    // a probe hit counts inside this fraction of the frustum's extent
@@ -4011,6 +4012,7 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
     }
     m_groundInterior = true;
     m_groundStandInValid = false;
+    m_groundWaitedSeconds = 0.0f;
     m_groundEaseSeconds = -1.0f;
     m_groundInteriorYUp = std::min(m_groundInteriorYUp, floorYUp);
     m_groundOutputYUp = m_groundInteriorYUp;
@@ -4027,6 +4029,7 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
     m_groundFieldValid = false;
     m_groundOutputValid = false;
     m_groundStandInValid = false;
+    m_groundWaitedSeconds = 0.0f;
     m_groundEaseSeconds = -1.0f;
     for (GroundProbeSlot& slot : m_groundProbeSlots) {
       slot.stale = slot.pending;
@@ -4117,7 +4120,7 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
     // hundreds of metres from the land, and a measurement can take seconds to come (a level still loading,
     // a view of the sky). The camera's feet stand in: held where they first were, lowered with the camera
     // (as in an interior), and re-seated by a cut or a step no walk makes (a camera placed after the load).
-    // A configured level is the user's word and is used as it is; so is 0 with a host that never gives
+    // A configured level is the user's word and is used as it is until then; so is 0 with a host that never gives
     // anything to measure, where a stand-in would never be replaced.
     const float feetYUp = anchorYUp.y - kGroundEyeHeightMeters * unitsPerMeter;
     m_groundProbesSeen = m_groundProbesSeen || m_inputs.opaqueTlas != 0
@@ -4136,15 +4139,20 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
       } else {
         m_groundStandInValid = false;
       }
+      m_groundWaitedYUp = groundYUp;
+      m_groundWaitedSeconds += std::min(dt, kGroundEaseMaxStepSeconds);
     } else {
-      // The first measurement: the fog and the clouds go from the stand-in to it smoothly, not in one frame.
-      if (m_groundStandInValid) {
-        m_groundEaseOffsetYUp = m_groundStandInYUp - groundYUp;
+      // The first measurement: the fog and the clouds go from the level used until now, the stand-in or the
+      // configured one, to it smoothly, not in one frame. One that comes within a few frames of a load sets a
+      // configured level right at once: nothing has been seen with it yet.
+      if (m_groundStandInValid || m_groundWaitedSeconds > kGroundEaseAfterSeconds) {
+        m_groundEaseOffsetYUp = m_groundWaitedYUp - groundYUp;
         m_groundEaseSeconds = 0.0f;
         m_groundStandInValid = false;
       } else if (m_groundEaseSeconds >= 0.0f) {
         m_groundEaseSeconds += std::min(dt, kGroundEaseMaxStepSeconds);
       }
+      m_groundWaitedSeconds = 0.0f;
       if (m_groundEaseSeconds >= kGroundEaseSeconds) {
         m_groundEaseSeconds = -1.0f;
       }
