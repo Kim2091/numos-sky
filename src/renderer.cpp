@@ -1391,7 +1391,12 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apLightClusterCap = hazeV3 ? AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER : 16u;
     args.hazeGlowTileCap = hazeV3 ? static_cast<uint32_t>(std::clamp(m_settings.hazeGlowTileMaxCount, 0, 64)) : 0u;
     args.hazeLightTaps = m_settings.qualityLevel <= 0 ? 3u : 2u;
-    args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f);
+    // The window is at least as wide on screen as at the default froxel size. In froxel widths alone it shrank
+    // with smaller froxels, and the hand-over to the froxels showed as a ring close around the lamp.
+    constexpr float kGlowWindowReferencePixels = 8.0f;
+    const float froxelPixels = static_cast<float>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+    args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f)
+                               * std::max(kGlowWindowReferencePixels / froxelPixels, 1.0f);
     {
       // A froxel column spans 2 / (P00 x columns) of forward distance per unit forward distance.
       const float p00 = std::abs(m_inputs.camera.viewToProjection.m[0].x);
