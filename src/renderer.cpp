@@ -158,6 +158,11 @@ namespace {
     args.apDebugNitsPerUnit          = 0.0f;
     args.apDebugView                 = 0u;
     args.apDebugRadianceScale        = 0.0f;
+    // The haze v3 block: only the aerial perspective, haze and composite passes read it, and they run
+    // every frame. The rolling fog's wind offset moves every frame, so keyed here it re-baked the sky
+    // LUTs, and reset the cloud interleave, on every frame.
+    std::memset(&args.apHazeMode, 0,
+                offsetof(AtmosphereArgs, hazeSealed) + sizeof(args.hazeSealed) - offsetof(AtmosphereArgs, apHazeMode));
   }
 
   float quantizeDirComponent(float v, float stepRad) {
