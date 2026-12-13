@@ -204,10 +204,14 @@ fog and the deck stay where they were and the player rises out of them.
   for 8 s more it may move 4 true metres a second: an arrival settles while the picture fades in. A
   re-measurement (a new `groundSmoothingMeters`, which discards the field) glides at that rate too.
 - *Nothing measured*: without a TLAS and without ground points, or with a TLAS in which the camera sees
-  no ground (open sea, the first frames after a load), the configured level stays in force
-  and `FrameOutputs::groundLevelMeasured` is false. The v3 haze then stands its height fog on the
-  camera's own height less Haze Eye Height (as with `hazeGroundFromCamera`): the configured level is a
-  guess, and fog whose base is far from the player is either gone or everywhere.
+  no ground (open sea, the first frames or seconds after a load), `FrameOutputs::groundLevelMeasured` is
+  false. A configured level (`groundLevelWorldUnits` other than 0) then stays in force, for every
+  consumer. With none, the host's origin would be a guess that can lie hundreds of metres off, so the
+  camera's feet stand in: held where they first were, lowered as the camera goes down, seated again by a
+  cut or a step over 25 true metres. The first measurement fades in from the stand-in over 2 s, so
+  the fog and the clouds do not jump. A host that has never given a TLAS or ground points keeps the
+  configured level, 0 included, and the v3 haze stands its height fog on the camera's own height less
+  Haze Eye Height (as with `hazeGroundFromCamera`).
 - *Interiors* (`FrameInputs::interior`): nothing is measured. The level is the floor the camera entered at
   (1.7 true metres below it), lowered as the camera goes down, so it is never above the camera. The field
   is discarded on leaving.
@@ -216,7 +220,7 @@ fog and the deck stay where they were and the player rises out of them.
   (every bin) and probes still in flight are dropped: places at the same coordinates can be unrelated
   (an interior under a city, the main menu's scene). Until fresh probes return (a few
   frames; up to a third of a second where the region is large against what the camera sees of it) the
-  configured level applies. A camera cut alone (another camera, a scope, a menu over the same
+  configured level or the stand-in applies. A camera cut alone (another camera, a scope, a menu over the same
   world) keeps the field.
 
 Limits. The level is what the camera has seen of the region, so it is too high until the low ground has
