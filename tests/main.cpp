@@ -585,6 +585,55 @@ static void testHazeRollWind() {
   renderer.releaseGpuResources(gpu);
 }
 
+// The rolling fog's wind moves AtmosphereArgs every frame. No sky LUT reads it, so a still sky must not re-bake.
+static void testSkyLutsStayCached() {
+  for (const bool split : { true, false }) {
+    LifetimeGpu gpu;
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeRollTurbulence = 1.0f;
+    s.hazeRollWindSpeed = 2.0f;
+    s.skyLutCacheKeySplitEnable = split;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    const auto skyBakes = [&gpu]() {
+      return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(PassId::sky_view_lut));
+    };
+    ptrdiff_t settled = 0;
+    float firstOffset = 0.0f, lastOffset = 0.0f;
+    for (uint32_t frame = 1; frame <= 40; ++frame) {
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 0.016f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.hostUnitsPerMeter = 1.0f;
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      renderer.beginFrame(gpu, in);
+      if (frame == 10) {
+        settled = skyBakes();
+        firstOffset = renderer.outputs().args.hazeRollOffsetX;
+      }
+      lastOffset = renderer.outputs().args.hazeRollOffsetX;
+    }
+    const ptrdiff_t extra = skyBakes() - settled;
+    std::printf("sky LUT bakes, split key %d: %d in the first 10 frames, %d in the next 30\n", int(split), int(settled), int(extra));
+    CHECK(settled >= 1);
+    CHECK(lastOffset != firstOffset);  // the wind did move the offset
+    CHECK(extra == 0);
+    renderer.releaseGpuResources(gpu);
+  }
+}
+
 // World Scale is one similarity transform at the host boundary: a scene shrunk by k in game units,
 // rendered with worldScale and hazeWorldScale k, must give NUMOS exactly the same world. Every NUMOS-space quantity in
 // AtmosphereArgs comes out the same, every game-space one scaled by k, and what NUMOS hands back
@@ -1783,6 +1832,7 @@ int main(int argc, char** argv) {
   testGpuLifetime();
   testHazeNoTlas();
   testHazeRollWind();
+  testSkyLutsStayCached();
   testWorldScaleInvariance();
   testGroundField();
   testGroundLevel();
