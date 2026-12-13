@@ -162,7 +162,7 @@ namespace {
     // every frame. The rolling fog's wind offset moves every frame, so keyed here it re-baked the sky
     // LUTs, and reset the cloud interleave, on every frame.
     std::memset(&args.apHazeMode, 0,
-                offsetof(AtmosphereArgs, hazeSealed) + sizeof(args.hazeSealed) - offsetof(AtmosphereArgs, apHazeMode));
+                offsetof(AtmosphereArgs, hazeNearFadeKm) + sizeof(args.hazeNearFadeKm) - offsetof(AtmosphereArgs, apHazeMode));
   }
 
   float quantizeDirComponent(float v, float stepRad) {
@@ -1407,6 +1407,10 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeOctaveExtinction = std::clamp(m_settings.hazeFogOctaveExtinction, 0.0f, 1.0f);
     args.hazeOctaveAnisotropy = std::clamp(m_settings.hazeFogOctaveAnisotropy, 0.0f, 1.0f);
     args.hazeFogDiffusion = std::clamp(m_settings.hazeFogDiffusion, 0.0f, 4.0f);
+    // Haze Near Clear Zone, inside the froxel range: the far field past it is the unfaded medium.
+    args.hazeNearFadeKm = args.apHazeMode != 0u
+      ? std::min(std::clamp(m_settings.hazeNearFadeMeters, 0.0f, 1000.0f) * 0.001f,
+                 args.apFroxelRange / std::max(args.apWorldUnitsPerKm, 1e-6f)) : 0.0f;
     // Droplet phase: the HG + Draine fit of Jendersie and d'Eon (2023) for droplet diameters of 5-50 um.
     args.hazeDropletWeight = -1.0f;
     args.hazeDropletGHg = 0.0f;

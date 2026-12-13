@@ -389,6 +389,14 @@ float hazeVolumeWeight(HazeFogVolume v, vec3 worldPos) {
   return 1.0f - smoothstep(1.0f - soft, 1.0f, r);
 }
 
+// Haze Near Clear Zone: the share of the fog and haze left at a distance from the camera. Only the camera's own
+// rays take it (the lit froxels, the lamps' glow and hazeTauMean). The columns toward the lights and the rays of
+// reflections and bounces see the whole medium, so the clear zone does not change how the fog is lit.
+float hazeNearFade(float distanceKm, AtmosphereArgs args) {
+  return args.hazeNearFadeKm > 0.0f && args.hazeTestMedium == kHazeTestOff
+    ? smoothstep(0.0f, args.hazeNearFadeKm, distanceKm) : 1.0f;
+}
+
 // The full medium at a world point (see above), with the rolling fog's density factor given. excessPerKm: its
 // grey extinction over the mean profile's (negative where rolling fog thins or a volume removes fog).
 HazeMedium hazeMediumRolled(vec3 worldPos, float rollFactor, StructuredBuffer<HazeFogVolume> volumes,
@@ -398,8 +406,13 @@ HazeMedium hazeMediumRolled(vec3 worldPos, float rollFactor, StructuredBuffer<Ha
   if (args.hazeTestMedium != kHazeTestOff) {
     return m;
   }
-  const vec3 fogMeanScattering = m.fogScattering;
-  const float fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args);
+  // The clear zone thins the fog and the air's haze, not the volumes the host placed there.
+  const float nearFade = hazeNearFade(length(numosWorldToAirKmYUp(worldPos - args.cameraPosition, args)), args);
+  m.rayleighScattering *= nearFade;
+  m.mieScattering *= nearFade;
+  m.extinction *= nearFade;
+  const vec3 fogMeanScattering = m.fogScattering * nearFade;
+  const float fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args) * nearFade;
   float fogFactor = rollFactor;
   vec3 volScattering = vec3(0.0f);
   float volExtinction = 0.0f;
@@ -494,13 +507,32 @@ float hazeFogColumn(float y0, float mu, float lengthKm, AtmosphereArgs args) {
 }
 
 // RGB optical depth of the mean medium from the camera along a Y-up ray to lengthKm, clamped to
-// kHazeTauClamp per channel.
+// kHazeTauClamp per channel. The part inside the clear zone (hazeNearFade) has no closed form: three
+// Gauss-Legendre nodes, and the closed form from its edge on.
 vec3 hazeTauMean(vec3 dirYUp, float lengthKm, AtmosphereArgs args) {
-  const float len = min(max(lengthKm, 0.0f), kHazeInfiniteKm);
+  const float total = min(max(lengthKm, 0.0f), kHazeInfiniteKm);
   const float mu = dirYUp.y;
-  vec3 tau = vec3(hazeFogColumn(args.apCameraAltitudeKm, mu, len, args));
-  if (args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u) {
-    const float h0 = max(args.apCameraAltitudeKm, 0.0f);
+  const bool air = args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u;
+  const float nearKm = args.hazeTestMedium == kHazeTestOff ? min(max(args.hazeNearFadeKm, 0.0f), total) : 0.0f;
+  vec3 tau = vec3(0.0f);
+  if (nearKm > 0.0f) {
+    static const float kNode = 0.7745966692f;  // sqrt(3 / 5)
+    for (uint i = 0u; i < 3u; ++i) {
+      const float km = 0.5f * nearKm * (1.0f + (float(i) - 1.0f) * kNode);
+      vec3 sigma = vec3(hazeFogExtinctionAt(args.apCameraAltitudeKm + mu * km, args));
+      if (air) {
+        const float h = max(max(args.apCameraAltitudeKm, 0.0f) + mu * km, 0.0f);
+        sigma += args.rayleighScattering * exp(-h / args.rayleighScaleHeight)
+               + (args.mieScattering + args.mieAbsorption) * exp(-h / args.mieScaleHeight)
+               + args.ozoneAbsorption * ozoneDensity(h, args);
+      }
+      tau += sigma * (hazeNearFade(km, args) * nearKm * (i == 1u ? 4.0f / 9.0f : 2.5f / 9.0f));
+    }
+  }
+  const float len = total - nearKm;
+  tau += vec3(hazeFogColumn(args.apCameraAltitudeKm + mu * nearKm, mu, len, args));
+  if (air) {
+    const float h0 = max(args.apCameraAltitudeKm, 0.0f) + mu * nearKm;
     tau += args.rayleighScattering * apExponentialColumn(h0, mu, len, args.rayleighScaleHeight)
          + (args.mieScattering + args.mieAbsorption) * apExponentialColumn(h0, mu, len, args.mieScaleHeight)
          + args.ozoneAbsorption * (ozoneDensity(h0 + 0.5f * mu * len, args) * len);

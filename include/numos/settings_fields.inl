@@ -149,6 +149,8 @@ NUMOS_SETTING(float, hazeFogOctaveAnisotropy, 0.5f, "rtx.atmosphere.hazeFogOctav
   "v3 haze: each scattering order's forward scattering relative to the order before. Light scattered many times loses its direction.")
 NUMOS_SETTING(float, hazeFogDiffusion, 0.95f, "rtx.atmosphere.hazeFogDiffusion", 0.0f, 4.0f, 0,
   "v3 haze: light diffusing through thick fog. Sun and sky light the fog scatters many times is not lost but spreads down through the layer, so deep fog stays bright under a bright sky. 1 is the two-stream estimate, and the default 0.95 matches the reference best in deep fog seen from the ground; 0 leaves the sun to the scattering orders and loses the scattered sky light. Needs more than one Fog Scattering Order. Local lights keep the orders.")
+NUMOS_SETTING(float, hazeNearFadeMeters, 0.0f, "rtx.atmosphere.hazeNearFadeMeters", 0.0f, 1000.0f, 0,
+  "v3 haze: a clear zone around the camera. Fog and haze fade in from nothing at the camera to full density at this distance in meters, so the player's surroundings stay readable in thick fog. It is a readability aid, not physical. It ends at the near field's range at the latest. Local fog volumes and the fog in reflections are not affected. 0 turns it off.")
 NUMOS_SETTING(float, fogDropletSizeMicrons, 0.0f, "rtx.atmosphere.fogDropletSizeMicrons", 0.0f, 50.0f, 0,
   "v3 haze: the fog's droplet diameter in micrometers, from 5 to 50, which sets how it scatters light: small droplets give a soft glow, large ones a strong forward glow and a halo around the sun and lamps. 0 uses Fog Anisotropy instead.")
 NUMOS_SETTING(float, hazeInteriorFogVisibilityMeters, 0.0f, "rtx.atmosphere.hazeInteriorFogVisibilityMeters", 0.0f, NUMOS_NO_MAX, 0,
@@ -428,7 +430,7 @@ NUMOS_SETTING(float, cloudSunOctaveB, 0.55f, "rtx.atmosphere.cloudSunOctaveB", 0
 NUMOS_SETTING(float, cloudSunOctaveC, 0.5f, "rtx.atmosphere.cloudSunOctaveC", 0.0f, 1.0f, 0,
   "How directional each further order of scattered sunlight is. Lower values spread the later orders more evenly in all directions.")
 NUMOS_SETTING(float, fogNearFadeMeters, 40.0f, "rtx.atmosphere.fogNearFadeMeters", 0.0f, 1000.0f, 0,
-  "A clear zone around the camera for ground-level fog. The height fog and cloud layer 2 fade in from nothing at the camera to full density at this distance, so the player's surroundings stay readable in thick fog. It is a readability aid, not physical. 0 turns it off.")
+  "A clear zone around the camera for ground-level fog. The height fog and cloud layer 2 fade in from nothing at the camera to full density at this distance, so the player's surroundings stay readable in thick fog. It is a readability aid, not physical. The v3 haze has its own, Haze Near Clear Zone, and ignores this one. 0 turns it off.")
 NUMOS_SETTING(float, groundAlbedo, 0.3f, "rtx.atmosphere.groundAlbedo", 0.0f, 1.0f, 0,
   "The share of light the ground reflects. Light bounced off the ground brightens the lower sky, lights cloud bases from below and, in the v3 haze, lights the fog from underneath. Set it to the scene's typical ground: snow lights cloud bases more than forest or sea.")
 NUMOS_SETTING(float, cloudGroundAlbedo, 0.2f, "rtx.atmosphere.cloudGroundAlbedo", 0.0f, 1.0f, NUMOS_SETTING_NO_SAVE,

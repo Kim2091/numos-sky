@@ -242,6 +242,14 @@ level (a hollow, a river bed) keeps the fog's density at the level (`hazeFogColu
 on, the fog's ground is the camera's height less `hazeEyeHeightWorldUnits` and follows the player
 everywhere.
 
+**Haze Near Clear Zone** (`rtx.atmosphere.hazeNearFadeMeters`, v3 haze, 0 = off by default) fades the
+fog and the air's haze in from nothing at the camera to full density at that distance (`hazeNearFade`,
+smoothstep, at most the froxel range). Only the camera's own rays take it: the lit froxels, the lamps'
+glow and the mean column `hazeTauMean`, which integrates the faded part with three Gauss-Legendre nodes
+and adds the closed form from its edge on. The columns toward the lights, the rays of reflections and
+bounces, and the local volumes are unfaded, so the fog is lit as before. The legacy haze and cloud
+layer 2 keep their own `fogNearFadeMeters`, which v3 ignores.
+
 **Rolling fog** (`rtx.atmosphere.hazeRoll*`, v3 haze, off by default) is a factor on the height fog's
 density in the froxel grid's lit medium (`hazeRollFactor`, lib/haze_v3.slangh), world-anchored and blown
 along by its own wind. It has two parts, both of which keep the fog's mean density. Banks (Patchiness) are

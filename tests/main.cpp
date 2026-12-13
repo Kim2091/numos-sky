@@ -49,7 +49,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 272 + 7 * kMaxMoons);
+  CHECK(infos.size() == 273 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -686,6 +686,27 @@ static void runHaze(Renderer& renderer, LifetimeGpu& gpu, GpuHandle depth, const
     in.localLightCount = r.lightCount;
     renderer.beginFrame(gpu, in);
     renderer.dispatchPostDepth(gpu, depth, 1e9f);
+  }
+}
+
+// Haze Near Clear Zone: off by default, in km in the args, never past the froxel range, and none without v3.
+static void testHazeNearFade() {
+  struct Case { int mode; float meters; };
+  const Case cases[] = { { 1, 0.0f }, { 1, 10.0f }, { 2, 10.0f }, { 1, 1000.0f }, { 0, 10.0f } };
+  CHECK(Settings().hazeNearFadeMeters == 0.0f);
+  for (const Case& c : cases) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = c.mode;
+    s.hazeNearFadeMeters = c.meters;
+    renderer.setSettings(s);
+    runHaze(renderer, gpu, depth, HazeRun());
+    const AtmosphereArgs& o = renderer.outputs().args;
+    const float rangeKm = o.apFroxelRange / o.apWorldUnitsPerKm;
+    const float expected = c.mode != 0 ? std::min(c.meters * 0.001f, rangeKm) : 0.0f;
+    CHECK(std::abs(o.hazeNearFadeKm - expected) < 1e-6f);
   }
 }
 
@@ -2209,6 +2230,7 @@ int main(int argc, char** argv) {
   testHazeNoTlas();
   testHazeSunShadow();
   testHazeLocalShadow();
+  testHazeNearFade();
   testHazeOpenness();
   testHazeHostFog();
   testHazeInteriorDimLamps();
