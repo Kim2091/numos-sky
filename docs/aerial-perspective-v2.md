@@ -283,6 +283,10 @@ One participating medium, evaluated identically by both volumes:
     of the true in-scatter without the rule, 0 % for surfaces in the slice's first quarter with it, and
     unchanged (+1 to +25 %) for surfaces in its second half. Removing that rest needs the neighbour
     columns' own depths (more fetches) and is not done.
+    The stretch is limited to `kHazeExtendLimit` (4) times the two lengths' ratio. In a clear gap of the
+    rolling fog the previous slice's optical depth is only rounding, in one channel before the others, and
+    the ratio ran up to 1e4: one-frame red, green and blue blobs on walls. Past the limit all channels fall
+    back together to the slice's own source.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
