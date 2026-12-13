@@ -133,8 +133,8 @@ NUMOS_SETTING(int32_t, hazeReferenceSteps, 32, "rtx.atmosphere.hazeReferenceStep
   "Reference haze: march steps per pixel per frame along the view ray, jittered every frame.")
 NUMOS_SETTING(int32_t, hazeGlowTileMaxCount, 8, "rtx.atmosphere.hazeGlowTileMaxCount", 0, 64, 0,
   "v3 haze: the most local lights one screen tile (8 x 8 froxels) renders per pixel near the lamps, where the froxels are too coarse for the bright core around an emitter. Lights past the count stay in the froxels. 0 turns the per-pixel glow off.")
-NUMOS_SETTING(float, hazeGlowWindowFroxels, 3.0f, "rtx.atmosphere.hazeGlowWindowFroxels", 1.5f, 8.0f, 0,
-  "v3 haze: how far from a lamp, in froxel widths at the lamp's distance, its per-pixel glow reaches. Within one width the pixel glow carries all of the lamp's haze; it hands over to the froxels smoothly out to this distance.")
+NUMOS_SETTING(float, hazeGlowWindowFroxels, 5.0f, "rtx.atmosphere.hazeGlowWindowFroxels", 1.5f, 8.0f, 0,
+  "v3 haze: how far from a lamp, in froxel widths at the lamp's distance, its per-pixel glow reaches. Within one width the pixel glow carries all of the lamp's haze; it hands over to the froxels smoothly out to this distance. Froxels smaller than 8 pixels count as 8 here, so the glow keeps its size on screen. Raise it if a ring shows around lamps; the cost grows with the area it covers.")
 NUMOS_SETTING(int32_t, hazeTestMedium, 0, "rtx.atmosphere.hazeTestMedium", 0, 3, NUMOS_SETTING_NO_SEED,
   "Test medium for the v3 and reference haze, replacing the atmosphere and the fog: 0: Off. 1: a homogeneous fog slab from Fog Base Height up Fog Height Falloff, lit by the sun alone (closed-form single scattering). 2: the same slab a thousand times denser. 3: emission only, no extinction.")
 NUMOS_SETTING(float, hazeTestEmission, 0.01f, "rtx.atmosphere.hazeTestEmission", 0.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
