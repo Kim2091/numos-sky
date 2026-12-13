@@ -1467,10 +1467,14 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     if (args.apHazeMode != 0u) {
       args.aerialPerspectiveMieAnisotropyMax = 1.0f;
       // The height fog stands on the ground level. On the camera's own height less Haze Eye Height instead
-      // on request (Haze Ground From Camera), and while Ground Level: Auto has nothing measured (no TLAS, no
-      // ground points, the first frames after a load): the configured level is then a guess at best, and a
-      // fog whose base is far from the player is either gone or everywhere.
-      if (m_settings.hazeGroundFromCamera || (m_settings.groundLevelAuto && !m_groundLevelMeasured)) {
+      // on request (Haze Ground From Camera), and while Ground Level: Auto has nothing to go by at all (no
+      // TLAS, no ground points, no configured level): altitude 0 is then a guess at best, and a fog whose
+      // base is far from the player is either gone or everywhere. Before the first measurement it stands
+      // where the rest of the sky does, on the configured level or the stand-in (updateGroundLevel), so it
+      // does not jump when the measurement comes.
+      if (m_settings.hazeGroundFromCamera
+          || (m_settings.groundLevelAuto && !m_groundLevelMeasured && !m_groundStandInValid
+              && m_settings.groundLevelWorldUnits == 0.0f)) {
         args.apCameraAltitudeKm = std::max(m_settings.hazeEyeHeightWorldUnits, 0.0f) / std::max(args.apWorldUnitsPerKm, 1e-6f);
       }
     }
@@ -3934,6 +3938,9 @@ namespace {
   constexpr float  kGroundMetersPerMeterTravelled = 0.1f;
   constexpr float  kGroundCreepMetersPerSecond = 0.25f;
   constexpr float  kGroundEyeHeightMeters = 1.7f;  // the camera's feet (and an interior's floor) are this far below it
+  constexpr float  kGroundEaseSeconds = 2.0f;      // the first measurement after a stand-in level fades in over this
+  constexpr float  kGroundEaseMaxStepSeconds = 0.1f;  // ... and a hitch counts as this much of it at most
+  constexpr float  kGroundStandInStepMeters = 25.0f;  // a camera step above this (true metres) re-seats the stand-in
   constexpr float  kGroundVisibilitySlack = 0.02f; // a probe hit is hidden if a blocker lies in front of its last 2 %
   constexpr float  kGroundFrustumMargin = 0.9f;    // a probe hit counts inside this fraction of the frustum's extent
   constexpr uint32_t kGroundEvaluateEvery = 4u;    // frames between evaluations of the field under the camera
@@ -4003,6 +4010,8 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
       }
     }
     m_groundInterior = true;
+    m_groundStandInValid = false;
+    m_groundEaseSeconds = -1.0f;
     m_groundInteriorYUp = std::min(m_groundInteriorYUp, floorYUp);
     m_groundOutputYUp = m_groundInteriorYUp;
     m_groundOutputValid = false;  // leaving re-measures from scratch
@@ -4017,6 +4026,8 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
     m_groundField.reset();
     m_groundFieldValid = false;
     m_groundOutputValid = false;
+    m_groundStandInValid = false;
+    m_groundEaseSeconds = -1.0f;
     for (GroundProbeSlot& slot : m_groundProbeSlots) {
       slot.stale = slot.pending;
     }
@@ -4101,6 +4112,47 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
     } else if (m_groundOutputValid) {
       groundYUp = m_groundOutputYUp;  // re-measuring after a reset: hold, do not fall back to the configured level
       measured = true;
+    }
+    // Nothing measured yet and no level configured (0, the default): 0 is the host's origin, which can be
+    // hundreds of metres from the land, and a measurement can take seconds to come (a level still loading,
+    // a view of the sky). The camera's feet stand in: held where they first were, lowered with the camera
+    // (as in an interior), and re-seated by a cut or a step no walk makes (a camera placed after the load).
+    // A configured level is the user's word and is used as it is; so is 0 with a host that never gives
+    // anything to measure, where a stand-in would never be replaced.
+    const float feetYUp = anchorYUp.y - kGroundEyeHeightMeters * unitsPerMeter;
+    m_groundProbesSeen = m_groundProbesSeen || m_inputs.opaqueTlas != 0
+                       || (m_inputs.groundPoints != nullptr && m_inputs.groundPointCount > 0u);
+    if (!measured) {
+      if (configured == 0.0f && m_groundProbesSeen) {
+        const Vector3 step(anchorYUp.x - m_groundStandInAnchorYUp.x, anchorYUp.y - m_groundStandInAnchorYUp.y,
+                           anchorYUp.z - m_groundStandInAnchorYUp.z);
+        const float stepMax = kGroundStandInStepMeters * unitsPerMeter;
+        const bool seat = !m_groundStandInValid || m_inputs.cameraCut
+                       || step.x * step.x + step.y * step.y + step.z * step.z > stepMax * stepMax;
+        m_groundStandInYUp = seat ? feetYUp : std::min(m_groundStandInYUp, feetYUp);
+        m_groundStandInAnchorYUp = anchorYUp;
+        m_groundStandInValid = true;
+        groundYUp = m_groundStandInYUp;
+      } else {
+        m_groundStandInValid = false;
+      }
+    } else {
+      // The first measurement: the fog and the clouds go from the stand-in to it smoothly, not in one frame.
+      if (m_groundStandInValid) {
+        m_groundEaseOffsetYUp = m_groundStandInYUp - groundYUp;
+        m_groundEaseSeconds = 0.0f;
+        m_groundStandInValid = false;
+      } else if (m_groundEaseSeconds >= 0.0f) {
+        m_groundEaseSeconds += std::min(dt, kGroundEaseMaxStepSeconds);
+      }
+      if (m_groundEaseSeconds >= kGroundEaseSeconds) {
+        m_groundEaseSeconds = -1.0f;
+      }
+      if (m_groundEaseSeconds >= 0.0f) {
+        const float t = m_groundEaseSeconds / kGroundEaseSeconds;
+        const float left = 1.0f - t * t * (3.0f - 2.0f * t);
+        groundYUp = std::min(groundYUp + m_groundEaseOffsetYUp * left, std::max(groundYUp, feetYUp));
+      }
     }
     if (m_inputs.opaqueTlas != 0) {
       dispatchGroundProbes(rec, renderToWorld, sigmaWorld);

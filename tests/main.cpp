@@ -1418,6 +1418,111 @@ static void testGroundLevel() {
   }
 }
 
+// Before the first measurement (probes that take seconds to answer), with no level configured: the level is
+// the camera's feet, not the host's origin, and the measurement eases in from there without a jump. The v3
+// haze stands on the same level all along. A configured level is used as it is.
+static void testGroundStandIn() {
+  class LateProbeGpu final : public IGpu {
+  public:
+    bool answer = false;
+    float groundHeight = 0.0f;
+    Vector3 around;
+    GpuHandle createTexture(const TextureDesc&) override { return m_next++; }
+    GpuHandle createBuffer(const BufferDesc&) override { return m_next++; }
+    GpuHandle createSampler(const SamplerDesc&) override { return m_next++; }
+    void destroy(GpuHandle) override {}
+    ConstantsRegion uploadConstants(const void*, size_t size) override { return { 1, 0, size }; }
+    void updateBuffer(GpuHandle, size_t, size_t, const void*) override {}
+    void copyBuffer(GpuHandle, size_t, GpuHandle, size_t, size_t) override {}
+    void copyTexture(GpuHandle, GpuHandle) override {}
+    void clearTexture(GpuHandle, const float*) override {}
+    void uploadTexture(GpuHandle, uint32_t, const void*, size_t) override {}
+    void dispatch(const DispatchDesc&) override {}
+    void barrier() override {}
+    bool readBuffer(GpuHandle, void* dst, size_t size) override {
+      float* hits = static_cast<float*>(dst);
+      for (size_t i = 0; answer && i < size / (4 * sizeof(float)); ++i) {
+        hits[i * 4 + 0] = around.x + float(i % 8) * 30.0f;
+        hits[i * 4 + 1] = groundHeight;
+        hits[i * 4 + 2] = around.z + float(i / 8) * 30.0f;
+        hits[i * 4 + 3] = 1.0f;
+      }
+      return answer;
+    }
+  private:
+    GpuHandle m_next = 2;
+  };
+
+  // The eye is at 260 on a hill 28.3 above the region's ground (230). Frame 5 places it there from the
+  // origin, as a load does; the probes answer from frame 240 (4 s) on.
+  auto run = [](float configured, bool tlas, bool v3, std::vector<FrameOutputs>& out) {
+    Settings s;
+    s.unitsPerMeter = 1.0f;
+    s.groundLevelWorldUnits = configured;
+    s.hazeMode = v3 ? 1 : 0;
+    Renderer renderer;
+    renderer.setSettings(s);
+    LateProbeGpu gpu;
+    gpu.groundHeight = 230.0f;
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    for (uint32_t frame = 1; frame <= 480; ++frame) {
+      // A jump of a metre while nothing is measured must not take the level along.
+      const float jump = frame >= 100 && frame < 130 ? 1.0f : 0.0f;
+      const Vector3 camera = frame < 5 ? Vector3(0.0f, 0.0f, 0.0f) : Vector3(100.0f, 260.0f + jump, 50.0f);
+      const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  -camera.x, -camera.y, -camera.z, 1 };
+      gpu.answer = frame >= 240;
+      gpu.around = camera;
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 1.0f / 60.0f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = camera;
+      in.cameraPositionGame = camera;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      in.opaqueTlas = tlas ? 999 : 0;
+      renderer.beginFrame(gpu, in);
+      renderer.dispatchPostDepth(gpu, 0, 1e9f);
+      out.push_back(renderer.outputs());
+    }
+  };
+
+  for (const bool v3 : { false, true }) {
+    std::vector<FrameOutputs> o;
+    run(0.0f, true, v3, o);
+    float fastest = 0.0f, fastestHaze = 0.0f;
+    for (size_t i = 5; i < o.size(); ++i) {
+      fastest = std::max(fastest, std::fabs(o[i].groundLevelWorldUnits - o[i - 1].groundLevelWorldUnits));
+      const float jumpKm = i == 99 || i == 129 ? 0.001f : 0.0f;  // the camera's own
+      fastestHaze = std::max(fastestHaze, std::fabs(o[i].args.apCameraAltitudeKm - o[i - 1].args.apCameraAltitudeKm) - jumpKm);
+    }
+    CHECK(!o[200].groundLevelMeasured && std::fabs(o[200].groundLevelWorldUnits - 258.3f) < 1e-2f);
+    CHECK(std::fabs(o[200].args.cameraAltitudeKm - 0.0017f) < 1e-5f);
+    CHECK(o.back().groundLevelMeasured && std::fabs(o.back().groundLevelWorldUnits - 230.0f) < 1e-2f);
+    // 28.3 m in 2 s: 0.36 a frame at the smoothstep's steepest, where it was one step.
+    CHECK(fastest < 0.4f && fastestHaze < 0.0004f);
+  }
+  {
+    // A configured level holds until the measurement, in the v3 haze too.
+    std::vector<FrameOutputs> o;
+    run(225.0f, true, true, o);
+    CHECK(!o[200].groundLevelMeasured && o[200].groundLevelWorldUnits == 225.0f);
+    CHECK(std::fabs(o[200].args.apCameraAltitudeKm - 0.035f) < 1e-5f);
+    CHECK(o.back().groundLevelMeasured && std::fabs(o.back().groundLevelWorldUnits - 230.0f) < 1e-2f);
+  }
+  {
+    // A host that never gives anything to measure keeps the configured level, 0 included.
+    std::vector<FrameOutputs> o;
+    run(0.0f, false, false, o);
+    CHECK(!o.back().groundLevelMeasured && o.back().groundLevelWorldUnits == 0.0f);
+  }
+}
+
 // A probe GPU whose readbacks come back two frames after their copy, holding the ground as it was when
 // the batch was cast (as a real GPU does): batches in flight across a teleport carry the old world.
 class DelayedProbeGpu final : public IGpu {
@@ -2240,6 +2345,7 @@ int main(int argc, char** argv) {
   testGroundField();
   testGroundLevel();
   testGroundReset();
+  testGroundStandIn();
   testGroundWorld(std::getenv("NUMOS_GROUND_REPORT") != nullptr);
   testMarchRate();
   testNightGain();
