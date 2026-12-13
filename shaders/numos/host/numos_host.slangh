@@ -65,6 +65,8 @@
 //   numosHazeSegment(...)
 //       The v3 haze along a segment that starts anywhere (a mirror's reflected ray, an indirect ray):
 //       in-scatter and RGB transmittance over the mean medium. Used while rtx.atmosphere.hazeMode is v3.
+//   numosHazeLightTransmittance(...)
+//       What the v3 haze's fog leaves of the sun's or moon's direct beam on its way to a surface.
 //   numosFroxelCenterWorld(...), numosFroxelViewDirection(...)
 //       Froxel grid geometry, for hosts that write FrameOutputs::apLightInjection.
 //   numosWorldToKm / numosKmToWorld / numosWorldToKmYUp / numosKmYUpToWorld / numosWorldToCloudKm
@@ -752,6 +754,22 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
 #else
   return vec3(0.0f);
 #endif
+}
+
+// The share of a distant light's direct beam (the sun, a moon) that the v3 haze's fog lets through to a surface at
+// worldPos: exp(-the mean fog's column toward the light). The host multiplies the light's radiance by it, as by the
+// cloud shadow; without it a wet road mirrored the sun through fog the sun cannot be seen through. The light the
+// fog scatters out of the beam reaches the surface through the host's sky rays (numosHazeSegment). The air's own
+// transmittance is already in the light (FrameOutputs::lights). 1 when v3 haze is off, and in an interior, whose
+// fog is the room's.
+float numosHazeLightTransmittance(vec3 worldPos, vec3 dirToLightWorld, AtmosphereArgs args)
+{
+  if (!hazeV3Active(args) || args.hazeTestMedium != kHazeTestOff)
+  {
+    return 1.0f;
+  }
+  const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirToLightWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
+  return hazeFogTransmittanceOut(hazeMedium(worldPos, args).fogAltitudeKm, dirYUp, args);
 }
 
 // The scene's visibility of the sun (x) and the sky (y) at a surface pixel's froxel: the air in front of the
