@@ -314,6 +314,32 @@ float hazeRollFactor(vec3 worldPos, float fogAltitudeKm, float footprintWorld, f
   return b * w;
 }
 
+// The rolling fog's mean density factor over a froxel: the slice's depth [zNear, zFar] (forward distance) along
+// rayVector. A froxel is several times deeper than it is wide (6.5 % of its distance against 1.6 %), so one sample
+// at its middle caught a wisp or missed it by chance, and walking, which carries the slices through the fog,
+// redrew the wisps as noise. The depth is cut into pieces and each takes the noise the piece resolves. Enough
+// pieces to keep the finest octave (a quarter feature; two pieces per wavelength are the limit, hazeOctaveKeep),
+// at most kHazeRollDepthTaps; past that the pieces grow and the octaves fade out one by one.
+static const uint kHazeRollDepthTaps = 6u;
+
+float hazeRollFroxelFactor(vec3 rayVector, float zNear, float zFar, float widthWorld, AtmosphereArgs args) {
+  if (!(args.hazeRollTurbulence > 0.0f || args.hazeRollPatchiness > 0.0f) || !(args.hazeRollFeatureKm > 0.0f)
+      || !(zNear < args.apFroxelRange)) {
+    return 1.0f;
+  }
+  const float depthWorld = (zFar - zNear) * length(rayVector);
+  const float pieceWorld = max(numosAirKmToWorld(args.hazeRollFeatureKm, args) / 16.0f, 1e-6f);
+  const uint taps = uint(clamp(ceil(depthWorld / pieceWorld), 1.0f, float(kHazeRollDepthTaps)));
+  const float footprint = max(widthWorld, depthWorld / float(taps));
+  float sum = 0.0f;
+  for (uint i = 0u; i < taps; ++i) {
+    const float z = lerp(zNear, zFar, (float(i) + 0.5f) / float(taps));
+    const vec3 worldPos = args.cameraPosition + rayVector * z;
+    sum += hazeRollFactor(worldPos, hazeMedium(worldPos, args).fogAltitudeKm, footprint, z, args);
+  }
+  return sum / float(taps);
+}
+
 // How the rolling fog's banks scale the fog columns the light at a point crosses (x: toward the sun,
 // y: the layer above and below the point; s_hazeSunColumnScale, s_hazeLayerColumnScale). The layer's scale
 // is the bank's column factor at the point (hazeRollBankFactor): the bank as a column, which a bank at least
@@ -359,10 +385,10 @@ float hazeVolumeWeight(HazeFogVolume v, vec3 worldPos) {
   return 1.0f - smoothstep(1.0f - soft, 1.0f, r);
 }
 
-// The full medium at a world point (see above). excessPerKm: its grey extinction over the mean
-// profile's (negative where rolling fog thins or a volume removes fog).
-HazeMedium hazeMediumFull(vec3 worldPos, float footprintWorld, float forwardWorld,
-                          StructuredBuffer<HazeFogVolume> volumes, AtmosphereArgs args, out float excessPerKm) {
+// The full medium at a world point (see above), with the rolling fog's density factor given. excessPerKm: its
+// grey extinction over the mean profile's (negative where rolling fog thins or a volume removes fog).
+HazeMedium hazeMediumRolled(vec3 worldPos, float rollFactor, StructuredBuffer<HazeFogVolume> volumes,
+                            AtmosphereArgs args, out float excessPerKm) {
   HazeMedium m = hazeMedium(worldPos, args);
   excessPerKm = 0.0f;
   if (args.hazeTestMedium != kHazeTestOff) {
@@ -370,7 +396,7 @@ HazeMedium hazeMediumFull(vec3 worldPos, float footprintWorld, float forwardWorl
   }
   const vec3 fogMeanScattering = m.fogScattering;
   const float fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args);
-  float fogFactor = hazeRollFactor(worldPos, m.fogAltitudeKm, footprintWorld, forwardWorld, args);
+  float fogFactor = rollFactor;
   vec3 volScattering = vec3(0.0f);
   float volExtinction = 0.0f;
   float volG = 0.0f;
@@ -410,6 +436,13 @@ HazeMedium hazeMediumFull(vec3 worldPos, float footprintWorld, float forwardWorl
                   + volAmbient * keep;
   excessPerKm = excess;
   return m;
+}
+
+// The same at a point, with the rolling fog sampled there and band-limited to footprintWorld.
+HazeMedium hazeMediumFull(vec3 worldPos, float footprintWorld, float forwardWorld,
+                          StructuredBuffer<HazeFogVolume> volumes, AtmosphereArgs args, out float excessPerKm) {
+  const float roll = hazeRollFactor(worldPos, hazeMedium(worldPos, args).fogAltitudeKm, footprintWorld, forwardWorld, args);
+  return hazeMediumRolled(worldPos, roll, volumes, args, excessPerKm);
 }
 
 // ============================================================================
