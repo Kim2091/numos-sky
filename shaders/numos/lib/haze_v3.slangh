@@ -1092,6 +1092,9 @@ vec3 hazeSliceInScatter(vec3 encodedSource, vec3 sliceTau, float sliceKm) {
 // Froxel lookup: in-scatter and transmittance at a pixel's haze depth
 // ============================================================================
 
+// How far the near-half rule may stretch the previous slice's source, against the two lengths' ratio.
+static const float kHazeExtendLimit = 4.0f;
+
 struct HazeNear {
   vec3 inScatter;
   vec3 transmittance;
@@ -1145,8 +1148,15 @@ HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler
     const vec3 extend = select(prevTau > vec3(1e-3f),
                                exp(-prevTau) * (1.0f - exp(-partialTau)) / max(1.0f - exp(-prevTau), vec3(1e-7f)),
                                partialTau / max(prevTau, vec3(1e-9f)));
-    const vec3 extended = prev.rgb + max(prev.rgb - before.rgb, vec3(0.0f)) * min(extend, vec3(1e4f));
-    r.inScatter = max(lerp(extended, r.inScatter, own), vec3(0.0f));
+    // In a clear gap of the rolling fog slice k - 1 holds almost no optical depth, and what is left of it is
+    // rounding: the ratio then ran up to 1e4, in one color channel alone, and drew one-frame red, green and blue
+    // blobs. The ratio is about the two lengths' ratio wherever the medium is alike in both slices. Past
+    // kHazeExtendLimit times that, slice k - 1 says nothing about this one, and all three channels fall back
+    // together to the slice's own source.
+    const float limit = kHazeExtendLimit * max(tKm - tPrevKm, 0.0f) / max(tPrevKm - tBeforeKm, 1e-9f);
+    const float trust = saturate(limit / max(max(extend.x, max(extend.y, extend.z)), 1e-9f));
+    const vec3 extended = prev.rgb + max(prev.rgb - before.rgb, vec3(0.0f)) * min(extend, vec3(limit));
+    r.inScatter = max(lerp(r.inScatter, extended, trust * (1.0f - own)), vec3(0.0f));
   }
   r.transmittance = exp(-tau);
   return r;
