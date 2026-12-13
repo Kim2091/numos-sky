@@ -257,8 +257,9 @@ so the grid resolves a wisp of a few meters over the first tens of meters, which
 enough to show such a wisp lets one see; a grid of 3 px and 256 slices gives the same picture to a third of
 an 8-bit level on average. A slice takes the wisps' mean over its depth (`hazeRollFroxelFactor`, up to 6
 samples), not its middle: with one sample a slice deeper than a wisp caught it by chance, and the fog turned to
-noise as the camera moved forward. Each octave fades out where the samples no longer resolve it, so nothing
-shimmers. Every path that reads the camera's haze takes the wisps with it, lit as the fog around them: sky
+noise as the camera moved forward. The wisps keep one shape at every distance: their edges soften and the whole
+pattern fades into the even fog where the samples no longer resolve it. (The banks' two octaves still fade one
+by one.) Every path that reads the camera's haze takes the wisps with it, lit as the fog around them: sky
 and surface pixels, what the host lays in front of them, the local lights' glow, and the reference mode.
 Secondary rays (`numosHazeSegment`) take the fog's mean, without rolling fog. What a wisp shows depends on
 the fog: it stands out by about its own optical depth, so wisps of 3 m are plain in a fog of 40 m

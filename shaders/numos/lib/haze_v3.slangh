@@ -220,9 +220,11 @@ float hazeRollBank(vec3 q, float footprint, AtmosphereArgs args) {
 // Wisp Gaps then breaks the field into separate wisps: at 1 it is thresholded with a soft edge, +1 in a wisp
 // and -1 in a gap, so the gaps are clear air and the wisps twice the fog's density; at 0 it is the noise
 // itself, a gentle unevenness. Both are odd in the noise, whose distribution is even, so the fog's mean
-// density stays. The edge is never narrower than the footprint resolves: where the froxels no longer hold
-// an octave it has faded out (hazeOctaveKeep), and the threshold of what is left widens with the footprint,
-// so the wisps soften into the even fog with distance and nothing shimmers. There is no per-pixel pass for
+// density stays. The shape is the same from every distance: all three octaves always go into the threshold, whose
+// edge is never narrower than the footprint resolves, and the wisps as a whole fade into the even fog where the
+// footprint no longer holds the finest octave. Fading the octaves one by one before the threshold moved the gaps'
+// borders with the camera: 13 % of the fog 60 m away changed between wisp and gap on the way to it, and the
+// pattern seemed to shift as one walked. There is no per-pixel pass for
 // them: near the camera the froxels are finer than a wisp (docs/DESIGN.md, "Rolling fog").
 static const float kHazeRollWispEdge = 0.12f;
 static const float kHazeRollWispPersistence = 0.65f;
@@ -238,18 +240,20 @@ float hazeRollWisps(vec3 q, float footprint, AtmosphereArgs args) {
   float frequency = 1.0f;
   [unroll]
   for (uint o = 0u; o < 3u; ++o) {
-    const float a = amplitude * hazeOctaveKeep(1.0f / frequency, footprint);
+    const float a = amplitude;
     n += a * hazeNoise3(q * frequency - kHazeRollWispDrift[o] * wind + vec3(float(o) * 7.13f));
     slope += a * 2.5f * frequency;
     amplitude *= kHazeRollWispPersistence;
     frequency *= 2.0f;
   }
+  // The finest octave is a quarter cell, fading from half its wavelength on (its neighbors in depth average out).
+  const float fade = hazeOctaveKeep(0.5f, footprint);
   const float gaps = saturate(args.hazeRollWispGaps);
   if (!(gaps > 0.0f)) {
-    return n;
+    return fade * n;
   }
   const float edge = max(kHazeRollWispEdge, footprint * slope);
-  return lerp(n, 2.0f * smoothstep(-edge, edge, n) - 1.0f, gaps);
+  return fade * lerp(n, 2.0f * smoothstep(-edge, edge, n) - 1.0f, gaps);
 }
 
 // Fog is close to on or off: droplets exist only where the air is saturated, so a bank has a fairly sharp
