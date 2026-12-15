@@ -45,6 +45,7 @@
 #include "numos/settings.h"
 #include "numos/lib/atmosphere_args.h"
 #include "numos/lib/cloud_lens.h"
+#include "numos/lib/haze_v3_volume.h"
 #include "numos/util/camera.h"
 
 namespace numos {
@@ -107,6 +108,10 @@ struct Lens {
 };
 
 static constexpr uint32_t kMaxLenses = CLOUD_MAX_LENSES;
+
+// Fog volumes the v3 haze uses at once (the nearest in view), and at most in one block of its grid.
+static constexpr uint32_t kFogVolumeLimit = HAZE_MAX_VOLUMES;
+static constexpr uint32_t kFogVolumeBlockCap = HAZE_VOLUME_BLOCK_CAP;
 
 // A local fog volume for the v3 haze (rtx.atmosphere.hazeMode 1 and 2): a box or an ellipsoid with soft
 // edges and its own fog, for rooms, basements, smoke and modder-placed mist. Render space, world units.
@@ -206,7 +211,9 @@ struct FrameInputs {
   uint32_t  lightShapingSize = 0;    // a layer's top mip size in texels
   const LocalLight* localLights = nullptr;
   uint32_t localLightCount = 0;
-  // Local fog volumes for the v3 haze (FogVolume). The 64 nearest that reach the froxel range are used.
+  // Local fog volumes for the v3 haze (FogVolume). The kFogVolumeLimit nearest in view are used.
+  // In priority order, lowest first: where more than kFogVolumeBlockCap volumes overlap, the highest-priority
+  // ones are kept, and the kept ones are added up from the lowest.
   const FogVolume* fogVolumes = nullptr;
   uint32_t fogVolumeCount = 0;
   // Optional points on the ground (render space), for rtx.atmosphere.groundLevelAuto: a host that
@@ -329,6 +336,15 @@ struct FrameOutputs {
   // The screen clouds' march stride this frame: 1 full rate, 2 quarter, 4 sixteenth (cloudMarchRate, or
   // its Auto choice).
   uint32_t cloudMarchStride = 1;
+  // Local fog volumes (FrameInputs::fogVolumes and the test volume) this frame: given, in view, and used (the
+  // kFogVolumeLimit nearest in view). Only the v3 haze uses them; under Legacy all but `offered` are 0.
+  uint32_t fogVolumesOffered = 0;
+  uint32_t fogVolumesInView = 0;
+  uint32_t fogVolumesUsed = 0;
+  // Blocks of the haze grid (8 x 8 froxels by one slice) where more than kFogVolumeBlockCap volumes touch and
+  // the lowest-priority ones are left out, as last read back from the GPU (a few frames late). Over 0, the
+  // host should tell the author that too many fog volumes stack in one place.
+  uint32_t fogVolumeBlocksOverCap = 0;
 };
 
 // The night sky's data (assets/nightsky/*.bin, built by tools/build_nightsky_assets.py). The host

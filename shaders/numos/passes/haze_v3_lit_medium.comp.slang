@@ -71,7 +71,13 @@ layout(binding = HAZE_LIT_SHAPING_SAMPLER)
 SamplerState shapingSampler;
 
 layout(binding = HAZE_LIT_VOLUMES)
-StructuredBuffer<HazeFogVolume> hazeVolumes;
+ConstantBuffer<HazeFogVolumeList> hazeVolumes;
+
+// Per block of 8 x 8 froxels by one slice (this pass's thread group, so a group reads one record), the volumes
+// that may touch it, at most HAZE_VOLUME_BLOCK_CAP (haze_v3_volume_mask). Read only while
+// args.hazeVolumeCount is not 0; the mask pass runs only then.
+layout(binding = HAZE_LIT_VOLUME_MASK)
+StructuredBuffer<uint2> hazeVolumeMask;
 
 // The scene's visibility of the sun per froxel, in A: the traced froxel lighting volume of this frame
 // (aerial_perspective_froxel_lighting, run sun-only under v3), on the same grid. Read only while
@@ -115,7 +121,10 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // The full medium: the rolling fog's mean over the whole slice, and the local volumes.
   float excess;
   const float roll = hazeRollFroxelFactor(rayVector, zNear, zFar, hazeFroxelWidthAt(z * length(rayVector), args), args);
-  const HazeMedium m = hazeMediumRolled(worldPos, roll, hazeVolumes, args, excess);
+  const uint2 block = froxel.xy / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE;
+  const uint2 volumeBits = args.hazeVolumeCount != 0u
+    ? hazeVolumeMask[(froxel.z * args.apLocalLightTilesY + block.y) * args.apLocalLightTilesX + block.x] : uint2(0u);
+  const HazeMedium m = hazeMediumRolledMasked(worldPos, z, roll, hazeVolumes, volumeBits, args, excess);
   // Under a bank of rolling fog the light crosses a denser column.
   const vec2 rollLight = hazeRollLight(worldPos, m.fogAltitudeKm, hazeFroxelWidthAt(z * length(rayVector), args), z, args);
   s_hazeSunColumnScale = rollLight.x;

@@ -80,7 +80,7 @@ layout(binding = HAZE_REF_SHAPING_SAMPLER)
 SamplerState shapingSampler;
 
 layout(binding = HAZE_REF_VOLUMES)
-StructuredBuffer<HazeFogVolume> hazeVolumes;
+ConstantBuffer<HazeFogVolumeList> hazeVolumes;
 
 #if defined(HAZE_TRACE_SCENE)
 layout(binding = HAZE_REF_ACCELERATION_STRUCTURE)
