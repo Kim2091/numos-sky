@@ -1339,11 +1339,18 @@ HazeColumnTaps hazeColumnTaps<D : IHazeColumnDepth>(D columnDepth, AtmosphereArg
     column[k] = clamp(base + offset, vec2(0.0f), grid - 1.0f);
     const vec2 bilinear = lerp(1.0f - f, f, offset);
     const vec2 range = columnDepth.depthRange(int2(column[k]));
-    // Two-sided bilateral depth test: reject a foreground column when shading background air (deepest < forward)
-    // and reject a background-only column when shading a foreground post or roof edge (nearest > forward).
-    const float shortfall = max(forward - range.x, 0.0f) / max(forward, 1e-6f);
-    const float overshoot = range.y > 0.0f ? max(range.y - forward, 0.0f) / max(range.y, 1e-6f) : 0.0f;
-    const float keep = saturate(1.0f - max(shortfall, overshoot) / tolerance);
+    // Two-sided bilateral depth test:
+    // - shortfall: reject a foreground column when shading background air (deepest < forward).
+    // - overshoot: reject a background-only column when shading a foreground post or roof edge (nearest >> forward).
+    //   Use a deadzone of `tolerance` on overshoot so gentle floor/wall slopes stay on the 1-tap bilinear fast path
+    //   instead of triggering 4x 3D fetches across the whole screen.
+    const float shortfallRaw = max(forward - range.x, 0.0f) / max(forward, 1e-6f);
+    const float overshootRaw = range.y > 0.0f ? max(range.y - forward, 0.0f) / max(range.y, 1e-6f) : 0.0f;
+    // Deadzone of 0.5*tolerance on shortfall and 1.0*tolerance on overshoot so gentle floor/wall slopes stay on the
+    // 1-tap hardware bilinear fast path instead of triggering 4x 3D fetches across the whole screen.
+    const float err = max(max(shortfallRaw - 0.5f * tolerance, 0.0f) * 2.0f,
+                          max(overshootRaw - tolerance, 0.0f));
+    const float keep = saturate(1.0f - err / tolerance);
     rejected = rejected || keep < 1.0f;
     weight[k] = bilinear.x * bilinear.y * keep;
     sum += weight[k];
@@ -1409,7 +1416,8 @@ HazeNear hazeNearLookupWith<D : IHazeColumnDepth>(D columnDepth, Texture3D<float
   const float tKm = forward * kmPerForward;
   const float f = saturate((tKm - tPrevKm) / max(tNextKm - tPrevKm, 1e-9f));
 
-  const HazeColumnTaps taps = hazeColumnTaps(columnDepth, args, screenUv, pixel, forward);
+  // Pass trueForward (before Z dither) to the bilateral column test so Z dither never creates fake overshoot on flat surfaces.
+  const HazeColumnTaps taps = hazeColumnTaps(columnDepth, args, screenUv, pixel, trueForward);
   const vec4 next = hazeColumnFetch(integrated, volumeSampler, taps, (k + 0.5f) / n);
   const vec4 prev = k > 0.0f ? hazeColumnFetch(integrated, volumeSampler, taps, (k - 0.5f) / n) : vec4(0.0f);
 
