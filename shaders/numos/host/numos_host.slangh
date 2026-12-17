@@ -253,6 +253,40 @@ vec2 numosNearFieldEdgeVisibility(AtmosphereArgs args, Texture3D<float4> apFroxe
   return weightSum > 1e-6f ? sum / weightSum : vec2(1.0f);
 }
 
+vec2 numosNearFieldEdgeVisibility(AtmosphereArgs args, Texture3D<float4> apFroxelAux, Texture2D<float2> apTileDepth,
+                                  vec2 screenUV)
+{
+  const vec2 grid = vec2(max(args.apFroxelSizeX, 1u), max(args.apFroxelSizeY, 1u));
+  const int lastSlice = int(max(args.apFroxelSlices, 1u)) - 1;
+  const vec2 g = screenUV * grid - 0.5f;
+  const vec2 center = round(g);
+  const float tolerance = max(args.apUpsampleDepthTolerance, 1e-3f);
+  vec2 sum = vec2(0.0f);
+  float weightSum = 0.0f;
+  for (int dy = -kNumosEdgeFilterRadius; dy <= kNumosEdgeFilterRadius; ++dy)
+  {
+    for (int dx = -kNumosEdgeFilterRadius; dx <= kNumosEdgeFilterRadius; ++dx)
+    {
+      const vec2 column = center + vec2(float(dx), float(dy));
+      if (any(column < vec2(0.0f)) || any(column >= grid))
+      {
+        continue;
+      }
+      const vec2 d = abs(column - g);
+      const float deepest = apTileDepth.Load(int3(int2(column), 0)).x;
+      const float shortfall = max(args.apFroxelRange - deepest, 0.0f) / max(args.apFroxelRange, 1e-6f);
+      const float w = max(2.5f - d.x, 0.0f) * max(2.5f - d.y, 0.0f) * saturate(1.0f - shortfall / tolerance);
+      if (w > 0.0f)
+      {
+        const vec4 aux = apFroxelAux.Load(int4(int2(column), lastSlice, 0));
+        sum += w * vec2(saturate(aux.a), saturate(aux.r));
+        weightSum += w;
+      }
+    }
+  }
+  return weightSum > 1e-6f ? sum / weightSum : vec2(1.0f);
+}
+
 // Lights the fog and air past the range with the near field's visibility at its far end.
 void numosCarryEdgeVisibility(inout NumosAirComposite c, AtmosphereArgs args, vec2 edgeVisibility)
 {
@@ -350,6 +384,34 @@ NumosAirComposite numosEvaluateAir(
   AtmosphereArgs args,
   Texture3D<float4> apNearScatter,
   Texture2D<float> apTileDepth,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> apFroxelAux,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance)
+{
+  float forward;
+  const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
+  const vec3 nearS = apSampleNear(apNearScatter, apTileDepth, apSampler, screenUV, forward, args).rgb;
+  NumosAirComposite c = numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
+                                             apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate,
+                                             primaryMiss, viewDistance);
+  if (numosCarriesEdgeVisibility(c, args))
+  {
+    numosCarryEdgeVisibility(c, args, numosNearFieldEdgeVisibility(args, apFroxelAux, apTileDepth, screenUV));
+  }
+  return c;
+}
+
+NumosAirComposite numosEvaluateAir(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> apNearScatter,
+  Texture2D<float2> apTileDepth,
   Texture3D<float4> apFarScatter,
   Texture3D<float4> apFarTransmittance,
   Texture3D<float4> apFroxelAux,
@@ -557,6 +619,51 @@ void numosApplyAerialPerspective(
   if (args.apDebugView == kApDebugViewFarCarry)
   {
     // The sun visibility the fog past the range takes; pixels whose surface lies inside the range show black.
+    vec3 legend;
+    const bool inLegend = apDebugLegend(args.apDebugView, cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate)), legend);
+    radianceOutput = (inLegend ? legend : (c.mode == kNumosAirNear ? vec3(0.0f) : apDebugVisibilityColor(c.edgeVisibility.x)))
+                   * args.apDebugRadianceScale;
+  }
+  else if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
+  {
+    radianceOutput = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss,
+                                      viewDistance, airInScatter, airTransmittance)
+                   * args.apDebugRadianceScale;
+  }
+}
+
+void numosApplyAerialPerspective(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> apNearScatter,
+  Texture2D<float2> apTileDepth,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> apFroxelAux,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput)
+{
+  if (args.apFroxelSizeX == 0u || hostSkyOverride)
+  {
+    return;
+  }
+  vec3 airInScatter;
+  vec3 airTransmittance;
+  const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apTileDepth, apFarScatter,
+                                               apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler,
+                                               pixelCoordinate, primaryMiss, viewDistance);
+  numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
+  if (args.apDebugView == kApDebugViewFarCarry)
+  {
     vec3 legend;
     const bool inLegend = apDebugLegend(args.apDebugView, cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate)), legend);
     radianceOutput = (inLegend ? legend : (c.mode == kNumosAirNear ? vec3(0.0f) : apDebugVisibilityColor(c.edgeVisibility.x)))
@@ -1172,6 +1279,49 @@ void numosApplyHaze(
   HazeBufferVolumes volumes;
   volumes.buffer = hazeVolumeBuffer;
   HazeTileColumnDepth columnDepth;
+  columnDepth.tileDepth = apTileDepth;
+  const bool farSunBound = true;
+  const bool froxelAuxBound = true;
+  numosApplyHazeWith(volumes, columnDepth, camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter, apFarTransmittance,
+                     hazeFarSun, farSunBound, apFroxelAux, froxelAuxBound, apSampler, apLights, apLightClusters,
+                     hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+                     radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
+}
+
+// Overload for hosts binding FrameOutputs::apTileDepth as RG32F (x = deepest, y = nearest) for two-sided bilateral
+// column rejection (both foreground-onto-background and background-onto-foreground).
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> hazeFarSun,
+  Texture3D<float4> apFroxelAux,
+  SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
+  StructuredBuffer<HazeFogVolume> hazeVolumeBuffer,
+  Texture2D<float2> apTileDepth,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  HazeBufferVolumes volumes;
+  volumes.buffer = hazeVolumeBuffer;
+  HazeTileColumnDepth2 columnDepth;
   columnDepth.tileDepth = apTileDepth;
   const bool farSunBound = true;
   const bool froxelAuxBound = true;

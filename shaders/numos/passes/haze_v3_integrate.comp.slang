@@ -44,14 +44,15 @@ void main(uint2 column : SV_DispatchThreadID) {
   float startKm = 0.0f;
   const float n = float(slices);
   const float hidden = args.hazeSkipHidden != 0u ? hiddenDepth.Load(int3(column, 0)) : kApNoSurface;
-  vec4 lit = vec4(0.0f);
   for (uint slice = 0u; slice < slices; ++slice) {
-    const float endKm = apFroxelSliceToDepth(float(slice + 1u) / n, args) * kmPerForward;
-    // The same test as the lit medium's skip: past it the slice holds no light of this frame, and the last
-    // visible slice's source and excess carry on (the air in front of the surfaces).
-    if (!(apFroxelSliceToDepth(float(slice) / n, args) > hidden)) {
-      lit = litMedium.Load(int4(column, slice, 0));
+    // Past hiddenDepth, haze_v3_lit_medium skipped this slice. Carry the last visible cumulative in-scatter and
+    // residual straight through without integrating extra fog behind walls.
+    if (apFroxelSliceToDepth(float(slice) / n, args) > hidden) {
+      integratedOutput[uint3(column, slice)] = vec4(inScatter, residual);
+      continue;
     }
+    const float endKm = apFroxelSliceToDepth(float(slice + 1u) / n, args) * kmPerForward;
+    const vec4 lit = litMedium.Load(int4(column, slice, 0));
     residual += lit.a * (endKm - startKm);
     const vec3 tauMeanEnd = hazeTauMean(dirYUp, endKm, args);
     const vec3 tauEnd = max(tauMeanEnd + residual, tauBefore);

@@ -1250,19 +1250,20 @@ struct HazeNear {
 // slice the partial slice takes the previous slice's source instead (one more fetch, the slice before it),
 // which lies wholly in front of the surface: fully over the slice's first quarter, blended into the slice's
 // own source over the middle half so that a floor receding through the slice shows no step.
-// The froxel columns' deepest surfaces (FrameOutputs::apTileDepth R) as a parameter that may be absent: with them the
-// lookup leaves out a column whose surfaces all lie in front of the pixel (hazeColumnTaps).
+// The froxel columns' surface depth range (FrameOutputs::apTileDepth RG: x = deepest, y = nearest) as a parameter
+// that may be absent: with them the lookup leaves out columns whose surfaces lie wholly in front of the pixel
+// (deepest < forward) or wholly behind it (nearest > forward) (hazeColumnTaps).
 interface IHazeColumnDepth {
   bool bound();
-  float deepest(int2 column);
+  vec2 depthRange(int2 column);
 };
 
 struct HazeNoColumnDepth : IHazeColumnDepth {
   bool bound() {
     return false;
   }
-  float deepest(int2 column) {
-    return kApNoSurface;
+  vec2 depthRange(int2 column) {
+    return vec2(kApNoSurface, 0.0f);
   }
 };
 
@@ -1271,7 +1272,17 @@ struct HazeTileColumnDepth : IHazeColumnDepth {
   bool bound() {
     return true;
   }
-  float deepest(int2 column) {
+  vec2 depthRange(int2 column) {
+    return vec2(tileDepth.Load(int3(column, 0)), 0.0f);
+  }
+};
+
+struct HazeTileColumnDepth2 : IHazeColumnDepth {
+  Texture2D<float2> tileDepth;
+  bool bound() {
+    return true;
+  }
+  vec2 depthRange(int2 column) {
     return tileDepth.Load(int3(column, 0));
   }
 };
@@ -1306,7 +1317,7 @@ HazeColumnTaps hazeColumnTaps<D : IHazeColumnDepth>(D columnDepth, AtmosphereArg
   if (args.hazeNearJitter > 0.0f) {
     const float frame = float(args.apFrameIndex & 63u);
     const vec2 noise = vec2(hazeIgn(vec2(pixel) + 5.588238f * frame), hazeIgn(vec2(pixel.yx) + 7.123456f * frame + 17.0f));
-    uv += (noise * 2.0f - 1.0f) * args.hazeNearJitter / grid;
+    uv = saturate(uv + (noise * 2.0f - 1.0f) * args.hazeNearJitter / grid);
   }
   HazeColumnTaps t;
   t.uv[0] = uv;
@@ -1327,13 +1338,22 @@ HazeColumnTaps hazeColumnTaps<D : IHazeColumnDepth>(D columnDepth, AtmosphereArg
     const vec2 offset = vec2(float(k & 1u), float(k >> 1u));
     column[k] = clamp(base + offset, vec2(0.0f), grid - 1.0f);
     const vec2 bilinear = lerp(1.0f - f, f, offset);
-    const float shortfall = max(forward - columnDepth.deepest(int2(column[k])), 0.0f) / max(forward, 1e-6f);
-    const float keep = saturate(1.0f - shortfall / tolerance);
+    const vec2 range = columnDepth.depthRange(int2(column[k]));
+    // Two-sided bilateral depth test: reject a foreground column when shading background air (deepest < forward)
+    // and reject a background-only column when shading a foreground post or roof edge (nearest > forward).
+    const float shortfall = max(forward - range.x, 0.0f) / max(forward, 1e-6f);
+    const float overshoot = range.y > 0.0f ? max(range.y - forward, 0.0f) / max(range.y, 1e-6f) : 0.0f;
+    const float keep = saturate(1.0f - max(shortfall, overshoot) / tolerance);
     rejected = rejected || keep < 1.0f;
     weight[k] = bilinear.x * bilinear.y * keep;
     sum += weight[k];
   }
-  if (!rejected || !(sum > 1e-6f)) {
+  if (!rejected) {
+    return t;
+  }
+  if (!(sum > 1e-6f)) {
+    // Jitter moved all four taps across a depth discontinuity; fall back to the pixel's own unjittered UV.
+    t.uv[0] = screenUv;
     return t;
   }
   for (uint k = 0u; k < 4u; ++k) {
@@ -1371,8 +1391,16 @@ HazeNear hazeNearLookupWith<D : IHazeColumnDepth>(D columnDepth, Texture3D<float
                                                  float forwardPerDistance, float distanceWorld) {
   HazeNear r;
   const float n = float(max(args.apFroxelSlices, 1u));
-  const float forward = min(max(distanceWorld, 0.0f) * forwardPerDistance, args.apFroxelRange);
-  const float k = min(floor(apFroxelDepthToSlice(forward, args) * n), n - 1.0f);
+  const float trueForward = min(max(distanceWorld, 0.0f) * forwardPerDistance, args.apFroxelRange);
+  float slicePos = apFroxelDepthToSlice(trueForward, args) * n;
+  if (args.hazeNearJitter > 0.0f) {
+    const float frame = float(args.apFrameIndex & 63u);
+    const float zNoise = hazeIgn(vec2(pixel) + 3.141593f * frame + 31.0f);
+    // Dither only toward the camera (never behind the surface) so coarse depth slices smooth out without leaking.
+    slicePos = max(slicePos - zNoise * min(args.hazeNearJitter, 1.0f), 0.0f);
+  }
+  const float forward = min(apFroxelSliceToDepth(slicePos / n, args), trueForward);
+  const float k = min(floor(slicePos), n - 1.0f);
   const float zPrev = apFroxelSliceToDepth(k / n, args);
   const float zNext = apFroxelSliceToDepth((k + 1.0f) / n, args);
   const float kmPerForward = numosWorldToAirKm(1.0f, args) / max(forwardPerDistance, 1e-6f);
