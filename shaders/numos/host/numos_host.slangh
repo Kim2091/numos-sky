@@ -977,7 +977,8 @@ NumosAirComposite numosEvaluateHaze(
 // apFroxelAux is FrameOutputs::apFroxelAux, whose B the per-pixel lamp glow takes as the scene's shadowing of
 // the local lights while args.hazeLocalShadow is set (Local Light Shadows). The overloads without it leave the
 // glow unshadowed (the froxels' own local light is shadowed either way).
-void numosApplyHaze(
+void numosApplyHazeWith<V : IHazeVolumes>(
+  V hazeVolumes,
   Camera camera,
   AtmosphereArgs args,
   bool hostSkyOverride,
@@ -1018,7 +1019,7 @@ void numosApplyHaze(
   const float rangeDistance = args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
   const vec3 dirWorld = normalize(ray.worldDirection);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
-  const vec3 glow = hazeGlow(apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeIntegrated,
+  const vec3 glow = hazeGlowWith(hazeVolumes, apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeIntegrated,
                              apFroxelAux, froxelAuxBound && args.hazeLocalShadow != 0u, apSampler, args, screenUV, dirWorld, dirYUp, max(abs(ray.viewDirection.z), 1e-6f),
                              primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
   const NumosAirComposite c = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, useReference,
@@ -1045,6 +1046,84 @@ void numosApplyHaze(
     }
     radianceOutput = color * args.apDebugRadianceScale;
   }
+}
+
+// Without the local fog volumes: the per-pixel lamp glow ignores them (hazeGlow).
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> hazeFarSun,
+  bool farSunBound,
+  Texture3D<float4> apFroxelAux,
+  bool froxelAuxBound,
+  SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  HazeNoVolumes none;
+  numosApplyHazeWith(none, camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter, apFarTransmittance,
+                     hazeFarSun, farSunBound, apFroxelAux, froxelAuxBound, apSampler, apLights, apLightClusters,
+                     hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+                     radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
+}
+
+// The full set with the local fog volumes (FrameOutputs::hazeVolumes, bind it whenever haze v3 runs; with
+// args.hazeVolumeCount 0 it is not read), so the per-pixel lamp glow agrees with the froxels inside fog and
+// clearing volumes. Remix's sky composite.
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> hazeFarSun,
+  Texture3D<float4> apFroxelAux,
+  SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
+  StructuredBuffer<HazeFogVolume> hazeVolumeBuffer,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  HazeBufferVolumes volumes;
+  volumes.buffer = hazeVolumeBuffer;
+  const bool farSunBound = true;
+  const bool froxelAuxBound = true;
+  numosApplyHazeWith(volumes, camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter, apFarTransmittance,
+                     hazeFarSun, farSunBound, apFroxelAux, froxelAuxBound, apSampler, apLights, apLightClusters,
+                     hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+                     radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
 }
 
 // With the far-sun volume and the froxel aux volume (the full set; Remix's sky composite).

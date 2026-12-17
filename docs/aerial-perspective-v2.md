@@ -287,6 +287,24 @@ One participating medium, evaluated identically by both volumes:
     rolling fog the previous slice's optical depth is only rounding, in one channel before the others, and
     the ratio ran up to 1e4: one-frame red, green and blue blobs on walls. Past the limit all channels fall
     back together to the slice's own source.
+    **Gaps and local volumes** (2026-12-16). Moving in and out of rolling-fog gaps and local fog volumes
+    (`HazeFogVolume`) showed three faults, now fixed:
+    * The integration stored the optical-depth residual before its clamp. Where a gap or a clearing volume
+      took more than the mean profile holds (the excess is read at one point, the profile integrated
+      exactly), the deficit stayed in the residual. The fog bank behind the gap then lost its front, and the
+      composite's lookup found tau below 0: a transmittance above 1 that brightened the scene behind the
+      gap. The residual now stops where tauEnd stops, at the smallest amount any channel needs (that slice's
+      tauEnd is unchanged), and `hazeNearLookup` and the glow clamp tau at 0.
+    * The lit medium took the volumes at one point, the slice's middle, so a volume's edge flipped a whole
+      slice in one frame as walking carried the slices through it. It now averages them over the slice's
+      depth, up to the surface when it lies inside (`hazeFroxelVolumeMix`, 4 samples). A froxel that no
+      volume's bounding sphere reaches skips them at one test per volume. (The rolling fog already took its
+      mean over the depth, `hazeRollFroxelFactor`.)
+    * The per-pixel lamp glow ignored the volumes, so a lamp inside a clearing volume kept a halo the
+      froxels around it lacked. It now takes them at each tap (`hazeGlowWith`, `IHazeVolumes`) where the
+      host binds `FrameOutputs::hazeVolumes` (the `numosApplyHaze` overload that takes it). Lights whose
+      clipped segment no volume reaches skip them. The overloads without the buffer leave the glow as it
+      was.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.

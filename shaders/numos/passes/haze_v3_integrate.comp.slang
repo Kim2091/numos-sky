@@ -42,7 +42,17 @@ void main(uint2 column : SV_DispatchThreadID) {
     const float endKm = apFroxelSliceToDepth(float(slice + 1u) / float(slices), args) * kmPerForward;
     const vec4 lit = litMedium.Load(int4(column, slice, 0));
     residual += lit.a * (endKm - startKm);
-    const vec3 tauEnd = max(hazeTauMean(dirYUp, endKm, args) + residual, tauBefore);
+    const vec3 tauMeanEnd = hazeTauMean(dirYUp, endKm, args);
+    const vec3 tauEnd = max(tauMeanEnd + residual, tauBefore);
+    // Optical depth never falls along a ray. Where a gap of the rolling fog or a clearing volume took more than
+    // the mean profile holds (its excess is read at one point, the profile is integrated exactly), tauEnd stops
+    // at tauBefore, and the residual stops with it: no lower than the smallest amount any channel needs to
+    // reach tauBefore, so this slice's tauEnd is unchanged. Before, the deficit stayed in the residual. The
+    // slices behind the gap then lost that much of their own fog (the front of the next bank was missing),
+    // and the composite's lookup, which reads the residual without this clamp, found tau below 0, a
+    // transmittance above 1 that brightened the scene behind the gap.
+    const vec3 need = tauBefore - tauMeanEnd;
+    residual = max(residual, min(need.x, min(need.y, need.z)));
     const vec3 sliceTau = tauEnd - tauBefore;
     const vec3 add = exp(-tauBefore) * hazeSliceInScatter(lit.rgb, sliceTau, endKm - startKm);
     if (all(isfinite(add))) {

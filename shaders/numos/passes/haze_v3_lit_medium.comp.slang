@@ -90,6 +90,32 @@ Texture3D<float4> sunVisibility;
 layout(binding = HAZE_LIT_LOCAL_VISIBILITY)
 Texture3D<float4> localVisibility;
 
+// The local volumes' mean over the froxel's depth along the centre ray, up to the surface when it lies inside.
+// One sample at the slice's middle flipped the whole slice between inside and outside a volume in one frame
+// whenever a volume's edge crossed that middle, and walking carries the slices through the edges: a volume's
+// boundary popped forward slice by slice. Each slice now fades in as the edge crosses it. A froxel no volume's
+// bounding sphere reaches takes no volume at all, at one test per volume; inside one volume (no edge in the
+// slice) the mean is the point's value.
+static const uint kHazeVolumeDepthTaps = 4u;
+
+HazeVolumeMix hazeFroxelVolumeMix(vec3 rayVector, float zNear, float zFar, float surface, AtmosphereArgs args) {
+  if (args.hazeVolumeCount == 0u) {
+    return hazeVolumeMixNone();
+  }
+  const float zEnd = (surface > zNear && surface < zFar) ? surface : zFar;
+  const float len = length(rayVector);
+  if (!hazeVolumesNearSegment(args.cameraPosition, rayVector / max(len, 1e-6f), zNear * len, zEnd * len, hazeVolumes,
+                              args)) {
+    return hazeVolumeMixNone();
+  }
+  HazeVolumeMix sum = hazeVolumeMixScale(hazeVolumeMixNone(), 0.0f);
+  for (uint i = 0u; i < kHazeVolumeDepthTaps; ++i) {
+    const float z = lerp(zNear, zEnd, (float(i) + 0.5f) / float(kHazeVolumeDepthTaps));
+    sum = hazeVolumeMixAdd(sum, hazeVolumeMixAt(args.cameraPosition + rayVector * z, hazeVolumes, args));
+  }
+  return hazeVolumeMixScale(sum, 1.0f / float(kHazeVolumeDepthTaps));
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 froxel : SV_DispatchThreadID) {
@@ -115,7 +141,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // The full medium: the rolling fog's mean over the whole slice, and the local volumes.
   float excess;
   const float roll = hazeRollFroxelFactor(rayVector, zNear, zFar, hazeFroxelWidthAt(z * length(rayVector), args), args);
-  const HazeMedium m = hazeMediumRolled(worldPos, roll, hazeVolumes, args, excess);
+  const HazeMedium m = hazeMediumMixed(worldPos, roll, hazeFroxelVolumeMix(rayVector, zNear, zFar, surface, args), args, excess);
   // Under a bank of rolling fog the light crosses a denser column.
   const vec2 rollLight = hazeRollLight(worldPos, m.fogAltitudeKm, hazeFroxelWidthAt(z * length(rayVector), args), z, args);
   s_hazeSunColumnScale = rollLight.x;

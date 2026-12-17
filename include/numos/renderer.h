@@ -289,6 +289,10 @@ struct FrameOutputs {
   // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
   GpuHandle hazeShapingAtlas = 0;
   GpuHandle hazeShapingSampler = 0;
+  // Haze v3: the local fog volumes (StructuredBuffer<HazeFogVolume>, args.hazeVolumeCount of them), for the
+  // composite's per-pixel lamp glow (the numosApplyHaze overload that takes them), so lamp halos agree with the
+  // froxels inside fog and clearing volumes. 0 outside haze v3.
+  GpuHandle hazeVolumes = 0;
   GpuHandle cloudNvdfSdf = 0, cloudDetailNoise3D = 0; // for debug views
   // Samplers.
   GpuHandle skyViewSampler = 0;     // linear, clamp

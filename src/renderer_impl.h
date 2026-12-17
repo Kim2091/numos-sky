@@ -363,10 +363,6 @@ struct Renderer::Impl {
   // dispatchPostDepth traced and filtered the sky's visibility this frame (FrameOutputs::apFroxelAux R,
   // AtmosphereArgs::hazeSkyShadow); A then holds the sun's.
   bool     m_hazeSkyShadowValid = false;
-  Texture  m_hazeSunShadow[2];     // R16F, cleared to 1 (unshadowed)
-  Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
-  Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0
-  Texture  m_hazeParticles;        // binding slot only: 1x1x1, cleared to 0
   Texture  m_hazeShapingWhite;     // the shaping atlas without a host one: 1x1x1 array, white
   // Reference mode: accumulation (rgb sum, a frames) at render resolution, and the probe readback.
   Texture  m_hazeRefAccumulation;

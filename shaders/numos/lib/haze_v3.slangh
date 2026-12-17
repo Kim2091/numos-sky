@@ -389,23 +389,33 @@ float hazeVolumeWeight(HazeFogVolume v, vec3 worldPos) {
   return 1.0f - smoothstep(1.0f - soft, 1.0f, r);
 }
 
-// The full medium at a world point (see above), with the rolling fog's density factor given. excessPerKm: its
-// grey extinction over the mean profile's (negative where rolling fog thins or a volume removes fog).
-HazeMedium hazeMediumRolled(vec3 worldPos, float rollFactor, StructuredBuffer<HazeFogVolume> volumes,
-                            AtmosphereArgs args, out float excessPerKm) {
-  HazeMedium m = hazeMedium(worldPos, args);
-  excessPerKm = 0.0f;
-  if (args.hazeTestMedium != kHazeTestOff) {
-    return m;
-  }
-  const vec3 fogMeanScattering = m.fogScattering;
-  const float fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args);
-  float fogFactor = rollFactor;
-  vec3 volScattering = vec3(0.0f);
-  float volExtinction = 0.0f;
-  float volG = 0.0f;
-  vec3 volAmbient = vec3(0.0f);
-  vec3 volEmission = vec3(0.0f);
+// The local volumes' share of the medium at a point (hazeVolumeMixAt), every part already scaled by the share
+// that subtracting volumes leave (keep). Each part is linear in what the volumes add, so the mean of several
+// points' mixes is the mix of the mean medium (hazeVolumeMixAdd, hazeVolumeMixScale): the lit medium averages
+// it over a froxel's depth.
+struct HazeVolumeMix {
+  float fogScale;     // factor on the mean fog: REPLACE volumes' (1 - w) times keep
+  float extinction;   // added grey extinction per km
+  vec3 scattering;    // added scattering per km
+  float anisotropy;   // grey(scattering) times the volumes' anisotropy, before the division
+  vec3 ambient;       // added ambient source
+  vec3 emission;      // added emission
+};
+
+HazeVolumeMix hazeVolumeMixNone() {
+  HazeVolumeMix x;
+  x.fogScale = 1.0f;
+  x.extinction = 0.0f;
+  x.scattering = vec3(0.0f);
+  x.anisotropy = 0.0f;
+  x.ambient = vec3(0.0f);
+  x.emission = vec3(0.0f);
+  return x;
+}
+
+HazeVolumeMix hazeVolumeMixAt(vec3 worldPos, StructuredBuffer<HazeFogVolume> volumes, AtmosphereArgs args) {
+  HazeVolumeMix x = hazeVolumeMixNone();
+  float replace = 1.0f;
   float keep = 1.0f;  // share of the fog and the added volumes that subtracting volumes leave
   const uint count = min(args.hazeVolumeCount, HAZE_MAX_VOLUMES);
   for (uint i = 0u; i < count; ++i) {
@@ -419,27 +429,120 @@ HazeMedium hazeMediumRolled(vec3 worldPos, float rollFactor, StructuredBuffer<Ha
       continue;
     }
     if (v.blend == HAZE_VOLUME_BLEND_REPLACE) {
-      fogFactor *= 1.0f - w;
+      replace *= 1.0f - w;
     }
     const float sigma = w * max(v.extinction, 0.0f);
     const vec3 s = sigma * saturate(v.albedo);
-    volExtinction += sigma;
-    volScattering += s;
-    volG += hazeGrey(s) * v.anisotropy;
-    volAmbient += s * max(v.ambient, vec3(0.0f));
-    volEmission += w * max(v.emission, vec3(0.0f));
+    x.extinction += sigma;
+    x.scattering += s;
+    x.anisotropy += hazeGrey(s) * v.anisotropy;
+    x.ambient += s * max(v.ambient, vec3(0.0f));
+    x.emission += w * max(v.emission, vec3(0.0f));
   }
-  const float fogScale = fogFactor * keep;
+  x.fogScale = replace * keep;
+  x.extinction *= keep;
+  x.scattering *= keep;
+  x.anisotropy *= keep;
+  x.ambient *= keep;
+  x.emission *= keep;
+  return x;
+}
+
+HazeVolumeMix hazeVolumeMixAdd(HazeVolumeMix a, HazeVolumeMix b) {
+  a.fogScale += b.fogScale;
+  a.extinction += b.extinction;
+  a.scattering += b.scattering;
+  a.anisotropy += b.anisotropy;
+  a.ambient += b.ambient;
+  a.emission += b.emission;
+  return a;
+}
+
+HazeVolumeMix hazeVolumeMixScale(HazeVolumeMix a, float k) {
+  a.fogScale *= k;
+  a.extinction *= k;
+  a.scattering *= k;
+  a.anisotropy *= k;
+  a.ambient *= k;
+  a.emission *= k;
+  return a;
+}
+
+// Whether any volume can touch the segment [a, b] (world units) along a unit ray from origin: a cheap test
+// against each volume's bounding sphere, so a froxel or a glow that no volume reaches skips the volumes.
+bool hazeVolumesNearSegment(vec3 origin, vec3 dir, float a, float b, StructuredBuffer<HazeFogVolume> volumes,
+                            AtmosphereArgs args) {
+  const uint count = min(args.hazeVolumeCount, HAZE_MAX_VOLUMES);
+  for (uint i = 0u; i < count; ++i) {
+    const HazeFogVolume v = volumes[i];
+    const float t = clamp(dot(v.center - origin, dir), a, b);
+    const vec3 d = origin + dir * t - v.center;
+    if (dot(d, d) <= v.boundRadius * v.boundRadius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The local volumes as a parameter that may be absent: the glow (hazeGlow) takes them where the host binds the
+// volume buffer and none where an older host does not.
+interface IHazeVolumes {
+  bool nearSegment(vec3 origin, vec3 dir, float a, float b, AtmosphereArgs args);
+  HazeVolumeMix mixAt(vec3 worldPos, AtmosphereArgs args);
+};
+
+struct HazeNoVolumes : IHazeVolumes {
+  bool nearSegment(vec3 origin, vec3 dir, float a, float b, AtmosphereArgs args) {
+    return false;
+  }
+  HazeVolumeMix mixAt(vec3 worldPos, AtmosphereArgs args) {
+    return hazeVolumeMixNone();
+  }
+};
+
+struct HazeBufferVolumes : IHazeVolumes {
+  StructuredBuffer<HazeFogVolume> buffer;
+  bool nearSegment(vec3 origin, vec3 dir, float a, float b, AtmosphereArgs args) {
+    return args.hazeVolumeCount != 0u && hazeVolumesNearSegment(origin, dir, a, b, buffer, args);
+  }
+  HazeVolumeMix mixAt(vec3 worldPos, AtmosphereArgs args) {
+    return hazeVolumeMixAt(worldPos, buffer, args);
+  }
+};
+
+// The full medium at a world point (see above), with the rolling fog's density factor and the volumes' mix
+// given. excessPerKm: its grey extinction over the mean profile's (negative where rolling fog thins or a volume
+// removes fog).
+HazeMedium hazeMediumMixed(vec3 worldPos, float rollFactor, HazeVolumeMix mix, AtmosphereArgs args,
+                           out float excessPerKm) {
+  HazeMedium m = hazeMedium(worldPos, args);
+  excessPerKm = 0.0f;
+  if (args.hazeTestMedium != kHazeTestOff) {
+    return m;
+  }
+  const vec3 fogMeanScattering = m.fogScattering;
+  const float fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args);
+  const float fogScale = rollFactor * mix.fogScale;
   m.fogScattering = fogMeanScattering * fogScale;
-  m.volumeScattering = volScattering * keep;
-  m.volumeAnisotropy = clamp(volG / max(hazeGrey(volScattering), 1e-12f), -0.95f, 0.95f);
-  m.emission += volEmission * keep;
-  const float excess = fogMean * (fogScale - 1.0f) + volExtinction * keep;
+  m.volumeScattering = mix.scattering;
+  m.volumeAnisotropy = clamp(mix.anisotropy / max(hazeGrey(mix.scattering), 1e-12f), -0.95f, 0.95f);
+  m.emission += mix.emission;
+  const float excess = fogMean * (fogScale - 1.0f) + mix.extinction;
   m.extinction += vec3(excess);
   m.ambientSource = (m.rayleighScattering + m.mieScattering + m.fogScattering + m.volumeScattering) * hazeAmbient(args)
-                  + volAmbient * keep;
+                  + mix.ambient;
   excessPerKm = excess;
   return m;
+}
+
+// The same with the volumes taken at the point.
+HazeMedium hazeMediumRolled(vec3 worldPos, float rollFactor, StructuredBuffer<HazeFogVolume> volumes,
+                            AtmosphereArgs args, out float excessPerKm) {
+  if (args.hazeTestMedium != kHazeTestOff) {
+    excessPerKm = 0.0f;
+    return hazeMedium(worldPos, args);
+  }
+  return hazeMediumMixed(worldPos, rollFactor, hazeVolumeMixAt(worldPos, volumes, args), args, excessPerKm);
 }
 
 // The same at a point, with the rolling fog sampled there and band-limited to footprintWorld.
@@ -1164,7 +1267,9 @@ HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler
   const vec4 next = integrated.SampleLevel(volumeSampler, vec3(screenUv, (k + 0.5f) / n), 0);
   const vec4 prev = k > 0.0f ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (k - 0.5f) / n), 0) : vec4(0.0f);
 
-  const vec3 tauPrev = hazeTauMean(dirYUp, tPrevKm, args) + prev.a;
+  // Never below 0: the bilinear read across a gap's edge can mix a column's residual into a neighbor whose
+  // mean profile is smaller, and exp(-tau) above 1 brightened the scene behind the gap.
+  const vec3 tauPrev = max(hazeTauMean(dirYUp, tPrevKm, args) + prev.a, vec3(0.0f));
   const vec3 tauNext = max(hazeTauMean(dirYUp, tNextKm, args) + next.a, tauPrev);
   const vec3 tau = clamp(hazeTauMean(dirYUp, tKm, args) + lerp(prev.a, next.a, f), tauPrev, tauNext);
   const vec3 sliceTau = tauNext - tauPrev;
@@ -1179,7 +1284,7 @@ HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler
     // the partial slice's opacity over slice k - 1's.
     const vec4 before = k > 1.0f ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (k - 1.5f) / n), 0) : vec4(0.0f);
     const float tBeforeKm = apFroxelSliceToDepth((k - 1.0f) / n, args) * kmPerForward;
-    const vec3 tauBefore = min(k > 1.0f ? hazeTauMean(dirYUp, tBeforeKm, args) + before.a : vec3(0.0f), tauPrev);
+    const vec3 tauBefore = clamp(k > 1.0f ? hazeTauMean(dirYUp, tBeforeKm, args) + before.a : vec3(0.0f), vec3(0.0f), tauPrev);
     const vec3 prevTau = tauPrev - tauBefore;
     const vec3 partialTau = tau - tauPrev;
     const vec3 extend = select(prevTau > vec3(1e-3f),

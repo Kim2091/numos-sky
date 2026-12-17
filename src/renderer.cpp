@@ -2804,38 +2804,19 @@ void Renderer::Impl::dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereA
 
 void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height,
                                            bool reference) {
-  const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
   const float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
   const Texture& lit = m_hazeLitMedium;
   if (!(lit.isValid() && lit.desc.width == grid.x && lit.desc.height == grid.y && lit.desc.depth == grid.z)) {
-    const uint32_t halfX = (grid.x + 1u) / 2u;
-    const uint32_t halfY = (grid.y + 1u) / 2u;
     replaceTexture(rec, m_hazeLitMedium, createTexture(rec, "Haze v3 Lit Medium", TextureType::Tex3D,
       Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
     replaceTexture(rec, m_hazeIntegrated, createTexture(rec, "Haze v3 Integrated", TextureType::Tex3D,
       Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
-    for (uint32_t i = 0; i < 2; ++i) {
-      replaceTexture(rec, m_hazeSunShadow[i], createTexture(rec, "Haze v3 Sun Shadow", TextureType::Tex3D,
-        Format::R16Float, grid.x, grid.y, grid.z, 1));
-      rec.gpu().clearTexture(m_hazeSunShadow[i].handle, one);
-    }
-    for (uint32_t i = 0; i < 3; ++i) {
-      replaceTexture(rec, m_hazeShare[i], createTexture(rec, "Haze v3 Remainder Share", TextureType::Tex3D,
-        Format::RGBA16Float, halfX, halfY, grid.z, 1));
-      rec.gpu().clearTexture(m_hazeShare[i].handle, one);
-    }
-    replaceTexture(rec, m_hazeAirLight, createTexture(rec, "Haze v3 Air Light", TextureType::Tex3D,
-      Format::RGBA16Float, halfX, halfY, grid.z, 1));
-    rec.gpu().clearTexture(m_hazeAirLight.handle, zero);
+    // No other haze v3 volume: the sun-shadow, remainder-share and air-light volumes of the first prototype were
+    // allocated and cleared here but no pass read them (about 37 MB at 1080p, 8 px, 96 slices), and are gone.
     if (!m_hazeShapingWhite.isValid()) {
       replaceTexture(rec, m_hazeShapingWhite, createTexture(rec, "Haze v3 Shaping Stand-in", TextureType::Tex2DArray,
         Format::RGBA16Float, 1, 1, 1, 1));
       rec.gpu().clearTexture(m_hazeShapingWhite.handle, one);
-    }
-    if (!m_hazeParticles.isValid()) {
-      replaceTexture(rec, m_hazeParticles, createTexture(rec, "Haze v3 Particles", TextureType::Tex3D,
-        Format::RGBA16Float, 1, 1, 1, 1));
-      rec.gpu().clearTexture(m_hazeParticles.handle, zero);
     }
   }
   if (!reference) {
@@ -5064,6 +5045,7 @@ void Renderer::Impl::publishOutputs() {
   o.args.hazeLocalShadow = hazeV3 && m_hazeLocalShadowValid ? 1u : 0u;
   o.args.hazeSkyShadow = hazeV3 && m_hazeSkyShadowValid ? 1u : 0u;
   o.hazeShapingAtlas = hazeShapingAtlas();
+  o.hazeVolumes = hazeV3 && m_hazeVolumeBuffer.isValid() ? m_hazeVolumeBuffer.handle : 0;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;
