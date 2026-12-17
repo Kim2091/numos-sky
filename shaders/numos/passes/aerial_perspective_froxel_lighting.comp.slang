@@ -112,7 +112,10 @@ struct ApLightingArgs {
   // With sunOnly, 1: the sky ray on the froxel's sky turns too, as without sunOnly (haze v3 with its sky
   // light shadowed by the scene): the sun every frame, the sky every other frame.
   uint skyWithSun;
-  uint pad11;
+  // 1: only the local lights' visibility (aux B) is wanted, not their RGB in-scatter (haze v3: its lit medium
+  // lights the froxels itself, and nothing reads the lighting volume's RGB). The picked light's radiance is not
+  // evaluated a second time, and without Local Light Shadows the local lights are skipped altogether.
+  uint localVisibilityOnly;
 };
 
 // The deepest visible surface of each froxel column's screen tile (aerial_perspective_tile_depth), this
@@ -476,7 +479,13 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // alone is an unbiased sample of the luminance-weighted visibility of the whole cluster.
   float localVisibility = age < 1.0f ? 1.0f : previousAux.b;
   bool localSampled = false;
-  if (args.apLocalLightCount != 0u) {
+  const bool visibilityOnly = lightingArgs.localVisibilityOnly != 0u;
+#if defined(AP_TRACE_SCENE)
+  const bool localWanted = !visibilityOnly || args.apLocalLightShadows != 0u;
+#else
+  const bool localWanted = !visibilityOnly;
+#endif
+  if (args.apLocalLightCount != 0u && localWanted) {
     const uint clusterOffset = aerialPerspectiveLightClusterOffset(froxel.xy / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE, froxel.z, args);
     const uint count = min(aerialPerspectiveLightClusters[clusterOffset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);
     if (count != 0u) {
@@ -516,8 +525,10 @@ void main(uint3 froxel : SV_DispatchThreadID) {
         if (chosenSlot < count) {
           chosenIndex = aerialPerspectiveLightClusters[clusterOffset + 1u + chosenSlot];
           chosenWeight = lightWeights[chosenSlot];
-          chosenRadiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[chosenIndex], samplePos,
-                                                          viewDirWorld, phaseMix, args);
+          if (!visibilityOnly) {
+            chosenRadiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[chosenIndex], samplePos,
+                                                            viewDirWorld, phaseMix, args);
+          }
         }
       }
       if (chosenWeight > 0.0f) {
@@ -540,7 +551,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       }
     }
   }
-  if (args.apHostLightInjection != 0u && historyValid) {
+  if (args.apHostLightInjection != 0u && historyValid && !visibilityOnly) {
     localSample += max(hostInjection.SampleLevel(linearSampler, prevUvw, 0).rgb, vec3(0.0f));
   }
 

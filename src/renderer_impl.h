@@ -208,7 +208,7 @@ struct Renderer::Impl {
   uint32_t m_hazeLogFrame = 0u;
   void logHazeState(const AtmosphereArgs& args);
   void dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid, uint32_t current,
-                              uint32_t localRadius, uint32_t skyRadius);
+                              uint32_t localRadius, uint32_t skyRadius, uint32_t sunRadius = 0u);
   void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void buildHazeVolumes(PassRecorder& rec);
@@ -363,6 +363,9 @@ struct Renderer::Impl {
   // dispatchPostDepth traced and filtered the sky's visibility this frame (FrameOutputs::apFroxelAux R,
   // AtmosphereArgs::hazeSkyShadow); A then holds the sun's.
   bool     m_hazeSkyShadowValid = false;
+  // This frame's froxel filter averaged the sun visibility (aux A, aerialPerspectiveSunFilterRadius): the lit
+  // medium reads the sun's visibility from the filtered aux copy instead of the lighting volume.
+  bool     m_hazeSunFiltered = false;
   Texture  m_hazeShapingWhite;     // the shaping atlas without a host one: 1x1x1 array, white
   // Reference mode: accumulation (rgb sum, a frames) at render resolution, and the probe readback.
   Texture  m_hazeRefAccumulation;

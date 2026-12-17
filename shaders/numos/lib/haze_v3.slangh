@@ -1250,8 +1250,125 @@ struct HazeNear {
 // slice the partial slice takes the previous slice's source instead (one more fetch, the slice before it),
 // which lies wholly in front of the surface: fully over the slice's first quarter, blended into the slice's
 // own source over the middle half so that a floor receding through the slice shows no step.
+// The froxel columns' deepest surfaces (FrameOutputs::apTileDepth R) as a parameter that may be absent: with them the
+// lookup leaves out a column whose surfaces all lie in front of the pixel (hazeColumnTaps).
+interface IHazeColumnDepth {
+  bool bound();
+  float deepest(int2 column);
+};
+
+struct HazeNoColumnDepth : IHazeColumnDepth {
+  bool bound() {
+    return false;
+  }
+  float deepest(int2 column) {
+    return kApNoSurface;
+  }
+};
+
+struct HazeTileColumnDepth : IHazeColumnDepth {
+  Texture2D<float> tileDepth;
+  bool bound() {
+    return true;
+  }
+  float deepest(int2 column) {
+    return tileDepth.Load(int3(column, 0));
+  }
+};
+
+// Where the lookup reads the integrated volume across the screen: one bilinear tap (count 1), or up to four column
+// centres with their own weights.
+struct HazeColumnTaps {
+  vec2 uv[4];
+  float weight[4];
+  uint count;
+};
+
+// Interleaved gradient noise (Jimenez 2014) in [0, 1): a dither that the upscaler resolves within a few frames.
+float hazeIgn(vec2 pixel) {
+  return frac(52.9829189f * frac(dot(pixel, vec2(0.06711056f, 0.00583715f))));
+}
+
+// The screen taps for a pixel at forward distance `forward`.
+// * Dither (args.hazeNearJitter, in froxels): the read point moves by up to that share of a column, differently
+//   every frame, so the bilinear steps of large froxels along a sun shaft or an outline average out in the
+//   upscaler's history.
+// * Depth-aware columns (args.apUpsampleDepthTolerance, with the columns' depths): a column whose deepest surface
+//   lies more than that share of the pixel's depth in front of the pixel holds, at the pixel's depth, only froxels
+//   behind every surface of its tile. Their sun and sky visibility came from samples moved in front of those
+//   surfaces (a post's, a roof edge's), and that air bled about one column onto the sky and the scenery beside it:
+//   bright shafts over dark posts and dark posts over bright shafts. Such a column is left out, as in the legacy
+//   near field (apSampleNear). The pixel's own column always covers it. Plain bilinear where every column covers.
+HazeColumnTaps hazeColumnTaps<D : IHazeColumnDepth>(D columnDepth, AtmosphereArgs args, vec2 screenUv, uint2 pixel,
+                                                   float forward) {
+  const vec2 grid = vec2(max(args.apFroxelSizeX, 1u), max(args.apFroxelSizeY, 1u));
+  vec2 uv = screenUv;
+  if (args.hazeNearJitter > 0.0f) {
+    const float frame = float(args.apFrameIndex & 63u);
+    const vec2 noise = vec2(hazeIgn(vec2(pixel) + 5.588238f * frame), hazeIgn(vec2(pixel.yx) + 7.123456f * frame + 17.0f));
+    uv += (noise * 2.0f - 1.0f) * args.hazeNearJitter / grid;
+  }
+  HazeColumnTaps t;
+  t.uv[0] = uv;
+  t.weight[0] = 1.0f;
+  t.count = 1u;
+  const float tolerance = args.apUpsampleDepthTolerance;
+  if (!columnDepth.bound() || !(tolerance > 0.0f)) {
+    return t;
+  }
+  const vec2 g = clamp(uv * grid - 0.5f, vec2(0.0f), grid - 1.0f);
+  const vec2 base = min(floor(g), grid - 2.0f);
+  const vec2 f = g - base;
+  vec2 column[4];
+  float weight[4];
+  bool rejected = false;
+  float sum = 0.0f;
+  for (uint k = 0u; k < 4u; ++k) {
+    const vec2 offset = vec2(float(k & 1u), float(k >> 1u));
+    column[k] = clamp(base + offset, vec2(0.0f), grid - 1.0f);
+    const vec2 bilinear = lerp(1.0f - f, f, offset);
+    const float shortfall = max(forward - columnDepth.deepest(int2(column[k])), 0.0f) / max(forward, 1e-6f);
+    const float keep = saturate(1.0f - shortfall / tolerance);
+    rejected = rejected || keep < 1.0f;
+    weight[k] = bilinear.x * bilinear.y * keep;
+    sum += weight[k];
+  }
+  if (!rejected || !(sum > 1e-6f)) {
+    return t;
+  }
+  for (uint k = 0u; k < 4u; ++k) {
+    t.uv[k] = (column[k] + 0.5f) / grid;
+    t.weight[k] = weight[k] / sum;
+  }
+  t.count = 4u;
+  return t;
+}
+
+// The integrated volume at slice coordinate z through the taps.
+vec4 hazeColumnFetch(Texture3D<float4> integrated, SamplerState volumeSampler, HazeColumnTaps t, float z) {
+  vec4 v = vec4(0.0f);
+  for (uint k = 0u; k < t.count; ++k) {
+    if (t.weight[k] > 0.0f) {
+      v += t.weight[k] * integrated.SampleLevel(volumeSampler, vec3(t.uv[k], z), 0);
+    }
+  }
+  return v;
+}
+
 HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler, AtmosphereArgs args, vec2 screenUv,
                         vec3 dirYUp, float forwardPerDistance, float distanceWorld) {
+  // No pixel, so no dither: one shift for the whole screen would only move the grid.
+  AtmosphereArgs plain = args;
+  plain.hazeNearJitter = 0.0f;
+  HazeNoColumnDepth none;
+  return hazeNearLookupWith(none, integrated, volumeSampler, plain, screenUv, uint2(0u), dirYUp, forwardPerDistance,
+                            distanceWorld);
+}
+
+// With the columns' depths and the pixel (for the dither): see hazeColumnTaps.
+HazeNear hazeNearLookupWith<D : IHazeColumnDepth>(D columnDepth, Texture3D<float4> integrated, SamplerState volumeSampler,
+                                                 AtmosphereArgs args, vec2 screenUv, uint2 pixel, vec3 dirYUp,
+                                                 float forwardPerDistance, float distanceWorld) {
   HazeNear r;
   const float n = float(max(args.apFroxelSlices, 1u));
   const float forward = min(max(distanceWorld, 0.0f) * forwardPerDistance, args.apFroxelRange);
@@ -1264,8 +1381,9 @@ HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler
   const float tKm = forward * kmPerForward;
   const float f = saturate((tKm - tPrevKm) / max(tNextKm - tPrevKm, 1e-9f));
 
-  const vec4 next = integrated.SampleLevel(volumeSampler, vec3(screenUv, (k + 0.5f) / n), 0);
-  const vec4 prev = k > 0.0f ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (k - 0.5f) / n), 0) : vec4(0.0f);
+  const HazeColumnTaps taps = hazeColumnTaps(columnDepth, args, screenUv, pixel, forward);
+  const vec4 next = hazeColumnFetch(integrated, volumeSampler, taps, (k + 0.5f) / n);
+  const vec4 prev = k > 0.0f ? hazeColumnFetch(integrated, volumeSampler, taps, (k - 0.5f) / n) : vec4(0.0f);
 
   // Never below 0: the bilinear read across a gap's edge can mix a column's residual into a neighbor whose
   // mean profile is smaller, and exp(-tau) above 1 brightened the scene behind the gap.
@@ -1282,7 +1400,7 @@ HazeNear hazeNearLookup(Texture3D<float4> integrated, SamplerState volumeSampler
     // Slice k - 1 added prev - before, through the transmittance to its front and its opacity. Over the
     // partial slice [zPrev, point] the same source adds that times the transmittance across slice k - 1 and
     // the partial slice's opacity over slice k - 1's.
-    const vec4 before = k > 1.0f ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (k - 1.5f) / n), 0) : vec4(0.0f);
+    const vec4 before = k > 1.0f ? hazeColumnFetch(integrated, volumeSampler, taps, (k - 1.5f) / n) : vec4(0.0f);
     const float tBeforeKm = apFroxelSliceToDepth((k - 1.0f) / n, args) * kmPerForward;
     const vec3 tauBefore = clamp(k > 1.0f ? hazeTauMean(dirYUp, tBeforeKm, args) + before.a : vec3(0.0f), vec3(0.0f), tauPrev);
     const vec3 prevTau = tauPrev - tauBefore;

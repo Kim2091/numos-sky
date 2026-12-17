@@ -18,6 +18,10 @@
 // air: a dark room's air blended into a lit doorway, or a lit street's into the room behind its wall
 // (the thin-wall leak). The nearest surface of each column is the tile depth's G
 // (aerial_perspective_tile_depth). This froxel itself is always kept.
+//
+// Under haze v3 the sun visibility (A) can be averaged too (rtx.atmosphere.aerialPerspectiveSunFilterRadius,
+// off by default): with large froxels a shaft's edge is a 0/1 step per froxel, which shows as stair steps along
+// a diagonal shaft. The lit medium then reads A from this copy. The tent softens the shafts.
 
 #include "numos/lib/aerial_perspective.slangh"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -29,7 +33,7 @@ struct ApFilterArgs {
   uint gridZ;
   uint skyRadius;  // R (sky visibility); 0 copies it
   uint edgeAware;  // 1: the edge test above; 0: every neighbor in the tent
-  uint pad6;
+  uint sunRadius;  // A (sun visibility, haze v3); 0 copies it
   uint pad7;
 };
 
@@ -62,7 +66,8 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   float4 center = auxInput.Load(int4(froxel, 0));
   const int localRadius = int(min(a.radius, uint(kApLocalFilterMaxRadius)));
   const int skyRadius = int(min(a.skyRadius, uint(kApLocalFilterMaxRadius)));
-  const int radius = max(localRadius, skyRadius);
+  const int sunRadius = int(min(a.sunRadius, uint(kApLocalFilterMaxRadius)));
+  const int radius = max(max(localRadius, skyRadius), sunRadius);
   if (radius == 0) {
     auxOutput[froxel] = center;
     return;
@@ -77,8 +82,8 @@ void main(uint3 froxel : SV_DispatchThreadID) {
         a.edgeAware != 0u && tileDepth.Load(int3(column, 0)).y < nearFace;
     }
   }
-  float2 sum = float2(0.0f);
-  float2 weightSum = float2(0.0f);
+  float3 sum = float3(0.0f);
+  float3 weightSum = float3(0.0f);
   for (int dy = -radius; dy <= radius; ++dy) {
     for (int dx = -radius; dx <= radius; ++dx) {
       const int2 neighbor = int2(froxel.xy) + int2(dx, dy);
@@ -106,9 +111,15 @@ void main(uint3 froxel : SV_DispatchThreadID) {
         sum.y += v.b * w;
         weightSum.y += w;
       }
+      if (abs(dx) <= sunRadius && abs(dy) <= sunRadius) {
+        const float w = float((sunRadius + 1 - abs(dx)) * (sunRadius + 1 - abs(dy)));
+        sum.z += v.a * w;
+        weightSum.z += w;
+      }
     }
   }
   center.r = weightSum.x > 0.0f ? sum.x / weightSum.x : center.r;
   center.b = weightSum.y > 0.0f ? sum.y / weightSum.y : center.b;
+  center.a = weightSum.z > 0.0f ? sum.z / weightSum.z : center.a;
   auxOutput[froxel] = center;
 }

@@ -21,6 +21,10 @@ Texture3D<float4> litMedium;
 layout(binding = HAZE_INTEGRATE_OUTPUT, rgba16f)
 RWTexture3D<float4> integratedOutput;
 
+// See haze_v3_lit_medium: the slices past it were not lit this frame. Read only while args.hazeSkipHidden is set.
+layout(binding = HAZE_INTEGRATE_HIDDEN_DEPTH)
+Texture2D<float> hiddenDepth;
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint2 column : SV_DispatchThreadID) {
@@ -38,9 +42,16 @@ void main(uint2 column : SV_DispatchThreadID) {
   vec3 tauBefore = vec3(0.0f);
   float residual = 0.0f;
   float startKm = 0.0f;
+  const float n = float(slices);
+  const float hidden = args.hazeSkipHidden != 0u ? hiddenDepth.Load(int3(column, 0)) : kApNoSurface;
+  vec4 lit = vec4(0.0f);
   for (uint slice = 0u; slice < slices; ++slice) {
-    const float endKm = apFroxelSliceToDepth(float(slice + 1u) / float(slices), args) * kmPerForward;
-    const vec4 lit = litMedium.Load(int4(column, slice, 0));
+    const float endKm = apFroxelSliceToDepth(float(slice + 1u) / n, args) * kmPerForward;
+    // The same test as the lit medium's skip: past it the slice holds no light of this frame, and the last
+    // visible slice's source and excess carry on (the air in front of the surfaces).
+    if (!(apFroxelSliceToDepth(float(slice) / n, args) > hidden)) {
+      lit = litMedium.Load(int4(column, slice, 0));
+    }
     residual += lit.a * (endKm - startKm);
     const vec3 tauMeanEnd = hazeTauMean(dirYUp, endKm, args);
     const vec3 tauEnd = max(tauMeanEnd + residual, tauBefore);

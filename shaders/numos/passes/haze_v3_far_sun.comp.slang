@@ -110,8 +110,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float lo = hazeFarSunBoundary(float(k), args);
     const float hi = hazeFarSunBoundary(float(k + 1u), args);
     // Past the surface every point is the one just in front of it: one ray answers for all of them.
-    if (!clamped) {
-      const float forward = min(sqrt(lo * hi), limit);
+    // With hazeFarSunHalfRays one ray answers for each pair of samples, from the pair's middle (log distance).
+    const bool halfRays = args.hazeFarSunHalfRays != 0u;
+    if (!clamped && (!halfRays || (k & 1u) == 0u)) {
+      const float pairHi = halfRays ? hazeFarSunBoundary(float(min(k + 2u, kHazeFarSunSamples)), args) : hi;
+      const float forward = min(sqrt(lo * pairHi), limit);
       clamped = forward >= limit;
       visible = hazeFarSunOccluded(args.cameraPosition + rayVector * forward, sunDirWorld) ? 0.0f : 1.0f;
     }

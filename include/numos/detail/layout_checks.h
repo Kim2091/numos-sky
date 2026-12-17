@@ -201,7 +201,7 @@ static_assert(offsetof(AtmosphereArgs, padNightSky0) == 1452, "AtmosphereArgs::p
 static_assert(offsetof(AtmosphereArgs, apLocalLightTileMaxCount) == 1456, "AtmosphereArgs::apLocalLightTileMaxCount offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apUpsampleDepthTolerance) == 1460, "AtmosphereArgs::apUpsampleDepthTolerance offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudTemporalInCloudMinFrames) == 1464, "AtmosphereArgs::cloudTemporalInCloudMinFrames offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padAp2) == 1468, "AtmosphereArgs::padAp2 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeFarSunHalfRays) == 1468, "AtmosphereArgs::hazeFarSunHalfRays offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusEnable) == 1472, "AtmosphereArgs::cloudCirrusEnable offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusAltitude) == 1476, "AtmosphereArgs::cloudCirrusAltitude offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusCoverageMean) == 1480, "AtmosphereArgs::cloudCirrusCoverageMean offset differs from the shader");
@@ -271,8 +271,8 @@ static_assert(offsetof(AtmosphereArgs, hazeFarSunShadow) == 1732, "AtmosphereArg
 static_assert(offsetof(AtmosphereArgs, hazeLocalShadow) == 1736, "AtmosphereArgs::hazeLocalShadow offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeSkyShadow) == 1740, "AtmosphereArgs::hazeSkyShadow offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeSealed) == 1744, "AtmosphereArgs::hazeSealed offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padHaze6) == 1748, "AtmosphereArgs::padHaze6 offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padHaze7) == 1752, "AtmosphereArgs::padHaze7 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeSkipHidden) == 1748, "AtmosphereArgs::hazeSkipHidden offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeNearJitter) == 1752, "AtmosphereArgs::hazeNearJitter offset differs from the shader");
 static_assert(sizeof(AtmosphereArgs) >= 1756, "AtmosphereArgs is smaller than the shader layout");
 
 // MoonParams: 12 members, 96 bytes in the shader layout

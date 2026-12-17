@@ -305,6 +305,43 @@ One participating medium, evaluated identically by both volumes:
       host binds `FrameOutputs::hazeVolumes` (the `numosApplyHaze` overload that takes it). Lights whose
       clipped segment no volume reaches skip them. The overloads without the buffer leave the glow as it
       was.
+    **Cost and outlines** (2026-12-16).
+    * The composite runs `numosApplyHaze` once per haze layer: the main one, the PSR primary and secondary,
+      the alpha-blended surface, and a second copy of each for the sky layer when the host tracks it. The
+      per-pixel glow depends only on the pixel's ray and where it ends. So a layer of the same pixel that ends
+      at the same distance reuses the last glow (`s_numosGlow*`): the sky layer always, and the PSR layers
+      that end at the reflecting surface. The result is identical, and the glow work per pixel falls to
+      about half with the sky layer, and to a third or less at reflections.
+    * Hidden froxels (`aerialPerspectiveSkipHiddenFroxels`, on by default) now skip the lit medium too
+      (`AtmosphereArgs::hazeSkipHidden`, with the hidden depth bound to the lit medium and the integration).
+      A froxel past the hidden depth is not lit. The integration carries the last visible slice's source and
+      excess past it, so a read past a surface still finds the air in front of that surface, not black or
+      the bare mean profile. No pixel's own read, aux read or filter tap reaches those froxels.
+    * Under v3 the froxel lighting pass computes only the local lights' visibility (aux B), not their RGB
+      in-scatter, which nothing reads under v3 (`localVisibilityOnly`). The picked light's radiance is not
+      evaluated twice, and without Local Light Shadows the local lights are skipped there altogether.
+      Switching modes resets the history (the history key holds the mode).
+    * `hazeSunRaysEveryFrame` (on by default) keeps v3's sun ray every frame. Off, with the sky traced, sun and
+      sky alternate as in legacy, for about a third fewer rays. Sun shafts then converge half as fast outside
+      their penumbra.
+    * `hazeFarSunHalfRays` (off by default): `haze_v3_far_sun` traces one sun ray per pair of samples, from
+      the pair's middle in log distance. That halves the pass's rays and gives coarser shadow steps in the
+      far air. The pass still scans the tile for its deepest pixel: that pixel's own ray keeps every point in
+      air the camera sees, and the column's centre ray at that depth could start behind nearer geometry.
+    * Depth-aware columns (`hazeColumnTaps`). With the columns' deepest surfaces (the full `numosApplyHaze`
+      overload takes `FrameOutputs::apTileDepth`), the lookup leaves out a column whose surfaces all lie
+      more than `aerialPerspectiveUpsampleDepthTolerance` in front of the pixel, as the legacy near field
+      does. Such a column's froxels at the pixel's depth took their sun and sky visibility from samples moved
+      in front of its surfaces, so the air in front of posts and roof edges bled one column onto shafts and
+      sky. Where every column covers the pixel, the read stays one bilinear tap.
+    * `hazeNearJitter` (0 by default, up to 0.5 froxel): dithers the lookup's screen position per pixel and
+      frame (interleaved gradient noise) before the column weights. The upscaler then resolves the large
+      froxels' bilinear steps along shafts and outlines. The depth-aware weights still apply, so the dither
+      does not read across a nearer outline.
+    * `aerialPerspectiveSunFilterRadius` (0 by default): the froxel filter also averages the sun visibility
+      (aux A), edge-aware like the sky's, and the lit medium then reads it from that copy. This takes the
+      stair steps off shaft edges with large froxels, and the shafts get softer. The hidden depth's reach
+      grows with it.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.

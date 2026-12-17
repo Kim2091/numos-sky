@@ -1465,6 +1465,9 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
       args.hazeRollTurbulence = args.hazeRollPatchiness = 0.0f;
     }
     args.hazeVolumeCount = args.apHazeMode != 0u ? m_hazeVolumeCount : 0u;
+    args.hazeNearJitter = std::clamp(m_settings.hazeNearJitter, 0.0f, 0.5f);
+    args.hazeFarSunHalfRays = m_settings.hazeFarSunHalfRays ? 1u : 0u;
+    args.hazeSkipHidden = 0u;  // set per dispatch by dispatchHazeV3
     if (args.apHazeMode != 0u) {
       args.aerialPerspectiveMieAnisotropyMax = 1.0f;
       // The height fog stands on the ground level. On the camera's own height less Haze Eye Height instead
@@ -2661,7 +2664,12 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     && m_inputs.opaqueTlas != 0;
   const uint32_t skyFilterRadius = hazeV3SkyShadow
     ? static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSkyFilterRadius, 0, 2)) : 0u;
-  const uint32_t filterReach = std::max(localFilter ? localFilterRadius : 0u, skyFilterRadius);
+  // The sun visibility's filter (v3 with Scene Shadows only). Not under debug views 9 and 10, which put the surface
+  // clamp's share in aux A.
+  const bool clampView = args.apDebugView == 9u || args.apDebugView == 10u;  // kApDebugViewSurfaceClamp, kApDebugViewSurfaceGuard
+  const uint32_t sunFilterRadius = hazeV3SunShadow && !clampView
+    ? static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSunFilterRadius, 0, 2)) : 0u;
+  const uint32_t filterReach = std::max(std::max(localFilter ? localFilterRadius : 0u, skyFilterRadius), sunFilterRadius);
   if (m_settings.aerialPerspectiveSkipHiddenFroxels) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Hidden Depth");
     const float dilateArgs[4] = { surfaceArgs[0], surfaceArgs[1], float(1u + filterReach), 0.0f };
@@ -2703,7 +2711,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       float disagreementWeight, edgeMargin;
       float revealAge;
       uint32_t revealUncovered, holdMovedSamples, skipHidden;
-      uint32_t hashedTurnPhase, sunOnly, skyWithSun, pad11;
+      uint32_t hashedTurnPhase, sunOnly, skyWithSun, localVisibilityOnly;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2714,8 +2722,12 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.holdMovedSamples = m_settings.aerialPerspectiveSilhouetteFix ? 1u : 0u;
     lightingArgs.skipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
     lightingArgs.hashedTurnPhase = m_settings.aerialPerspectiveHashedTurnPhase ? 1u : 0u;
-    lightingArgs.sunOnly = hazeV3 ? 1u : 0u;
+    // v3 takes the sun every frame, and the sky on its turns when traced. With hazeSunRaysEveryFrame off and the sky
+    // traced, sun and sky alternate as in legacy (penumbra froxels still every frame).
+    lightingArgs.sunOnly = hazeV3 && !(hazeV3SkyShadow && !m_settings.hazeSunRaysEveryFrame) ? 1u : 0u;
     lightingArgs.skyWithSun = hazeV3SkyShadow ? 1u : 0u;
+    // v3 lights its froxels in the lit medium: of the local lights it reads only their visibility (aux B).
+    lightingArgs.localVisibilityOnly = hazeV3 ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
@@ -2730,9 +2742,11 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     // the froxels and the glow they hand over to agree.
     m_apAuxOutputIndex = current;
     const uint32_t localRadius = hazeV3LocalShadow && localFilter ? localFilterRadius : 0u;
-    if (localRadius > 0u || skyFilterRadius > 0u) {
-      dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius);
+    m_hazeSunFiltered = false;
+    if (localRadius > 0u || skyFilterRadius > 0u || sunFilterRadius > 0u) {
+      dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius, sunFilterRadius);
       rec.barrier();
+      m_hazeSunFiltered = sunFilterRadius > 0u;
     }
     m_apHistoryIndex = current;
     m_apHistoryValid = true;
@@ -2787,11 +2801,12 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
 // frame's tile depth. The outputs then name the filtered copy; the next frame's history stays the unfiltered
 // current volume.
 void Renderer::Impl::dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid,
-                                            uint32_t current, uint32_t localRadius, uint32_t skyRadius) {
+                                            uint32_t current, uint32_t localRadius, uint32_t skyRadius,
+                                            uint32_t sunRadius) {
   GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
   // ApFilterArgs (aerial_perspective_froxel_filter.comp.slang).
   const uint32_t filterArgs[8] = { localRadius, grid.x, grid.y, grid.z, skyRadius,
-                                   m_settings.aerialPerspectiveEdgeAwareFilter ? 1u : 0u, 0u, 0u };
+                                   m_settings.aerialPerspectiveEdgeAwareFilter ? 1u : 0u, sunRadius, 0u };
   rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));
   rec.bindConstants(AP_FILTER_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
   rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);
@@ -2876,6 +2891,9 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   AtmosphereArgs args = m_apNearArgs;
   const ApGrid grid = m_apNearGrid;
   const bool reference = args.apHazeMode == 2u;
+  // The lit medium skips the froxels past the hidden depth, which dispatchPostDepth wrote this frame when the
+  // setting is on, and the integration carries the last visible slice past them.
+  args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
   ensureHazeV3Resources(rec, grid, width, height, reference);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
@@ -2904,8 +2922,10 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_LIT_SHAPING_ATLAS, hazeShapingAtlas());
     rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
     rec.bindBuffer(HAZE_LIT_VOLUMES, m_hazeVolumeBuffer);
-    rec.bindTexture(HAZE_LIT_SUN_VISIBILITY, m_apFroxelLighting[m_apHistoryIndex]);
+    rec.bindTexture(HAZE_LIT_SUN_VISIBILITY, m_hazeSunFiltered ? m_apFroxelAux[m_apAuxOutputIndex]
+                                                               : m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(HAZE_LIT_LOCAL_VISIBILITY, m_apFroxelAux[m_apAuxOutputIndex]);
+    rec.bindTexture(HAZE_LIT_HIDDEN_DEPTH, m_apHiddenDepth);
     rec.setPass(PassId::haze_v3_lit_medium);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
@@ -2916,6 +2936,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindConstants(HAZE_INTEGRATE_CAMERA, &m_inputs.camera, sizeof(Camera));
     rec.bindTexture(HAZE_INTEGRATE_LIT_MEDIUM, m_hazeLitMedium);
     rec.bindTexture(HAZE_INTEGRATE_OUTPUT, m_hazeIntegrated);
+    rec.bindTexture(HAZE_INTEGRATE_HIDDEN_DEPTH, m_apHiddenDepth);
     rec.setPass(PassId::haze_v3_integrate);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
   }

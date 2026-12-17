@@ -26,6 +26,9 @@
 #define HAZE_LIT_CLOUD_SKY_INPUT         16
 #define HAZE_LIT_SUN_VISIBILITY          17
 #define HAZE_LIT_LOCAL_VISIBILITY        18
+// The tile depth's maximum over the columns a froxel's readers reach (aerial_perspective_tile_depth_dilate):
+// froxels past it are not lit while AtmosphereArgs::hazeSkipHidden is set.
+#define HAZE_LIT_HIDDEN_DEPTH            19
 
 // haze_v3_far_sun: the sun's visibility of the air past the froxel range, per froxel column.
 #define HAZE_FAR_SUN_ATMOSPHERE_ARGS         0
@@ -44,6 +47,7 @@
 #define HAZE_INTEGRATE_CAMERA            1
 #define HAZE_INTEGRATE_LIT_MEDIUM        2
 #define HAZE_INTEGRATE_OUTPUT            3
+#define HAZE_INTEGRATE_HIDDEN_DEPTH      4
 
 // haze_v3_reference: the per-pixel reference march.
 #define HAZE_REF_ATMOSPHERE_ARGS         0

@@ -90,6 +90,11 @@ Texture3D<float4> sunVisibility;
 layout(binding = HAZE_LIT_LOCAL_VISIBILITY)
 Texture3D<float4> localVisibility;
 
+// Past this forward depth no pixel, aux read or filter tap of the column reaches (aerial_perspective_tile_depth_dilate).
+// Read only while args.hazeSkipHidden is set.
+layout(binding = HAZE_LIT_HIDDEN_DEPTH)
+Texture2D<float> hiddenDepth;
+
 // The local volumes' mean over the froxel's depth along the centre ray, up to the surface when it lies inside.
 // One sample at the slice's middle flipped the whole slice between inside and outside a volume in one frame
 // whenever a volume's edge crossed that middle, and walking carries the slices through the edges: a volume's
@@ -130,6 +135,12 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
 
   const float zNear = apFroxelSliceToDepth(float(froxel.z) / n, args);
+  // A froxel behind the surfaces of every column its readers reach (indoors most of the grid past the first
+  // walls) is not lit: the integration carries the last visible slice past it (haze_v3_integrate), so a read past
+  // a surface (a reflection's or a transmission's virtual depth) still finds the air in front of that surface.
+  if (args.hazeSkipHidden != 0u && zNear > hiddenDepth.Load(int3(froxel.xy, 0))) {
+    return;
+  }
   const float zFar = apFroxelSliceToDepth(float(froxel.z + 1u) / n, args);
   float z = apFroxelSliceToDepth((float(froxel.z) + 0.5f) / n, args);
   const float surface = apSurfaceForward(sceneLinearViewZ, surfaceArgs, uv);

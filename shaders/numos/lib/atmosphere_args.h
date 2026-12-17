@@ -403,7 +403,7 @@ struct AtmosphereArgs {
   // The screen clouds' in-cloud history floor, in frames (rtx.atmosphere.cloudTemporalInCloudMinFrames):
   // the motion-ambiguity lag cap never goes below it. 0 = no floor.
   float cloudTemporalInCloudMinFrames;
-  uint  padAp2;
+  uint  hazeFarSunHalfRays;          // 1: haze_v3_far_sun traces one sun ray per pair of samples (rtx.atmosphere.hazeFarSunHalfRays)
   // Cirrus (lib/cloud_cirrus.slangh): a thin textured shell above the volumetric layers.
   uint  cloudCirrusEnable;
   float cloudCirrusAltitude;       // km
@@ -489,8 +489,8 @@ struct AtmosphereArgs {
   uint  hazeLocalShadow;             // 1: FrameOutputs::apFroxelAux B holds this frame's traced local-light visibility (haze v3, Local Light Shadows)
   uint  hazeSkyShadow;               // 1: FrameOutputs::apFroxelAux R holds this frame's traced sky visibility (filtered) and A the sun's (haze v3, Scene Shadows)
   uint  hazeSealed;                  // 1: no sun or sky reaches the haze (an interior the host reports sealed, or an interior with nothing to measure the light by)
-  uint  padHaze6;
-  uint  padHaze7;
+  uint  hazeSkipHidden;              // 1: froxels past the hidden depth (aerialPerspectiveSkipHiddenFroxels) are not lit; the integration carries the last visible slice past them
+  float hazeNearJitter;              // the near-field lookup's screen dither, in froxels (rtx.atmosphere.hazeNearJitter; 0 = none)
 
 };
 
