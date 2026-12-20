@@ -1455,6 +1455,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeRollTurbulence = std::clamp(m_settings.hazeRollTurbulence, 0.0f, 1.0f);
     args.hazeRollPatchiness = std::clamp(m_settings.hazeRollPatchiness, 0.0f, 1.0f);
     args.hazeRollWispGaps = std::clamp(m_settings.hazeRollWispGaps, 0.0f, 1.0f);
+    args.hazeRollThinFogSkip = m_settings.hazeRollSkipThinFog ? 1u : 0u;
     args.hazeRollFeatureKm = hazeRollFeatureKm();
     args.hazeRollFadeStart = 0.8f * args.apFroxelRange;
     // In bank cells, wrapped to the noise's period: small enough for a float after any time (haze_roll.h).

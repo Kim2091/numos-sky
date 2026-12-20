@@ -233,6 +233,14 @@ static const float kHazeRollWispPersistence = 0.65f;
 static const float kHazeRollWispDrift[3] = { 8.0f, 24.0f, 40.0f };
 
 float hazeRollWisps(vec3 q, float footprint, AtmosphereArgs args) {
+  // The finest octave is a quarter cell, fading from half its wavelength on (its neighbors in depth average out).
+  // Where it is gone the wisps are faded out whole: the result is fade x (bounded noise) = 0, so the three octaves
+  // are not evaluated. The caller adds fade x turbulence x this to 1, which is 1 for +0 and -0 alike, so the skip
+  // changes no bit. With 4 px froxels that is about a third of the slices, with 8 px nearly half.
+  const float fade = hazeOctaveKeep(0.5f, footprint);
+  if (!(fade > 0.0f)) {
+    return 0.0f;
+  }
   const vec3 wind = hazeRollWind(args);
   float n = 0.0f;
   float slope = 0.0f;  // the noise's steepest change per cell
@@ -246,8 +254,6 @@ float hazeRollWisps(vec3 q, float footprint, AtmosphereArgs args) {
     amplitude *= kHazeRollWispPersistence;
     frequency *= 2.0f;
   }
-  // The finest octave is a quarter cell, fading from half its wavelength on (its neighbors in depth average out).
-  const float fade = hazeOctaveKeep(0.5f, footprint);
   const float gaps = saturate(args.hazeRollWispGaps);
   if (!(gaps > 0.0f)) {
     return fade * n;
@@ -303,9 +309,14 @@ float hazeRollFactor(vec3 worldPos, float fogAltitudeKm, float footprintWorld, f
   if (!(fade > 0.0f)) {
     return 1.0f;
   }
+  const float footprint = numosWorldToAirKm(max(footprintWorld, 0.0f), args) / max(args.hazeRollFeatureKm, 1e-6f);
+  // Without banks, and with the wisps faded out at this footprint (hazeRollWisps returns 0), b and w below are
+  // both exactly 1.
+  if (!(args.hazeRollPatchiness > 0.0f) && !(hazeOctaveKeep(0.5f, footprint) > 0.0f)) {
+    return 1.0f;
+  }
   // World-anchored: the absolute position, in feature cells.
   const vec3 q = hazeRollCells(worldPos, args);
-  const float footprint = numosWorldToAirKm(max(footprintWorld, 0.0f), args) / max(args.hazeRollFeatureKm, 1e-6f);
   float b = 1.0f;
   if (args.hazeRollPatchiness > 0.0f) {
     b = hazeRollBankFactor(hazeRollBankShape(q, footprint, args), fade * args.hazeRollPatchiness,
@@ -325,6 +336,9 @@ float hazeRollFactor(vec3 worldPos, float fogAltitudeKm, float footprintWorld, f
 // pieces to keep the finest octave (a quarter feature; two pieces per wavelength are the limit, hazeOctaveKeep),
 // at most kHazeRollDepthTaps; past that the pieces grow and the octaves fade out one by one.
 static const uint kHazeRollDepthTaps = 6u;
+// hazeRollThinFogSkip: a slice whose mean fog is below this share of the medium's extinction (a half float's step)
+// takes the even fog.
+static const float kHazeRollThinFogShare = 1.0f / 2048.0f;
 
 float hazeRollFroxelFactor(vec3 rayVector, float zNear, float zFar, float widthWorld, AtmosphereArgs args) {
   if (!(args.hazeRollTurbulence > 0.0f || args.hazeRollPatchiness > 0.0f) || !(args.hazeRollFeatureKm > 0.0f)
@@ -335,8 +349,26 @@ float hazeRollFroxelFactor(vec3 rayVector, float zNear, float zFar, float widthW
   const float pieceWorld = max(numosAirKmToWorld(args.hazeRollFeatureKm, args) / 16.0f, 1e-6f);
   const uint taps = uint(clamp(ceil(depthWorld / pieceWorld), 1.0f, float(kHazeRollDepthTaps)));
   const float footprint = max(widthWorld, depthWorld / float(taps));
+  // Every tap's factor is exactly 1 without banks and with the wisps faded out at this footprint (hazeRollFactor),
+  // so the taps skip the medium and the noise and add 1 each: the same sum and the same division, bit for bit.
+  // The test keeps a margin of 0.1 % past the fade's end (footprint 0.25 features), so it holds whatever rounding
+  // the two places compile to.
+  const float footprintCells = numosWorldToAirKm(max(footprint, 0.0f), args) / max(args.hazeRollFeatureKm, 1e-6f);
+  bool flat = !(args.hazeRollPatchiness > 0.0f) && footprintCells >= 0.25025f;
+  // Optional (hazeRollThinFogSkip, not bit-identical): a froxel whose mean fog is below a half float's step (2^-11)
+  // of the medium's whole extinction takes the even fog. The factor moves the fog's density by at most its mean,
+  // and with it its share of the slice's source and optical depth, which the lit medium stores per unit of the
+  // whole extinction in 16 bits.
+  if (!flat && args.hazeRollThinFogSkip != 0u) {
+    const HazeMedium mid = hazeMedium(args.cameraPosition + rayVector * (0.5f * (zNear + zFar)), args);
+    flat = hazeFogExtinctionAt(mid.fogAltitudeKm, args) < kHazeRollThinFogShare * hazeGrey(mid.extinction);
+  }
   float sum = 0.0f;
   for (uint i = 0u; i < taps; ++i) {
+    if (flat) {
+      sum += 1.0f;
+      continue;
+    }
     const float z = lerp(zNear, zFar, (float(i) + 0.5f) / float(taps));
     const vec3 worldPos = args.cameraPosition + rayVector * z;
     sum += hazeRollFactor(worldPos, hazeMedium(worldPos, args).fogAltitudeKm, footprint, z, args);

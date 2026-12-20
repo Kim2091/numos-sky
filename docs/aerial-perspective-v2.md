@@ -342,6 +342,19 @@ One participating medium, evaluated identically by both volumes:
       (aux A), edge-aware like the sky's, and the lit medium then reads it from that copy. This takes the
       stair steps off shaft edges with large froxels, and the shafts get softer. The hidden depth's reach
       grows with it.
+    **Fewer and cheaper froxels** (2026-12-20). Picture identical at the defaults (checked bit for bit in the
+    viewer with `--occluders`, a TLAS test scene that runs the traced passes):
+    * Rolling fog. `hazeRollWisps` tests its fade (the finest octave's `hazeOctaveKeep` at the footprint)
+      before the three noise octaves and returns 0 where it is 0; the caller adds fade x turbulence x that to
+      1, which is 1 for +0 and -0 alike. `hazeRollFactor` returns 1 there without banks before it touches the
+      noise cells, and `hazeRollFroxelFactor` skips the per-tap medium and noise for the whole slice when
+      every tap would be 1 (no banks, footprint at least 0.25025 features: 0.1 % past the fade's end, so the
+      test holds whatever rounding the two places compile to), adding 1 per tap so the sum and division are
+      unchanged. With 4 px froxels the wisps are gone past about 125 m (about a third of the slices), with 8 px
+      on nearly half. `hazeRollSkipThinFog` (off by default, not bit-identical) also gives the even fog to a
+      slice whose fog extinction at its middle is under 2^-11 (a half float's step next to 1) of the whole
+      medium's: there the rolling fog only ever changed the 16-bit volumes by rounding. In the viewer it is
+      identical in the Clear, Haze and Fog presets and only acts where the fog is all but gone.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
