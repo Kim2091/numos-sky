@@ -1456,6 +1456,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeRollPatchiness = std::clamp(m_settings.hazeRollPatchiness, 0.0f, 1.0f);
     args.hazeRollWispGaps = std::clamp(m_settings.hazeRollWispGaps, 0.0f, 1.0f);
     args.hazeRollThinFogSkip = m_settings.hazeRollSkipThinFog ? 1u : 0u;
+    // The sun's phase per pixel: only for a host that reads the near field through the helpers.
+    args.hazeSunLobe = hazeV3 && m_settings.hazeSunPhasePerPixel && m_inputs.hostReadsSunLobe ? 1u : 0u;
     args.hazeRollFeatureKm = hazeRollFeatureKm();
     args.hazeRollFadeStart = 0.8f * args.apFroxelRange;
     // In bank cells, wrapped to the noise's period: small enough for a float after any time (haze_roll.h).
@@ -2835,14 +2837,16 @@ void Renderer::Impl::dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereA
 }
 
 void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height,
-                                           bool reference) {
+                                           bool reference, bool sunLobe) {
   const float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
   const Texture& lit = m_hazeLitMedium;
-  if (!(lit.isValid() && lit.desc.width == grid.x && lit.desc.height == grid.y && lit.desc.depth == grid.z)) {
+  // With the sun's lobes (args.hazeSunLobe) both volumes hold them in a second half: twice the slices.
+  const uint32_t depth = sunLobe ? 2u * grid.z : grid.z;
+  if (!(lit.isValid() && lit.desc.width == grid.x && lit.desc.height == grid.y && lit.desc.depth == depth)) {
     replaceTexture(rec, m_hazeLitMedium, createTexture(rec, "Haze v3 Lit Medium", TextureType::Tex3D,
-      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+      Format::RGBA16Float, grid.x, grid.y, depth, 1));
     replaceTexture(rec, m_hazeIntegrated, createTexture(rec, "Haze v3 Integrated", TextureType::Tex3D,
-      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+      Format::RGBA16Float, grid.x, grid.y, depth, 1));
     // No other haze v3 volume: the sun-shadow, remainder-share and air-light volumes of the first prototype were
     // allocated and cleared here but no pass read them (about 37 MB at 1080p, 8 px, 96 slices), and are gone.
     if (!m_hazeShapingWhite.isValid()) {
@@ -2911,7 +2915,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   // The lit medium skips the froxels past the hidden depth, which dispatchPostDepth wrote this frame when the
   // setting is on, and the integration carries the last visible slice past them.
   args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
-  ensureHazeV3Resources(rec, grid, width, height, reference);
+  ensureHazeV3Resources(rec, grid, width, height, reference, args.hazeSunLobe != 0u);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);

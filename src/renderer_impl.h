@@ -224,7 +224,8 @@ struct Renderer::Impl {
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
-  void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
+  void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference,
+                             bool sunLobe);
   void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
                       bool sunShadow, bool localShadow, bool skyShadow);
   void dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]);

@@ -364,6 +364,39 @@ One participating medium, evaluated identically by both volumes:
       (0 by default: no cap) caps the grid's columns: past it the froxels grow on screen in both directions, so
       the grid keeps its angular cell size at any render resolution (a 1440p render at 4 px is 640 x 360 x 256,
       59 M froxels, without a cap). The glow window follows the grown froxel size.
+
+    **The sun's phase per pixel** (`hazeSunPhasePerPixel`, off by default, 2026-12-20). The lit medium takes
+    one view direction per froxel column, so the sun's sharp single-scattering lobes (the air's Mie lobe, FO4
+    runs anisotropy 0.97, and the fog's droplet or HG lobe) were sampled once per column: looking at the sun the
+    halo carried a pattern of concentric froxel squares, which shrank only with smaller froxels. With the option
+    (and a host that sets `FrameInputs::hostReadsSunLobe`) the lit medium and the integrated volume are twice as
+    deep (`args.hazeSunLobe`). Slices [0, n) hold everything but those two lobes. Slices [n, 2n) hold the two
+    lobes' light without their phase (`hazeSunLobeSource`: the Mie part through the fog column, the fog part
+    through the delta-scaled column with Fog Diffusion or its first scattering order without), and in A the Mie
+    part's grey, integrated with the same optical depths. The lookup (`hazeNearLookupWith`, and
+    `hazeIntegratedRead` for single-slice readers) multiplies them by the phase of the pixel's own ray: the Mie
+    share's HG plus the rest's fog phase. Exact for each lobe alone; for a mix, exact where the two carry light of
+    the same colour (both are the sun's beam times a grey-ish coefficient). A holds the Mie share, not the fog's:
+    in fog the Mie lobe carries a few 1e-4 of the light, under a half float's step next to 1, while at the sun
+    its phase is about 17000 times the fog's (a first version kept the fog's share and its rounding brightened
+    the halo's core by 6 %). Rayleigh, the local volumes' lobe, the fog's higher orders and its diffused light
+    keep the column's direction (broad phases); sky and local light are unchanged.
+    Every read of the v3 integrated volume goes through `hazeIntegratedZ` / `hazeIntegratedLobeZ`
+    (`hazeNearLookupWith`, `hazeGlowWith`, the reference pass). A host that samples `apNearScatter` itself
+    (the Remix runtime's raster particles) must switch to `hazeIntegratedRead` before it sets the flag;
+    without the flag the setting does nothing and the picture is bit-identical to before.
+    Cost per froxel: two more RGBA16F texels (16 bytes more per froxel). In the NUMOS viewer
+    (1080p, Haze, sun at 35 degrees, rolling fog, shared GPU, medians of five runs) the lit medium stays within
+    noise (6/160: 8.0 ms either way) and the integration adds 0.08 ms (0.12 -> 0.20); the composite reads two
+    or three more texels per tap. Measured against a 2 px reference, the halo's error near the sun at 6/160 and
+    8/128 with the option is at most 0.08 % in clear air with Mie 0.97 (4/256 without: 0.34 %, 8/128
+    without: 1.6 %) and 0.3-0.5 % in haze (4/256 without: 0.8 %, 8/128 without: 2.1 %); in the Fog preset the
+    froxel error is the rolling fog's and the option changes little.
+    The viewer's `--haze-composite` reads the near field as Remix does (`numosEvaluateHaze`) and sets the host
+    flag. Halo checks also need `--occluders`. Open issue (2026-12-20, older than this change): on a frame that
+    traces neither Scene Shadows nor Local Light Shadows (no TLAS, or both off), `dispatchPostDepth` returns
+    before it writes the hidden depth, yet the lit medium and the integration still skip by it
+    (`aerialPerspectiveSkipHiddenFroxels`, on by default), and the near field stays almost empty.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.

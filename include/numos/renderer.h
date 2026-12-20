@@ -227,6 +227,11 @@ struct FrameInputs {
   // The host writes FrameOutputs::apLightInjection each frame (its own local-light sampling, e.g.
   // Remix's volume ReSTIR); NUMOS adds it to the near field the next frame. See numos_host.slangh.
   bool     hostLocalLightInjection = false;
+  // The host reads FrameOutputs::apNearScatter under haze v3 only through the shader helpers (hazeNearLookup,
+  // numosEvaluateHaze/numosApplyHaze, hazeGlow, hazeIntegratedRead), never as a plain texture. Only then does
+  // rtx.atmosphere.hazeSunPhasePerPixel take effect: it doubles the volume's depth and puts the sun's lobes,
+  // without their phase, into its second half (args.hazeSunLobe).
+  bool     hostReadsSunLobe = false;
   bool     debugViewActive = false; // keep the cloud screen pass running for host debug views
 
   // Magnifier lenses by slot. A lens keeps its slot while it exists, and a lens that disappeared
@@ -279,7 +284,9 @@ struct FrameOutputs {
   GpuHandle apTileDepth = 0;
   // Haze v3 reference mode (Texture2D, RGBA32F, render resolution): per pixel, the reference's summed
   // in-scatter over the near field in rgb and the frames summed in a. 0 outside the reference mode.
-  // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh).
+  // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh). While
+  // args.hazeSunLobe is set it is twice as deep (the sun's lobes in the second half): read it only through
+  // the helpers (hazeIntegratedZ, hazeIntegratedRead), see FrameInputs::hostReadsSunLobe.
   GpuHandle hazeReference = 0;
   // Haze v3 with Scene Shadows and a TLAS (Texture3D, RGBA16F, froxel columns x (HAZE_FAR_SUN_SAMPLES + 1)):
   // the sun's visibility of the air past the froxel range, which numosApplyHaze's hazeFarSun takes. 0, with

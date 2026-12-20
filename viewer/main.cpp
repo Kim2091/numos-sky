@@ -357,6 +357,7 @@ int main(int argc, char** argv) try {
       in.renderWidth = opt.width;
       in.renderHeight = opt.height;
       in.opaqueTlas = opt.occluders ? reinterpret_cast<GpuHandle>(occluders.tlas) : 0;
+      in.hostReadsSunLobe = opt.hazeComposite;
       in.localLights = opt.lights.empty() ? nullptr : opt.lights.data();
       in.localLightCount = uint32_t(opt.lights.size());
       in.lightningStrike = std::find(opt.lightningAt.begin(), opt.lightningAt.end(), frame) != opt.lightningAt.end();

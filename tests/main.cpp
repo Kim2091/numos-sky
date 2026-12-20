@@ -49,7 +49,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 280 + 7 * kMaxMoons);
+  CHECK(infos.size() == 281 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -330,6 +330,8 @@ public:
   size_t dispatches = 0;
   std::vector<uint32_t> passes;  // every dispatch's pass, in order
   GpuHandle litLocalVisibility = 0;  // what the last haze_v3_lit_medium bound at HAZE_LIT_LOCAL_VISIBILITY
+  GpuHandle litOutput = 0;           // ... at HAZE_LIT_OUTPUT
+  std::unordered_map<GpuHandle, TextureDesc> textures;  // every texture's description
   AtmosphereArgs litArgs {};         // the atmosphere args the last haze_v3_lit_medium bound
   uint32_t filterArgs[8] = {};       // the args the last aerial_perspective_froxel_filter bound
   std::vector<std::vector<char>> constants;  // every constants upload, at offset index x 256
@@ -338,7 +340,7 @@ public:
   bool known(GpuHandle h) const { return h == 0 || h == kRing || live.count(h) != 0; }
   GpuHandle make() { ++created; live.insert(m_next); return m_next++; }
 
-  GpuHandle createTexture(const TextureDesc&) override { return make(); }
+  GpuHandle createTexture(const TextureDesc& d) override { const GpuHandle h = make(); textures[h] = d; return h; }
   GpuHandle createBuffer(const BufferDesc&) override { return make(); }
   GpuHandle createSampler(const SamplerDesc&) override { return make(); }
   void destroy(GpuHandle h) override { CHECK(h != 0 && live.erase(h) == 1); }
@@ -362,6 +364,9 @@ public:
       }
       if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_LOCAL_VISIBILITY) {
         litLocalVisibility = d.bindings[i].resource;
+      }
+      if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_OUTPUT) {
+        litOutput = d.bindings[i].resource;
       }
       const Binding& b = d.bindings[i];
       if (b.kind == BindingKind::ConstantBuffer && b.offset / 256u < constants.size()) {
@@ -622,6 +627,51 @@ static void testFroxelGridOptions() {
     }
     renderer.releaseGpuResources(gpu);
   }
+}
+
+// The sun's phase per pixel (hazeSunPhasePerPixel): only with a host that reads the near field through the helpers
+// (FrameInputs::hostReadsSunLobe) does args.hazeSunLobe turn on, and then the lit medium (and the integrated volume,
+// FrameOutputs::apNearScatter) is twice as deep. Turning it off again goes back to one half, without leaks.
+static void testHazeSunLobe() {
+  struct Case { bool setting, host; uint32_t lobe; };
+  const Case phases[] = { { false, true, 0u }, { true, false, 0u }, { true, true, 1u }, { false, true, 0u }, { true, true, 1u } };
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  uint32_t frame = 1;
+  for (const Case& c : phases) {
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeSunPhasePerPixel = c.setting;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    FrameInputs in;
+    in.frameIndex = frame;
+    in.deltaSeconds = 1.0f / 60.0f;
+    in.cameraCut = frame == 1;
+    in.lastCameraCutFrame = 1;
+    in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+    in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+    in.cameraPositionGame = in.cameraPosition;
+    in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+    std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+    std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+    in.hostUnitsPerMeter = 1.0f;
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    in.hostReadsSunLobe = c.host;
+    renderer.beginFrame(gpu, in);
+    renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    const FrameOutputs& o = renderer.outputs();
+    CHECK(o.args.hazeSunLobe == c.lobe && gpu.litArgs.hazeSunLobe == c.lobe);
+    const uint32_t slices = o.args.apFroxelSlices;
+    CHECK(gpu.textures.count(gpu.litOutput) == 1 && gpu.textures[gpu.litOutput].depth == (c.lobe ? 2u : 1u) * slices);
+    CHECK(gpu.textures.count(o.apNearScatter) == 1 && gpu.textures[o.apNearScatter].depth == (c.lobe ? 2u : 1u) * slices);
+    ++frame;
+  }
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1u);  // the host's depth
 }
 
 // The v3 haze with local lights and a scene TLAS: with Local Light Shadows the froxel lighting pass traces one
@@ -2318,6 +2368,7 @@ int main(int argc, char** argv) {
   testHazeSunShadow();
   testHazeLocalShadow();
   testFroxelGridOptions();
+  testHazeSunLobe();
   testHazeOpenness();
   testHazeHostFog();
   testHazeInteriorDimLamps();

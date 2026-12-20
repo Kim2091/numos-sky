@@ -39,6 +39,10 @@ void main(uint2 column : SV_DispatchThreadID) {
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(normalize(rayVector), args.isZUp != 0u, args.flipUpAxis != 0u));
 
   vec3 inScatter = vec3(0.0f);
+  // args.hazeSunLobe: the sun's lobes in the second half (haze_v3_lit_medium), integrated alike: rgb as the
+  // source, A (the Mie part's grey) through the slice's grey factors.
+  const bool sunLobe = args.hazeSunLobe != 0u;
+  vec4 lobeInScatter = vec4(0.0f);
   vec3 tauBefore = vec3(0.0f);
   float residual = 0.0f;
   float startKm = 0.0f;
@@ -49,6 +53,9 @@ void main(uint2 column : SV_DispatchThreadID) {
     // residual straight through without integrating extra fog behind walls.
     if (apFroxelSliceToDepth(float(slice) / n, args) > hidden) {
       integratedOutput[uint3(column, slice)] = vec4(inScatter, residual);
+      if (sunLobe) {
+        integratedOutput[uint3(column, slice + slices)] = lobeInScatter;
+      }
       continue;
     }
     const float endKm = apFroxelSliceToDepth(float(slice + 1u) / n, args) * kmPerForward;
@@ -71,6 +78,15 @@ void main(uint2 column : SV_DispatchThreadID) {
       inScatter += add;
     }
     integratedOutput[uint3(column, slice)] = vec4(inScatter, residual);
+    if (sunLobe) {
+      const vec4 lobe = litMedium.Load(int4(column, slice + slices, 0));
+      const vec3 lobeAdd = exp(-tauBefore) * hazeSliceInScatter(lobe.rgb, sliceTau, endKm - startKm);
+      const float shareAdd = hazeGrey(exp(-tauBefore) * hazeSliceInScatter(vec3(lobe.a), sliceTau, endKm - startKm));
+      if (all(isfinite(lobeAdd)) && isfinite(shareAdd)) {
+        lobeInScatter += vec4(lobeAdd, shareAdd);
+      }
+      integratedOutput[uint3(column, slice + slices)] = lobeInScatter;
+    }
     tauBefore = tauEnd;
     startKm = endKm;
   }
