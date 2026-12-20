@@ -2400,7 +2400,14 @@ void Renderer::Impl::buildHazeVolumes(PassRecorder& rec) {
   m_hazeVolumeCount = static_cast<uint32_t>(packed.size());
 }
 
-void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid) {
+bool Renderer::Impl::apPackedVisibility(const AtmosphereArgs& args) {
+  // kApDebugViewSurfaceClamp (9) and kApDebugViewSurfaceGuard (10) in lib/aerial_perspective.slangh.
+  return args.apHazeMode != 0u && args.apDebugView != 9u && args.apDebugView != 10u;
+}
+
+// legacyVolumes: the lighting pass writes the lighting pair (legacy, and v3 under debug views 9 and 10), and legacy's
+// integration and host light injection may run. Otherwise those four volumes are released (apPackedVisibility).
+void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid, bool legacyVolumes) {
   if (!m_apFarScatter.isValid()) {
     replaceTexture(rec, m_apFarScatter, createTexture(rec, "Atmosphere AP Far Scatter", TextureType::Tex3D,
       Format::RGBA16Float, kApFarSizeX, kApFarSizeY, kApFarSlices, 1));
@@ -2415,24 +2422,63 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
     }
   }
 
-  const Texture& near = m_apNearScatter;
-  if (near.isValid() && near.desc.width == grid.x && near.desc.height == grid.y && near.desc.depth == grid.z) {
+  if (!m_apVolumeStandIn.isValid()) {
+    replaceTexture(rec, m_apVolumeStandIn, createTexture(rec, "Atmosphere AP Volume Stand-in", TextureType::Tex3D,
+      Format::RGBA16Float, 1, 1, 1, 1));
+    replaceTexture(rec, m_apLightingOutputStandIn, createTexture(rec, "Atmosphere AP Lighting Output Stand-in",
+      TextureType::Tex3D, Format::RGBA16Float, 1, 1, 1, 1));
+  }
+
+  auto sized = [&](const Texture& t) {
+    return t.isValid() && t.desc.width == grid.x && t.desc.height == grid.y && t.desc.depth == grid.z;
+  };
+  if (!sized(m_apFroxelAux[0])) {
+    // Any resize invalidates the history; the old images stay alive while a command list uses them. The legacy
+    // volumes go too and come back below at the new size if they are wanted.
+    for (uint32_t i = 0; i < 2; ++i) {
+      // RGBA16F, not RGBA8: an 8-bit visibility blended toward 0 never got there (4.2, "Formats").
+      replaceTexture(rec, m_apFroxelAux[i], createTexture(rec,
+        i == 0 ? "Atmosphere AP Froxel Aux 0" : "Atmosphere AP Froxel Aux 1", TextureType::Tex3D,
+        Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+    }
+    replaceTexture(rec, m_apNearScatter, Texture {});
+    for (Texture& t : m_apFroxelLighting) {
+      replaceTexture(rec, t, Texture {});
+    }
+    replaceTexture(rec, m_apLightInjection, Texture {});
+    resizeShared(rec, grid);
+    m_apHistoryValid = false;
+  }
+  if (!legacyVolumes) {
+    if (m_apNearScatter.isValid()) {
+      // Haze v3 left debug views 9 and 10, or legacy: the history key's change resets the history.
+      replaceTexture(rec, m_apNearScatter, Texture {});
+      for (Texture& t : m_apFroxelLighting) {
+        replaceTexture(rec, t, Texture {});
+      }
+      replaceTexture(rec, m_apLightInjection, Texture {});
+    }
     return;
   }
-  // Any resize invalidates the history; the old images stay alive while a command list uses them.
+  if (m_apNearScatter.isValid()) {
+    return;
+  }
   replaceTexture(rec, m_apNearScatter, createTexture(rec, "Atmosphere AP Near Scatter", TextureType::Tex3D,
     Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
   for (uint32_t i = 0; i < 2; ++i) {
     replaceTexture(rec, m_apFroxelLighting[i], createTexture(rec,
       i == 0 ? "Atmosphere AP Froxel Lighting 0" : "Atmosphere AP Froxel Lighting 1", TextureType::Tex3D,
       Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
-    // RGBA16F, not RGBA8: an 8-bit visibility blended toward 0 never got there (4.2, "Formats").
-    replaceTexture(rec, m_apFroxelAux[i], createTexture(rec,
-      i == 0 ? "Atmosphere AP Froxel Aux 0" : "Atmosphere AP Froxel Aux 1", TextureType::Tex3D,
-      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
   }
   replaceTexture(rec, m_apLightInjection, createTexture(rec, "Atmosphere AP Light Injection", TextureType::Tex3D,
     Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+  const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+  rec.gpu().clearTexture(m_apLightInjection.handle, zero);
+  m_apHistoryValid = false;
+}
+
+// The per-column volumes of the grid (tile depth pair, hidden depth), on a resize.
+void Renderer::Impl::resizeShared(PassRecorder& rec, const ApGrid& grid) {
   // RG32F (the deepest and the nearest surface of each column's tile): kApNoSurface (1e30) does not fit a half.
   for (uint32_t i = 0; i < 2; ++i) {
     replaceTexture(rec, m_apTileDepth[i], createTexture(rec,
@@ -2447,9 +2493,6 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
     const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     rec.gpu().clearTexture(m_apHiddenDepth.handle, zero);
   }
-  const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-  rec.gpu().clearTexture(m_apLightInjection.handle, zero);
-  m_apHistoryValid = false;
 }
 
 // One [Haze] line with the v3 haze's medium and its local lights: when the haze mode, the interior state, the
@@ -2488,7 +2531,6 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   GpuZone zone(rec.gpu(), "Atmosphere Aerial Perspective");
 
   const ApGrid grid = apGrid();
-  ensureAerialPerspectiveResources(rec, grid);
 
   // The gather sets the light count the args publish; everything below reads it. The cloud args
   // put the key light (the sun, or the moon at night) in the sun slot.
@@ -2496,11 +2538,14 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   buildHazeVolumes(rec);
   AtmosphereArgs args = getCloudArgs();
   logHazeState(args);
+  const bool packed = apPackedVisibility(args);
+  ensureAerialPerspectiveResources(rec, grid, !packed);
 
   // History is only meaningful for the same grid over consecutive frames.
   const ApHistoryKey key { grid.x, grid.y, grid.z, args.apFroxelRange, args.apWorldUnitsPerKm, args.apSceneShadow,
                           args.apHazeMode != 0u ? 1u : 0u,
-                          args.apHazeMode != 0u && args.hazeSealed == 0u && m_inputs.opaqueTlas != 0 ? 1u : 0u };
+                          args.apHazeMode != 0u && args.hazeSealed == 0u && m_inputs.opaqueTlas != 0 ? 1u : 0u,
+                          packed ? 1u : 0u };
   const bool historyUsable = m_apHistoryValid && !m_inputs.cameraCut
     && m_apLastFrame + 1u == m_inputs.frameIndex && std::memcmp(&key, &m_apHistoryKey, sizeof(key)) == 0;
   args.apHistoryReset = historyUsable ? 0u : 1u;
@@ -2635,6 +2680,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   }
   const AtmosphereArgs& args = nearArgs;
   const ApGrid grid = m_apNearGrid;
+  const bool packed = apPackedVisibility(args);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
 
@@ -2713,12 +2759,13 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     }
     rec.bindBuffer(AP_LIGHTING_LIGHTS, m_apLightBuffer);
     rec.bindBuffer(AP_LIGHTING_CLUSTERS, m_apLightClusterBuffer);
-    rec.bindTexture(AP_LIGHTING_HISTORY, m_apFroxelLighting[m_apHistoryIndex]);
+    // The packed layout (v3) reads and writes no lighting volume; the stand-ins fill its bindings.
+    rec.bindTexture(AP_LIGHTING_HISTORY, packed ? m_apVolumeStandIn : m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(AP_LIGHTING_HISTORY_AUX, m_apFroxelAux[m_apHistoryIndex]);
     rec.bindSampler(AP_LIGHTING_SAMPLER, lutSampler);
-    rec.bindTexture(AP_LIGHTING_OUTPUT, m_apFroxelLighting[current]);
+    rec.bindTexture(AP_LIGHTING_OUTPUT, packed ? m_apLightingOutputStandIn : m_apFroxelLighting[current]);
     rec.bindTexture(AP_LIGHTING_OUTPUT_AUX, m_apFroxelAux[current]);
-    rec.bindTexture(AP_LIGHTING_INJECTION, m_apLightInjection);
+    rec.bindTexture(AP_LIGHTING_INJECTION, packed ? m_apVolumeStandIn : m_apLightInjection);
     rec.bindTexture(AP_LIGHTING_LINEAR_VIEW_Z, depth);
     rec.bindConstants(AP_LIGHTING_SURFACE_ARGS, surfaceArgs, sizeof(surfaceArgs));
     rec.bindTexture(AP_LIGHTING_TILE_DEPTH, m_apTileDepth[current]);
@@ -2731,6 +2778,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       float revealAge;
       uint32_t revealUncovered, holdMovedSamples, skipHidden;
       uint32_t hashedTurnPhase, sunOnly, skyWithSun, localVisibilityOnly;
+      uint32_t packedVisibility, pad13, pad14, pad15;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2747,6 +2795,8 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.skyWithSun = hazeV3SkyShadow ? 1u : 0u;
     // v3 lights its froxels in the lit medium: of the local lights it reads only their visibility (aux B).
     lightingArgs.localVisibilityOnly = hazeV3 ? 1u : 0u;
+    // The sun's history in aux A and no lighting volume (apPackedVisibility).
+    lightingArgs.packedVisibility = packed ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
     rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
@@ -2943,8 +2993,10 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_LIT_SHAPING_ATLAS, hazeShapingAtlas());
     rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
     rec.bindBuffer(HAZE_LIT_VOLUMES, m_hazeVolumeBuffer);
+    // A: this frame's sun visibility, filtered or as traced. Aux A holds the same value as the lighting volume's
+    // A (the lighting pass writes both from one float), and the packed layout has only aux.
     rec.bindTexture(HAZE_LIT_SUN_VISIBILITY, m_hazeSunFiltered ? m_apFroxelAux[m_apAuxOutputIndex]
-                                                               : m_apFroxelLighting[m_apHistoryIndex]);
+      : apPackedVisibility(args) ? m_apFroxelAux[m_apHistoryIndex] : m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(HAZE_LIT_LOCAL_VISIBILITY, m_apFroxelAux[m_apAuxOutputIndex]);
     rec.bindTexture(HAZE_LIT_HIDDEN_DEPTH, m_apHiddenDepth);
     rec.setPass(PassId::haze_v3_lit_medium);
@@ -5090,6 +5142,8 @@ void Renderer::Impl::publishOutputs() {
   o.hazeVolumes = hazeV3 && m_hazeVolumeBuffer.isValid() ? m_hazeVolumeBuffer.handle : 0;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
+  // 0 under haze v3's packed layout, which has no lighting volume and takes no host injection (the sun's
+  // visibility is aux A, as it always was).
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;
   o.apFroxelAux = m_apFroxelAux[m_apAuxOutputIndex].handle;
   o.apLightInjection = m_apLightInjection.handle;

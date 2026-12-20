@@ -357,6 +357,19 @@ One participating medium, evaluated identically by both volumes:
       slice whose fog extinction at its middle is under 2^-11 (a half float's step next to 1) of the whole
       medium's: there the rolling fog only ever changed the 16-bit volumes by rounding. In the viewer it is
       identical in the Clear, Haze and Fog presets and only acts where the fog is all but gone.
+    * Volume layout. Under v3 (outside debug views 9 and 10) the lighting pass keeps the sun's visibility
+      history in aux A, which always held the same value as the lighting volume's A, and writes no lighting
+      volume (`ApLightingArgs::packedVisibility`). So v3 allocates neither the lighting pair nor legacy's near
+      scatter (v3's composite reads its own integrated volume) nor the host light injection (v3 forces
+      `apHostLightInjection` to 0): `FrameOutputs::apFroxelLighting` and `apLightInjection` are 0 under v3.
+      Sun, sky, age and local-light visibility stay in one RGBA16F pair (8-bit never converges, "Formats").
+      The lit medium reads the sun from aux A (filtered or as traced). Debug views 9 and 10 put the surface
+      clamp's share in aux A, so they keep the lighting pair; the history key holds the layout, so a switch
+      between layouts or modes resets the history, and the volumes of the other layout are released.
+      Near-field volumes per froxel under v3: 64 bytes before (near scatter, lighting pair, aux pair,
+      injection, lit medium, integrated, RGBA16F each), 32 after (aux pair, lit medium, integrated): at a
+      1080p render 4 px / 256 slices (33.2 M froxels) 2.0 GiB -> 1.0 GiB, at 6 px / 160 (9.2 M) 0.55 ->
+      0.27 GiB. Legacy keeps its layout.
     * Grid options. `aerialPerspectiveFroxelLinearDepthMeters` (0 by default: range / 500, 2 m at 1 km) sets
       d0 of the slice mapping, `z(w) = d0 ((1 + R / d0)^w - 1)`. A larger d0 puts fewer slices right at the
       camera (at 256 slices and d0 = 2 m, 28 lie within 2 m) and spaces the rest more evenly: at 8 m, 160
@@ -421,7 +434,8 @@ One participating medium, evaluated identically by both volumes:
   31 m, far below a scale height). The composite evaluates the RGB transmittance per pixel, exactly,
   instead of reading a filtered texture.
 * **Formats.** Lighting: RGBA16F (local RGB, sun visibility) + RGBA16F aux (sky visibility, age,
-  local-light visibility, and a copy of the sun visibility for the debug view), double-buffered;
+  local-light visibility, and a copy of the sun visibility for the debug view), double-buffered (under
+  haze v3 the aux pair alone, its A the sun's history; "Fewer and cheaper froxels" above);
   integrated: RGBA16F; the host injection volume: RGBA16F, allocated with the grid. 3.11 M froxels
   -> 2 x 49.8 MB + 24.9 MB + 24.9 MB = **~150 MB**, plus the far field's 6.3 MB and the tile depth
   textures' 0.4 MB: **~156 MB** in all (Remix's default grid: ~54 MB plus its reservoirs). Until

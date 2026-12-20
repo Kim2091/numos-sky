@@ -49,7 +49,7 @@ StructuredBuffer<uint> aerialPerspectiveLightClusters;
 // visibility, G age / 255, B local-light visibility (the shadowed share of the unshadowed local
 // in-scatter, which the composite multiplies into its per-pixel analytic glow), A a copy of the sun
 // visibility for the composite's debug view, which binds aux but not the lighting volume. Both
-// RGBA16F.
+// RGBA16F. Under haze v3 (ApLightingArgs::packedVisibility) only aux exists: its A is the sun's history.
 layout(binding = AP_LIGHTING_HISTORY)
 Texture3D<float4> historyLighting;
 
@@ -116,6 +116,13 @@ struct ApLightingArgs {
   // lights the froxels itself, and nothing reads the lighting volume's RGB). The picked light's radiance is not
   // evaluated a second time, and without Local Light Shadows the local lights are skipped altogether.
   uint localVisibilityOnly;
+  // 1: the packed layout (haze v3 outside debug views 9 and 10): the sun's history is aux A, which always holds the
+  // same value as the lighting volume's A, and the lighting volume is neither read nor written (the history,
+  // output and injection bindings are 1x1 stand-ins). Requires localVisibilityOnly, so the RGB is never wanted.
+  uint packedVisibility;
+  uint pad13;
+  uint pad14;
+  uint pad15;
 };
 
 // The deepest visible surface of each froxel column's screen tile (aerial_perspective_tile_depth), this
@@ -294,12 +301,14 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       apSurfaceSampleLimit(apSurfaceForward(sceneLinearViewZ, surfaceArgs, cell.xy), args));
     vec3 skipUvw;
     if (apWorldToPreviousFroxelUvw(args.cameraPosition + skipRay * skipForward, atmosphereCamera, args, skipUvw)) {
-      vec4 lighting = historyLighting.SampleLevel(linearSampler, skipUvw, 0);
-      lighting.rgb *= args.radianceScaleHistoryRatio;
       vec4 aux = historyAux.SampleLevel(linearSampler, skipUvw, 0);
       const float cap = lightingArgs.revealAge > 0.0f ? lightingArgs.revealAge : 255.0f;
       aux.g = min(floor(aux.g * 255.0f + 0.5f) + 1.0f, cap) / 255.0f;
-      lightingOutput[froxel] = lighting;
+      if (lightingArgs.packedVisibility == 0u) {
+        vec4 lighting = historyLighting.SampleLevel(linearSampler, skipUvw, 0);
+        lighting.rgb *= args.radianceScaleHistoryRatio;
+        lightingOutput[froxel] = lighting;
+      }
       auxOutput[froxel] = aux;
       return;
     }
@@ -334,10 +343,15 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   vec4 previous = vec4(0.0f, 0.0f, 0.0f, 1.0f);
   vec4 previousAux = vec4(1.0f, 0.0f, 0.0f, 0.0f);
   if (historyValid) {
-    previous = historyLighting.SampleLevel(linearSampler, prevUvw, 0);
     previousAux = historyAux.SampleLevel(linearSampler, prevUvw, 0);
-    // Last frame's light in this frame's pre-exposure (exactly 1 unless radianceScale stepped).
-    previous.rgb *= args.radianceScaleHistoryRatio;
+    if (lightingArgs.packedVisibility != 0u) {
+      // The same filtered value the lighting volume's A gave: both hold the same halves at every froxel.
+      previous = vec4(0.0f, 0.0f, 0.0f, previousAux.a);
+    } else {
+      previous = historyLighting.SampleLevel(linearSampler, prevUvw, 0);
+      // Last frame's light in this frame's pre-exposure (exactly 1 unless radianceScale stepped).
+      previous.rgb *= args.radianceScaleHistoryRatio;
+    }
   }
   // A froxel whose history lay behind every surface of its tile last frame holds the air in front of
   // that surface (4.2.2), not its own. Once a surface stops hiding it, it takes the reveal age, so the
@@ -555,8 +569,10 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     localSample += max(hostInjection.SampleLevel(linearSampler, prevUvw, 0).rgb, vec3(0.0f));
   }
 
-  const vec3 local = age < 1.0f ? localSample : lerp(previous.rgb, localSample, weight);
-  lightingOutput[froxel] = vec4(local, saturate(sunVisibility));
+  if (lightingArgs.packedVisibility == 0u) {
+    const vec3 local = age < 1.0f ? localSample : lerp(previous.rgb, localSample, weight);
+    lightingOutput[froxel] = vec4(local, saturate(sunVisibility));
+  }
   // A carries the sun visibility for debug views 1 and 6; views 9 and 10 put the share of samples the
   // surface clamp moved there instead (only the debug view reads A).
   float auxA = saturate(sunVisibility);

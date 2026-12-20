@@ -334,6 +334,10 @@ public:
   std::unordered_map<GpuHandle, TextureDesc> textures;  // every texture's description
   AtmosphereArgs litArgs {};         // the atmosphere args the last haze_v3_lit_medium bound
   uint32_t filterArgs[8] = {};       // the args the last aerial_perspective_froxel_filter bound
+  // Per froxel lighting dispatch: its atmosphere args' apHistoryReset, its packedVisibility, and what it bound at
+  // AP_LIGHTING_OUTPUT.
+  struct LightingCall { uint32_t historyReset, packed; GpuHandle output; };
+  std::vector<LightingCall> lightingCalls;
   std::vector<std::vector<char>> constants;  // every constants upload, at offset index x 256
   static constexpr GpuHandle kRing = 1;  // the host's constant ring, not NUMOS's to destroy
 
@@ -380,6 +384,29 @@ public:
           std::memcpy(filterArgs, c.data(), sizeof(filterArgs));
         }
       }
+    }
+    if (d.pass == uint32_t(PassId::aerial_perspective_froxel_lighting)
+        || d.pass == uint32_t(PassId::aerial_perspective_froxel_lighting_traced)) {
+      LightingCall call {};
+      for (uint32_t i = 0; i < d.bindingCount; ++i) {
+        const Binding& b = d.bindings[i];
+        if (b.slot == AP_LIGHTING_OUTPUT) {
+          call.output = b.resource;
+        }
+        if (b.kind != BindingKind::ConstantBuffer || b.offset / 256u >= constants.size()) {
+          continue;
+        }
+        const std::vector<char>& c = constants[b.offset / 256u];
+        if (b.slot == AP_LIGHTING_ATMOSPHERE_ARGS && c.size() >= sizeof(AtmosphereArgs)) {
+          AtmosphereArgs a;
+          std::memcpy(&a, c.data(), sizeof(a));
+          call.historyReset = a.apHistoryReset;
+        }
+        if (b.slot == AP_LIGHTING_PARAMS && c.size() >= 13u * sizeof(uint32_t)) {
+          std::memcpy(&call.packed, c.data() + 12u * sizeof(uint32_t), sizeof(uint32_t));  // ApLightingArgs::packedVisibility
+        }
+      }
+      lightingCalls.push_back(call);
     }
   }
   void barrier() override {}
@@ -578,6 +605,64 @@ static void testHazeSunShadow() {
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
+}
+
+// Haze v3's packed visibility layout (renderer_impl.h, apPackedVisibility): with a TLAS the lighting pass keeps the
+// sun's history in aux A and writes no lighting volume, so neither the lighting pair, legacy's near scatter nor the
+// host injection exists (FrameOutputs::apFroxelLighting and apLightInjection are 0). Legacy and debug views 9 and 10
+// keep the lighting pair. Every switch between the layouts resets the history and releases the other layout's
+// volumes, and nothing leaks.
+static void testHazePackedLayout() {
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();  // host-owned linear view Z
+  Renderer renderer;
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  struct Phase { int hazeMode, debugView; bool packed; };
+  const Phase phases[] = { { 1, 0, true }, { 0, 0, false }, { 1, 9, false }, { 1, 0, true }, { 1, 10, false } };
+  uint32_t frame = 0;
+  for (const Phase& ph : phases) {
+    Settings s;
+    s.hazeMode = ph.hazeMode;
+    s.aerialPerspectiveDebugView = ph.debugView;
+    s.aerialPerspectiveSceneShadow = true;
+    renderer.setSettings(s);
+    const size_t firstCall = gpu.lightingCalls.size();
+    for (uint32_t i = 0; i < 3; ++i) {
+      ++frame;
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 1.0f / 60.0f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.hostUnitsPerMeter = 1.0f;
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      in.opaqueTlas = 999;
+      renderer.beginFrame(gpu, in);
+      renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    }
+    const FrameOutputs& o = renderer.outputs();
+    CHECK((o.apFroxelLighting != 0) == !ph.packed && (o.apLightInjection != 0) == !ph.packed);
+    CHECK(o.apFroxelAux != 0 && gpu.live.count(o.apFroxelAux) == 1);
+    CHECK(gpu.lightingCalls.size() == firstCall + 3u);
+    for (size_t k = firstCall; k < gpu.lightingCalls.size(); ++k) {
+      const LifetimeGpu::LightingCall& call = gpu.lightingCalls[k];
+      CHECK(call.packed == (ph.packed ? 1u : 0u));
+      // A switch of mode or layout starts over; the frames after it keep their history.
+      CHECK(call.historyReset == (k == firstCall ? 1u : 0u));
+      // The packed layout writes the 1x1 stand-in, the other the published lighting volume of its frame.
+      CHECK(ph.packed ? call.output != o.apFroxelLighting : call.output != 0);
+    }
+  }
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
 }
 
 // aerialPerspectiveFroxelMaxColumns and aerialPerspectiveFroxelLinearDepthMeters: 0 keeps the grid exactly as
@@ -2367,6 +2452,7 @@ int main(int argc, char** argv) {
   testHazeNoTlas();
   testHazeSunShadow();
   testHazeLocalShadow();
+  testHazePackedLayout();
   testFroxelGridOptions();
   testHazeSunLobe();
   testHazeOpenness();

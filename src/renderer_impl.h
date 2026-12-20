@@ -198,7 +198,15 @@ struct Renderer::Impl {
     uint32_t hazeV3;
     // Haze v3 traces the sky too, or leaves it stale (a sealed interior): one may not inherit the other's.
     uint32_t hazeV3Sky;
+    // The packed layout (apPackedVisibility) keeps the sun's history in aux A, the other in the lighting volume's A.
+    uint32_t packed;
   };
+  // Haze v3 outside debug views 9 and 10: the froxel lighting pass keeps every visibility in the aux pair (sun in A)
+  // and writes no lighting volume. Nothing reads the lighting volume's RGB under v3 (localVisibilityOnly), and its A
+  // was the same value as aux A, so v3 allocates neither the lighting pair nor legacy's near scatter and host light
+  // injection (ensureAerialPerspectiveResources). Debug views 9 and 10 put the surface clamp's share in aux A, so they
+  // keep the lighting pair for the sun.
+  static bool apPackedVisibility(const AtmosphereArgs& args);
   ApGrid apGrid() const;
   void applyHostFog(AtmosphereArgs& args) const;
   // What buildAerialPerspectiveLights did with the host's lights this frame, for the [Haze] log line.
@@ -216,7 +224,8 @@ struct Renderer::Impl {
   void logHazeState(const AtmosphereArgs& args);
   void dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid, uint32_t current,
                               uint32_t localRadius, uint32_t skyRadius, uint32_t sunRadius = 0u);
-  void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
+  void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid, bool legacyVolumes);
+  void resizeShared(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void buildHazeVolumes(PassRecorder& rec);
   void advanceHazeRolling(float dt);
@@ -350,10 +359,16 @@ struct Renderer::Impl {
   Texture m_skyViewLut;
   Texture  m_apFarScatter;
   Texture  m_apFarTransmittance;
+  // Legacy's near scatter, the lighting pair and the host light injection exist only while the lighting volume is
+  // in use (not apPackedVisibility); the aux pair, tile depth and hidden depth always.
   Texture  m_apNearScatter;
   Texture  m_apFroxelLighting[2];  // history ping-pong: RGB local light, A sun visibility
   Texture  m_apFroxelAux[2];       // R sky visibility, G age, B local-light visibility, A sun visibility
   Texture  m_apLightInjection;     // host-written local light, same grid
+  // 1x1x1 stand-ins the lighting pass binds for the lighting history, the host injection (sampled) and the lighting
+  // output (storage) under the packed layout, which reads and writes none of them.
+  Texture  m_apVolumeStandIn;
+  Texture  m_apLightingOutputStandIn;
   Texture  m_apHiddenDepth;         // the tile depth's maximum over the columns a froxel's readers reach
   Texture  m_apTileDepth[2];       // per froxel column: the deepest (R) and nearest (G) surface of its screen tile (paired with the history)
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
