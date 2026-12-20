@@ -37,10 +37,26 @@
 #define HAZE_FAR_SUN_SURFACE_ARGS            3
 #define HAZE_FAR_SUN_ACCELERATION_STRUCTURE  4
 #define HAZE_FAR_SUN_OUTPUT                  5
+// haze_v3_far_sun_interval only (rtx.atmosphere.hazeFarSunInterval): the phase of this frame's columns.
+#define HAZE_FAR_SUN_PARAMS                  6
 // Samples per column, at forward distances from the froxel range to HAZE_FAR_SUN_SPAN times it, evenly in
 // log distance. The volume holds one more slice: the column's mean past the last boundary.
 #define HAZE_FAR_SUN_SAMPLES                 16
 #define HAZE_FAR_SUN_SPAN                    32.0f
+
+// haze_v3_sky_visibility: the sky's visibility on its own coarse cell grid (rtx.atmosphere.hazeSkyVisibilityCellPixels,
+// hazeSkyVisibilitySlices), upsampled into the froxels' aux R by aerial_perspective_froxel_filter_sky_upsample.
+#define HAZE_SKY_VIS_ATMOSPHERE_ARGS         0
+#define HAZE_SKY_VIS_CAMERA                  1
+#define HAZE_SKY_VIS_ACCELERATION_STRUCTURE  2
+#define HAZE_SKY_VIS_HISTORY                 3
+#define HAZE_SKY_VIS_SAMPLER                 4
+#define HAZE_SKY_VIS_OUTPUT                  5
+#define HAZE_SKY_VIS_LINEAR_VIEW_Z           6
+#define HAZE_SKY_VIS_SURFACE_ARGS            7
+#define HAZE_SKY_VIS_TILE_DEPTH              8
+#define HAZE_SKY_VIS_HISTORY_TILE_DEPTH      9
+#define HAZE_SKY_VIS_PARAMS                  10
 
 // haze_v3_integrate: cumulative in-scatter and optical-depth residual per column.
 #define HAZE_INTEGRATE_ATMOSPHERE_ARGS   0
