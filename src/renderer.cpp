@@ -63,6 +63,16 @@ void Renderer::Impl::initialize(PassRecorder& rec) {
 }
 
 namespace {
+  // The cache keys below compare AtmosphereArgs byte for byte up to its last member. The C++ struct is padded past
+  // padHaze7 to its 16-byte alignment, and C++ does not promise to zero or copy those tail bytes, so comparing all of
+  // sizeof(AtmosphereArgs) could see a change in every frame, depending on the compiler's code, and re-bake the sky
+  // LUTs (and redo the voxel grid's work) every frame. testSkyLutsStayCached found it.
+  constexpr size_t kAtmosphereArgsKeyBytes = offsetof(AtmosphereArgs, padHaze7) + sizeof(AtmosphereArgs::padHaze7);
+  static_assert(kAtmosphereArgsKeyBytes <= sizeof(AtmosphereArgs), "AtmosphereArgs key past the struct");
+  bool sameAtmosphereKey(const AtmosphereArgs& a, const AtmosphereArgs& b) {
+    return memcmp(&a, &b, kAtmosphereArgsKeyBytes) == 0;
+  }
+
   // Zero per-frame animated fields that never feed any LUT bake, so the memcmp gate only fires on real changes.
   void normalizeForSkyLutCache(AtmosphereArgs& args) {
     args.timeSeconds                 = 0.0f;
@@ -1609,7 +1619,7 @@ bool Renderer::Impl::needsLutRecompute() const {
   // only fires when a real sky parameter changed.
   AtmosphereArgs currentArgs = getAtmosphereArgs();
   normalizeForSkyLutCache(currentArgs);
-  return memcmp(&currentArgs, &m_cachedArgs, sizeof(AtmosphereArgs)) != 0;
+  return !sameAtmosphereKey(currentArgs, m_cachedArgs);
 }
 
 bool Renderer::Impl::needsCloudPlacementRebake() const {
@@ -1821,9 +1831,9 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     quantizeMediumForSkyKeys(skyViewKey);
 
     const bool tmsDirty = m_lutsNeedRecompute
-        || memcmp(&tmsKey, &m_cachedTransmittanceMsKey, sizeof(AtmosphereArgs)) != 0;
+        || !sameAtmosphereKey(tmsKey, m_cachedTransmittanceMsKey);
     const bool skyViewDirty = tmsDirty
-        || memcmp(&skyViewKey, &m_cachedSkyViewKey, sizeof(AtmosphereArgs)) != 0;
+        || !sameAtmosphereKey(skyViewKey, m_cachedSkyViewKey);
 
     if (tmsDirty) {
       dispatchTransmittanceLut(rec);
@@ -1882,7 +1892,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   {
     AtmosphereArgs voxelKey = getAtmosphereArgs();
     normalizeForVoxelGridKey(voxelKey, m_settings);
-    voxelKeyChanged = memcmp(&voxelKey, &m_cachedVoxelGridKey, sizeof(AtmosphereArgs)) != 0;
+    voxelKeyChanged = !sameAtmosphereKey(voxelKey, m_cachedVoxelGridKey);
     if (voxelKeyChanged) {
       m_cachedVoxelGridKey = voxelKey;
     }
