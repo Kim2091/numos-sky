@@ -3097,8 +3097,10 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   const ApGrid grid = m_apNearGrid;
   const bool reference = args.apHazeMode == 2u;
   // The lit medium skips the froxels past the hidden depth, which dispatchPostDepth wrote this frame when the
-  // setting is on, and the integration carries the last visible slice past them.
-  args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
+  // setting is on, and the integration carries the last visible slice past them. A frame that traces neither the
+  // sun's nor the local lights' visibility returns before the hidden depth pass, so its hidden depth is stale
+  // (or 0 from creation, which would skip every slice but the first): no skip then.
+  args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels && (sunShadow || localShadow) ? 1u : 0u;
   ensureHazeV3Resources(rec, grid, width, height, reference, args.hazeSunLobe != 0u);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);

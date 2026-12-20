@@ -406,10 +406,12 @@ One participating medium, evaluated identically by both volumes:
     without: 1.6 %) and 0.3-0.5 % in haze (4/256 without: 0.8 %, 8/128 without: 2.1 %); in the Fog preset the
     froxel error is the rolling fog's and the option changes little.
     The viewer's `--haze-composite` reads the near field as Remix does (`numosEvaluateHaze`) and sets the host
-    flag. Halo checks also need `--occluders`. Open issue (2026-12-20, older than this change): on a frame that
+    flag. Halo checks also need `--occluders`. Fixed (2026-12-20, older than this change): on a frame that
     traces neither Scene Shadows nor Local Light Shadows (no TLAS, or both off), `dispatchPostDepth` returns
-    before it writes the hidden depth, yet the lit medium and the integration still skip by it
-    (`aerialPerspectiveSkipHiddenFroxels`, on by default), and the near field stays almost empty.
+    before it writes the hidden depth, yet the lit medium and the integration still skipped by it
+    (`aerialPerspectiveSkipHiddenFroxels`, on by default), and the near field stayed almost empty. Such a frame
+    now sets `hazeSkipHidden` 0, so nothing is skipped by a hidden depth that was not written that frame (the
+    same picture as with the option off).
     **Fewer froxel rays** (2026-12-20, WP4 of the haze optimization plan; every option off by default, so
     the default picture and passes are unchanged).
     * `hazeFarSunInterval` (1 by default, up to 4): `haze_v3_far_sun_interval` spreads the far-sun rays over

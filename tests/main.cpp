@@ -582,6 +582,15 @@ static void testHazeNoTlas() {
     CHECK(o.apNearScatter != 0 && gpu.live.count(o.apNearScatter) == 1);
     CHECK((o.hazeReference != 0) == (mode == 2));
     CHECK(o.args.apHazeMode == uint32_t(mode));
+    // No TLAS: no hidden depth pass ran, so neither the lit medium nor the integration skips by it (the hidden
+    // depth is 0 from creation and would leave every slice but the first unlit).
+    for (const AtmosphereArgs& a : gpu.bound<AtmosphereArgs>(PassId::haze_v3_lit_medium, HAZE_LIT_ATMOSPHERE_ARGS)) {
+      CHECK(a.hazeSkipHidden == 0u);
+    }
+    for (const AtmosphereArgs& a : gpu.bound<AtmosphereArgs>(PassId::haze_v3_integrate, HAZE_INTEGRATE_ATMOSPHERE_ARGS)) {
+      CHECK(a.hazeSkipHidden == 0u);
+    }
+    CHECK(count(PassId::aerial_perspective_tile_depth_dilate) == 0);
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
@@ -626,6 +635,15 @@ static void testHazeSunShadow() {
     CHECK(count(PassId::aerial_perspective_tile_depth) == (shadows ? 4 : 0));
     CHECK(count(PassId::aerial_perspective_froxel_lighting) == 0);
     CHECK(count(PassId::aerial_perspective_froxel_integrate) == 0);
+    // The lit medium and the integration skip hidden froxels only on frames that wrote the hidden depth: without
+    // Scene Shadows (and no lamps) the hidden depth pass does not run and nothing is skipped.
+    CHECK(count(PassId::aerial_perspective_tile_depth_dilate) == (shadows ? 4 : 0));
+    const std::vector<AtmosphereArgs> litBound = gpu.bound<AtmosphereArgs>(PassId::haze_v3_lit_medium, HAZE_LIT_ATMOSPHERE_ARGS);
+    const std::vector<AtmosphereArgs> intBound = gpu.bound<AtmosphereArgs>(PassId::haze_v3_integrate, HAZE_INTEGRATE_ATMOSPHERE_ARGS);
+    CHECK(litBound.size() == 4 && intBound.size() == 4);
+    for (size_t i = 0; i < litBound.size() && i < intBound.size(); ++i) {
+      CHECK(litBound[i].hazeSkipHidden == (shadows ? 1u : 0u) && intBound[i].hazeSkipHidden == (shadows ? 1u : 0u));
+    }
     // The sky's visibility is traced with the sun's and filtered (Sky Filter Radius 1).
     CHECK(count(PassId::aerial_perspective_froxel_filter) == (shadows ? 4 : 0));
     CHECK(renderer.outputs().args.hazeSkyShadow == (shadows ? 1u : 0u));
