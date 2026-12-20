@@ -49,7 +49,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 278 + 7 * kMaxMoons);
+  CHECK(infos.size() == 280 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -309,7 +309,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 48);
+  CHECK(passCount() == 50);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -336,6 +336,21 @@ public:
   std::vector<std::vector<uint32_t>> farSunParams;  // what each haze_v3_far_sun_interval bound at HAZE_FAR_SUN_PARAMS
   std::unordered_map<GpuHandle, TextureDesc> textures;  // every texture created, by handle (debugName copied below)
   std::unordered_map<GpuHandle, std::string> textureNames;
+  // Every constant block bound, per (pass << 8 | slot), in dispatch order.
+  std::unordered_map<uint32_t, std::vector<std::vector<char>>> boundConstants;
+  template <class T>
+  std::vector<T> bound(PassId pass, uint32_t slot) const {
+    std::vector<T> out;
+    const auto it = boundConstants.find((uint32_t(pass) << 8) | slot);
+    if (it != boundConstants.end()) {
+      for (const std::vector<char>& c : it->second) {
+        T v {};
+        std::memcpy(&v, c.data(), std::min(sizeof(T), c.size()));
+        out.push_back(v);
+      }
+    }
+    return out;
+  }
   static constexpr GpuHandle kRing = 1;  // the host's constant ring, not NUMOS's to destroy
 
   bool known(GpuHandle h) const { return h == 0 || h == kRing || live.count(h) != 0; }
@@ -384,6 +399,7 @@ public:
       const Binding& b = d.bindings[i];
       if (b.kind == BindingKind::ConstantBuffer && b.offset / 256u < constants.size()) {
         const std::vector<char>& c = constants[b.offset / 256u];
+        boundConstants[(d.pass << 8) | b.slot].push_back(c);
         if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && b.slot == HAZE_LIT_ATMOSPHERE_ARGS
             && c.size() >= sizeof(AtmosphereArgs)) {
           std::memcpy(&litArgs, c.data(), sizeof(AtmosphereArgs));
@@ -586,6 +602,11 @@ static void testHazeSunShadow() {
     // its flag only on frames that wrote it.
     CHECK(count(PassId::haze_v3_far_sun) == (shadows ? 4 : 0));
     CHECK(count(PassId::haze_v3_far_sun_interval) == 0);  // hazeFarSunInterval 1 (default): today's pass only
+    // Sky visibility on the froxel grid (hazeSkyVisibilityCellPixels / Slices 0, default): no cell pass, no
+    // upsampling filter, no cell volumes.
+    CHECK(count(PassId::haze_v3_sky_visibility) == 0);
+    CHECK(count(PassId::aerial_perspective_froxel_filter_sky_upsample) == 0);
+    CHECK(gpu.liveTextures("Haze v3 Sky").empty());
     CHECK((renderer.outputs().hazeFarSun != 0) == (shadows != 0));
     CHECK(renderer.outputs().args.hazeFarSunShadow == (shadows ? 1u : 0u));
     // The lit medium runs after the lighting pass of its frame.
@@ -660,6 +681,93 @@ static void testHazeFarSunInterval() {
     // One far-sun volume whatever the interval: (columns, rows, samples + 1).
     const std::vector<TextureDesc> farSun = gpu.liveTextures("Haze v3 Far Sun");
     CHECK(farSun.size() == 1 && farSun[0].depth == HAZE_FAR_SUN_SAMPLES + 1u);
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+}
+
+// Sky visibility on its own cell grid (WP4 4b). 96x48 render, 4 px froxels (24x12), 64 slices; cells 12 px (8x4) and
+// 32 slices. Each frame: the froxel tile depth, the lighting pass (no sky: sunOnly 1, skyWithSun 0), the cell tile
+// depth and haze_v3_sky_visibility on the cell grid, the upsampling filter variant (never the plain one), then the
+// lit medium. Two cell volumes and two cell tile depths, released when the option goes back to 0, which also resets
+// the froxel history once.
+static void testHazeSkyCells() {
+  struct Case { int cellPixels, slices; uint32_t x, y, z; };
+  const Case cases[] = { { 12, 32, 8, 4, 32 }, { 12, 0, 8, 4, 64 }, { 0, 20, 24, 12, 20 }, { 2, 300, 24, 12, 64 } };
+  for (const Case& c : cases) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveFroxelSizePixels = 4;
+    s.aerialPerspectiveFroxelDepthSlices = 64;
+    s.hazeSkyVisibilityCellPixels = c.cellPixels;
+    s.hazeSkyVisibilitySlices = c.slices;
+    renderer.setSettings(s);
+    const uint32_t frames = 4;
+    for (uint32_t f = 1; f <= frames; ++f) {
+      runHazeFrame(gpu, renderer, depth, f, 96, 48);
+    }
+    auto count = [&](PassId p) { return uint32_t(std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p))); };
+    CHECK(count(PassId::haze_v3_sky_visibility) == frames);
+    CHECK(count(PassId::aerial_perspective_froxel_filter_sky_upsample) == frames);
+    CHECK(count(PassId::aerial_perspective_froxel_filter) == 0);
+    CHECK(count(PassId::aerial_perspective_tile_depth) == 2 * frames);
+    CHECK(count(PassId::aerial_perspective_froxel_lighting_traced) == frames);
+    CHECK(renderer.outputs().args.hazeSkyShadow == 1u);
+    // Order within the last frame.
+    const auto last = [&](PassId p) {
+      return std::find(gpu.passes.rbegin(), gpu.passes.rend(), uint32_t(p)).base() - gpu.passes.begin();
+    };
+    CHECK(last(PassId::aerial_perspective_froxel_lighting_traced) < last(PassId::haze_v3_sky_visibility));
+    CHECK(last(PassId::haze_v3_sky_visibility) < last(PassId::aerial_perspective_froxel_filter_sky_upsample));
+    CHECK(last(PassId::aerial_perspective_froxel_filter_sky_upsample) < last(PassId::haze_v3_lit_medium));
+    // The cell volumes.
+    const std::vector<TextureDesc> vis = gpu.liveTextures("Haze v3 Sky Visibility");
+    const std::vector<TextureDesc> tile = gpu.liveTextures("Haze v3 Sky Tile Depth");
+    CHECK(vis.size() == 2 && tile.size() == 2);
+    for (const TextureDesc& d : vis) {
+      CHECK(d.type == TextureType::Tex3D && d.format == Format::RG16Float);
+      CHECK(d.width == c.x && d.height == c.y && d.depth == c.z);
+    }
+    for (const TextureDesc& d : tile) {
+      CHECK(d.format == Format::RG32Float && d.width == c.x && d.height == c.y);
+    }
+    // The cell pass's args carry the cell grid; its own history resets on the first frame only.
+    const std::vector<AtmosphereArgs> cellArgs = gpu.bound<AtmosphereArgs>(PassId::haze_v3_sky_visibility,
+                                                                           HAZE_SKY_VIS_ATMOSPHERE_ARGS);
+    CHECK(cellArgs.size() == frames);
+    for (size_t i = 0; i < cellArgs.size(); ++i) {
+      CHECK(cellArgs[i].apFroxelSizeX == c.x && cellArgs[i].apFroxelSizeY == c.y && cellArgs[i].apFroxelSlices == c.z);
+      CHECK(cellArgs[i].apHistoryReset == (i == 0 ? 1u : 0u));
+    }
+    // The lighting pass traces no sky (ApLightingArgs: sunOnly word 9, skyWithSun word 10).
+    struct LightingWords { uint32_t w[12]; };
+    const std::vector<LightingWords> lighting = gpu.bound<LightingWords>(PassId::aerial_perspective_froxel_lighting_traced,
+                                                                         AP_LIGHTING_PARAMS);
+    CHECK(!lighting.empty() && lighting.back().w[9] == 1u && lighting.back().w[10] == 0u);
+
+    // Back to the froxel grid: the cell volumes go, the plain filter and the lighting pass's sky return, and the
+    // froxel history resets once.
+    s.hazeSkyVisibilityCellPixels = 0;
+    s.hazeSkyVisibilitySlices = 0;
+    renderer.setSettings(s);
+    const size_t before = gpu.passes.size();
+    const size_t lightingBefore = gpu.bound<AtmosphereArgs>(PassId::aerial_perspective_froxel_lighting_traced,
+                                                            AP_LIGHTING_ATMOSPHERE_ARGS).size();
+    for (uint32_t f = frames + 1; f <= frames + 2; ++f) {
+      runHazeFrame(gpu, renderer, depth, f, 96, 48);
+    }
+    CHECK(std::count(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_sky_visibility)) == 0);
+    CHECK(std::count(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::aerial_perspective_froxel_filter)) == 2);
+    CHECK(gpu.liveTextures("Haze v3 Sky").empty());
+    const std::vector<AtmosphereArgs> la = gpu.bound<AtmosphereArgs>(PassId::aerial_perspective_froxel_lighting_traced,
+                                                                     AP_LIGHTING_ATMOSPHERE_ARGS);
+    CHECK(la.size() == lightingBefore + 2 && la[lightingBefore].apHistoryReset == 1u && la[lightingBefore + 1].apHistoryReset == 0u);
+    const std::vector<LightingWords> l2 = gpu.bound<LightingWords>(PassId::aerial_perspective_froxel_lighting_traced,
+                                                                   AP_LIGHTING_PARAMS);
+    CHECK(!l2.empty() && l2.back().w[10] == 1u);
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
@@ -2358,6 +2466,7 @@ int main(int argc, char** argv) {
   testHazeNoTlas();
   testHazeSunShadow();
   testHazeFarSunInterval();
+  testHazeSkyCells();
   testHazeLocalShadow();
   testHazeOpenness();
   testHazeHostFog();

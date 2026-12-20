@@ -221,6 +221,11 @@ struct Renderer::Impl {
   void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
                       bool sunShadow, bool localShadow, bool skyShadow);
   void dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]);
+  // Haze v3 sky visibility on its own cell grid (WP4 4b): the grid (false when hazeSkyVisibilityCellPixels and
+  // hazeSkyVisibilitySlices are both 0), and its tile depth + sky pass.
+  bool hazeSkyGrid(const ApGrid& grid, ApGrid& cells) const;
+  void dispatchHazeSkyVisibility(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& cells, GpuHandle depth,
+                                 const float surfaceArgs[4]);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
@@ -359,6 +364,17 @@ struct Renderer::Impl {
   bool     m_hazeFarSunValid = false;
   // Frame index of the last far-sun dispatch: with hazeFarSunInterval above 1 a gap makes every column trace.
   uint32_t m_hazeFarSunLastFrame = UINT32_MAX - 1u;
+  // Haze v3 sky visibility on its own cell grid (hazeSkyVisibilityCellPixels / Slices, dispatchHazeSkyVisibility).
+  // Allocated only while the option is on.
+  Texture  m_hazeSkyVis[2];        // RG16F per cell: R sky visibility, G age / 255 (history ping-pong)
+  Texture  m_hazeSkyTileDepth[2];  // RG32F per cell column: deepest and nearest surface (paired with the history)
+  uint32_t m_hazeSkyIndex = 0u;    // the pair holding the latest result
+  bool     m_hazeSkyHistoryValid = false;
+  uint32_t m_hazeSkyLastFrame = UINT32_MAX - 1u;
+  // This frame's cells were traced: the froxel filter upsamples them into aux R.
+  bool     m_hazeSkyUpsample = false;
+  // Last frame's choice of sky grid: switching it resets the froxel history (aux R is stale under the cells).
+  bool     m_hazeSkyCellsLast = false;
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;

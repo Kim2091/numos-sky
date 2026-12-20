@@ -69,3 +69,8 @@
 #define AP_FILTER_OUTPUT                 2
 #define AP_FILTER_ATMOSPHERE_ARGS        3
 #define AP_FILTER_TILE_DEPTH             4
+// aerial_perspective_froxel_filter_sky_upsample only (haze v3, rtx.atmosphere.hazeSkyVisibilityCellPixels or
+// hazeSkyVisibilitySlices): R is the coarse sky visibility (haze_v3_sky_visibility) upsampled, leaving out cell
+// columns whose deepest surface lies in front of the froxel.
+#define AP_FILTER_SKY_VISIBILITY         5
+#define AP_FILTER_SKY_TILE_DEPTH         6

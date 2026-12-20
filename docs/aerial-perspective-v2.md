@@ -352,6 +352,27 @@ One participating medium, evaluated identically by both volumes:
       deepest surface moved by more than the readers' depth tolerance (`kHazeFarSunDepthTolerance`): new air
       in the column. At 2 the pass traces a quarter of its rays; the far-air shadows follow a moving sun or
       camera up to n^2 - 1 frames late. At 1 the pass is today's `haze_v3_far_sun`, byte for byte.
+    * `hazeSkyVisibilityCellPixels` and `hazeSkyVisibilitySlices` (0 by default): the sky's visibility is
+      traced on its own cell grid, max(froxel size, cell pixels) pixels wide over the render resolution and
+      min(froxel slices, slices) deep (at least 16; 0 keeps the froxel grid's), over the same slice
+      distribution. `haze_v3_sky_visibility` is the sky part of the froxel lighting pass on that grid: its
+      AtmosphereArgs are the frame's with the cell grid in `apFroxelSizeX/Y` and `apFroxelSlices`, so the
+      froxel helpers work on cells. Per cell: the jittered sample in front of the surface with its guard ray,
+      reprojected history (its own RG16F pair, visibility and age, with its own reset), the sky ray on the
+      cell's turns (every other frame by the hashed phase, every frame in a penumbra, 4 strata when fresh),
+      the contradiction check, the silhouette hold and the hidden-cell skip (past the deepest surface of the
+      3x3 cell columns around it). The cell tile depth is the tile depth pass run a second time with the cell
+      grid. The lighting pass then traces no sky (`sunOnly` 1, `skyWithSun` 0: the sun every frame) and
+      leaves aux R as it was, and the froxel filter's `aerial_perspective_froxel_filter_sky_upsample` variant,
+      which then runs every frame, writes R from the cells: trilinear at the froxel's centre, leaving out cell
+      columns whose deepest surface lies in front of the froxel (the one-sided rule of `hazeColumnTaps`; all
+      columns when every one is in front). The sky filter radius does not apply to the cells. Switching
+      between the grids resets the froxel history once; the cell volumes (RG16F pair plus an RG32F tile depth
+      pair, ~11 MB at 1080p with 12 px cells and 96 slices) exist only while the option is on. Today's
+      sky visibility at 4 px froxels is filtered over 3 froxels, about 12 px; 12 px cells read with the
+      trilinear taps cover about the same. Above 16 px a cell straddling an edge-on wall mixes indoor and
+      outdoor air over a wider band (check doorways and windows before using it). Rays: at 1080p, 4 px / 256
+      slices, 16.6 M sky rays a frame become about 0.7 M with 12 px / 96 slices.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
