@@ -114,13 +114,15 @@ One participating medium, evaluated identically by both volumes:
 
 ### 4.2 Near field: froxel grid
 
-* **Resolution.** X = ceil(renderWidth / `aerialPerspectiveFroxelSizePixels`), Y likewise; default
+* **Resolution.** X = ceil(renderWidth / `aerialPerspectiveFroxelSizePixels`), Y likewise (with
+  `aerialPerspectiveFroxelMaxColumns`, the size grows until X fits under the cap); default
   8 px, i.e. 240 x 135 at a 1080p render resolution, the same XY as Remix's default grid.
   Z = `aerialPerspectiveFroxelDepthSlices`, default 96.
 * **Range.** `aerialPerspectiveFroxelRangeMeters`, default 1000 m (Remix: 20 m). That is where scene
   shadows and local lights live; past it the far field takes over.
 * **Slice distribution.** Linear near the camera, exponential far:
-  `z(w) = d0 * ((1 + R / d0)^w - 1)`, `d0 = R / 500` (2 m at the default range), z = forward view
+  `z(w) = d0 * ((1 + R / d0)^w - 1)`, `d0 = R / 500` (2 m at the default range; or
+  `aerialPerspectiveFroxelLinearDepthMeters`), z = forward view
   distance. At the defaults each slice is ~6.5 % deeper than the previous: 0.13 m thick at the
   camera, 0.8 m at 10 m, 6.6 m at 100 m, 65 m at 1 km. Inside its 20 m Remix's quadratic grid is
   still finer (0.44 m at 10 m); matching it there takes ~128 slices. Past 20 m Remix has nothing,
@@ -355,6 +357,13 @@ One participating medium, evaluated identically by both volumes:
       slice whose fog extinction at its middle is under 2^-11 (a half float's step next to 1) of the whole
       medium's: there the rolling fog only ever changed the 16-bit volumes by rounding. In the viewer it is
       identical in the Clear, Haze and Fog presets and only acts where the fog is all but gone.
+    * Grid options. `aerialPerspectiveFroxelLinearDepthMeters` (0 by default: range / 500, 2 m at 1 km) sets
+      d0 of the slice mapping, `z(w) = d0 ((1 + R / d0)^w - 1)`. A larger d0 puts fewer slices right at the
+      camera (at 256 slices and d0 = 2 m, 28 lie within 2 m) and spaces the rest more evenly: at 8 m, 160
+      slices step 3.0 % per slice past 10 m against 2.46 % with 256 at 2 m. `aerialPerspectiveFroxelMaxColumns`
+      (0 by default: no cap) caps the grid's columns: past it the froxels grow on screen in both directions, so
+      the grid keeps its angular cell size at any render resolution (a 1440p render at 4 px is 640 x 360 x 256,
+      59 M froxels, without a cap). The glow window follows the grown froxel size.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.

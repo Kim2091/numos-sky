@@ -49,7 +49,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 278 + 7 * kMaxMoons);
+  CHECK(infos.size() == 280 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -572,6 +572,55 @@ static void testHazeSunShadow() {
     }
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+}
+
+// aerialPerspectiveFroxelMaxColumns and aerialPerspectiveFroxelLinearDepthMeters: 0 keeps the grid exactly as
+// before (size from the pixels, d0 = range / 500); a cap grows the froxels in both directions, and a linear depth
+// sets d0 and the log scale that reaches the range at the last slice.
+static void testFroxelGridOptions() {
+  struct Case { int maxColumns; float linearMeters; uint32_t x, y; };
+  const Case cases[] = { { 0, 0.0f, 8u, 4u }, { 4, 0.0f, 4u, 2u }, { 8, 0.0f, 8u, 4u }, { 0, 8.0f, 8u, 4u } };
+  for (const Case& c : cases) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveFroxelSizePixels = 8;
+    s.aerialPerspectiveFroxelMaxColumns = c.maxColumns;
+    s.aerialPerspectiveFroxelLinearDepthMeters = c.linearMeters;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    FrameInputs in;
+    in.frameIndex = 1;
+    in.deltaSeconds = 1.0f / 60.0f;
+    in.cameraCut = true;
+    in.lastCameraCutFrame = 1;
+    in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+    in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+    in.cameraPositionGame = in.cameraPosition;
+    in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+    std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+    std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+    in.hostUnitsPerMeter = 1.0f;
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    renderer.beginFrame(gpu, in);
+    renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    const AtmosphereArgs& a = renderer.outputs().args;
+    CHECK(a.apFroxelSizeX == c.x && a.apFroxelSizeY == c.y);
+    if (c.linearMeters > 0.0f) {
+      const float d0 = a.apFroxelRange * (c.linearMeters / s.aerialPerspectiveFroxelRangeMeters);
+      CHECK(std::fabs(a.apFroxelLinearDepth - d0) <= 1e-4f * d0);
+      CHECK(std::fabs(a.apFroxelLogScale - std::log(1.0f + a.apFroxelRange / a.apFroxelLinearDepth)) < 1e-5f);
+    } else {
+      // Bit for bit the expressions of before.
+      CHECK(a.apFroxelLinearDepth == a.apFroxelRange / 500.0f);
+      CHECK(a.apFroxelLogScale == std::log(1.0f + 500.0f));
+    }
+    renderer.releaseGpuResources(gpu);
   }
 }
 
@@ -2268,6 +2317,7 @@ int main(int argc, char** argv) {
   testHazeNoTlas();
   testHazeSunShadow();
   testHazeLocalShadow();
+  testFroxelGridOptions();
   testHazeOpenness();
   testHazeHostFog();
   testHazeInteriorDimLamps();

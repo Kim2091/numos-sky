@@ -178,6 +178,13 @@ struct Renderer::Impl {
   struct ApGrid {
     uint32_t x = 0, y = 0, z = 0;
     float range = 0.0f;  // world units, forward distance
+    // The froxel's screen size in render pixels: aerialPerspectiveFroxelSizePixels, or larger where
+    // aerialPerspectiveFroxelMaxColumns caps the columns.
+    uint32_t sizePixels = 0;
+    // The slice mapping's linear depth d0 (world units) and ln(1 + range / d0) (AtmosphereArgs::apFroxelLinearDepth,
+    // apFroxelLogScale): range / kApFroxelLinearDepthFraction unless aerialPerspectiveFroxelLinearDepthMeters sets d0.
+    float linearDepth = 0.0f;
+    float logScale = 0.0f;
   };
   // Everything the froxel history depends on besides the camera. The history holds lighting only
   // (visibilities and local light per unit scattering coefficient), so the medium is not part of it.

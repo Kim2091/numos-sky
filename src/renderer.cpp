@@ -1302,8 +1302,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apFroxelSizeY = active ? grid.y : 0u;
     args.apFroxelSlices = active ? grid.z : 0u;
     args.apFroxelRange = grid.range;
-    args.apFroxelLinearDepth = grid.range / kApFroxelLinearDepthFraction;
-    args.apFroxelLogScale = std::log(1.0f + kApFroxelLinearDepthFraction);
+    args.apFroxelLinearDepth = grid.linearDepth;
+    args.apFroxelLogScale = grid.logScale;
     // Host input (Remix: froxelMaxDistanceMeters in world units while its volumetrics are on).
     args.apStartDistance = std::max(m_inputs.volumetricsHandoffWorldUnits, 0.0f);
 
@@ -1394,7 +1394,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // The window is at least as wide on screen as at the default froxel size. In froxel widths alone it shrank
     // with smaller froxels, and the hand-over to the froxels showed as a ring close around the lamp.
     constexpr float kGlowWindowReferencePixels = 8.0f;
-    const float froxelPixels = static_cast<float>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+    const float froxelPixels = static_cast<float>(apGrid().sizePixels);
     args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f)
                                * std::max(kGlowWindowReferencePixels / froxelPixels, 1.0f);
     {
@@ -2111,13 +2111,29 @@ Renderer::Impl::ApGrid Renderer::Impl::apGrid() const {
     width = m_inputs.camera.resolution.x;
     height = m_inputs.camera.resolution.y;
   }
-  const uint32_t size = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+  uint32_t size = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+  // A column cap keeps the froxels square: past it they grow on screen in both directions, so the grid keeps its
+  // angular cell size at any render resolution instead of growing with it.
+  const uint32_t maxColumns = static_cast<uint32_t>(std::max(m_settings.aerialPerspectiveFroxelMaxColumns, 0));
+  if (maxColumns > 0u && (width + size - 1u) / size > maxColumns) {
+    size = (width + maxColumns - 1u) / maxColumns;
+  }
   ApGrid grid;
+  grid.sizePixels = size;
   grid.x = std::max((width + size - 1u) / size, 1u);
   grid.y = std::max((height + size - 1u) / size, 1u);
   grid.z = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFroxelDepthSlices, 16, 256));
   // A NUMOS length (metres) into the host's units, where the grid lives.
   grid.range = std::max(m_settings.aerialPerspectiveFroxelRangeMeters, 1.0f) * 0.001f * hazeWorldUnitsPerKm();
+  // The slices are linear up to about d0 and logarithmic past it: depth(w) = d0 (e^(w ln(1 + range / d0)) - 1).
+  if (m_settings.aerialPerspectiveFroxelLinearDepthMeters > 0.0f) {
+    const float d0 = m_settings.aerialPerspectiveFroxelLinearDepthMeters * 0.001f * hazeWorldUnitsPerKm();
+    grid.linearDepth = std::clamp(d0, grid.range * 1e-5f, grid.range * 0.5f);
+    grid.logScale = std::log(1.0f + grid.range / grid.linearDepth);
+  } else {
+    grid.linearDepth = grid.range / kApFroxelLinearDepthFraction;
+    grid.logScale = std::log(1.0f + kApFroxelLinearDepthFraction);
+  }
   return grid;
 }
 
