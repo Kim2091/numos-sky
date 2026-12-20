@@ -74,6 +74,9 @@ struct Options {
   float sunSpeed = 0.0f;       // --sun-speed: degrees of sun elevation per second (fast time cycles)
   bool interactive = false;    // --interactive: open the window (app_main.cpp) instead of rendering headless
   bool occluders = false;      // --occluders: a test scene in a TLAS for the traced passes (test_occluders.h)
+  // --haze-composite: under haze v3 the composite reads the near field as Remix does (numosEvaluateHaze,
+  // hazeNearLookup) instead of the legacy read.
+  bool hazeComposite = false;
 };
 
 Options parse(int argc, char** argv);
@@ -122,6 +125,7 @@ struct ViewerFrameParams {
   bool     secondarySky = false;
   uint32_t skyAmbientCheck = 0;
   uint32_t accumFrames = 0;       // ViewerArgs::accumFrames
+  bool     hazeComposite = false; // ViewerArgs::hazeComposite
   vec3     groundAlbedo = vec3(0.18f, 0.17f, 0.15f);
 };
 // The composite's constants for this frame, from the renderer's outputs after beginFrame.

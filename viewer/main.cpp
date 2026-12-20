@@ -399,6 +399,7 @@ int main(int argc, char** argv) try {
       vp.height = opt.height;
       vp.secondarySky = opt.secondarySky;
       vp.skyAmbientCheck = opt.skyAmbientCheck;
+      vp.hazeComposite = opt.hazeComposite;
       {
         const uint32_t firstAccumFrame = opt.frames - std::min(opt.accumulate, opt.frames) + 1;
         vp.accumFrames = opt.accumulate && frame >= firstAccumFrame ? frame - firstAccumFrame + 1 : 0;

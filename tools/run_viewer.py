@@ -9,6 +9,7 @@ Example: python tools/run_viewer.py build/shots/sunset.png --sun-elevation 4 --c
 Viewer options: --conf FILE, --set key=value (repeatable), --sun-elevation DEG, --sun-azimuth DEG,
 --yaw DEG, --pitch DEG, --eye-height M, --width W, --height H, --frames N, --exposure E.
 --occluders: a test scene in a TLAS (viewer/test_occluders.h), so the traced near-field passes run.
+--haze-composite: under haze v3 the composite reads the near field as Remix does (numosEvaluateHaze).
 --denoise (with --accumulate): also run Intel Open Image Denoise on the accumulated HDR image;
 out.png is then the denoised image and out_raw.png the plain accumulation (tools/denoise_ref.py).
 Needs build/spirv (tools/build_shaders.py), build/viewer_spirv

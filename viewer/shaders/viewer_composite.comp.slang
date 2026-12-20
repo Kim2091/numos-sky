@@ -223,9 +223,24 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
                            foreground, 0.0f, false, cloudOverPixel);
 
   // After the clouds: the near field (lamp glow, shadowed air) is in front of them.
-  numosApplyAerialPerspective(camera, args, false, apNearScatter, apTileDepth, apFarScatter, apFarTransmittance, apFroxelAux,
-                              apLights, apLightClusters, apSampler,
-                              pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
+  if (viewer.hazeComposite != 0u && args.apHazeMode != 0u)
+  {
+    // The v3 composite as Remix lays it (numosApplyHaze without the lamp glow and the far sun's shadow):
+    // the near field through hazeNearLookup, the fog and the air past the range behind it.
+    vec3 nearInScatter;
+    const NumosAirComposite c = numosEvaluateHaze(camera, args, apNearScatter, cloudRender, false, apFarScatter,
+                                                  apFarTransmittance, apSampler, pixel, miss, viewDistance,
+                                                  nearInScatter);
+    vec3 airInScatter;
+    vec3 airTransmittance;
+    numosApplyAir(c, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance, airInScatter, airTransmittance);
+  }
+  else
+  {
+    numosApplyAerialPerspective(camera, args, false, apNearScatter, apTileDepth, apFarScatter, apFarTransmittance,
+                                apFroxelAux, apLights, apLightClusters, apSampler,
+                                pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
+  }
 
   // Offline stand-in for a host's temporal denoiser: a still camera's running average in linear light.
   if (viewer.accumFrames > 0u)
