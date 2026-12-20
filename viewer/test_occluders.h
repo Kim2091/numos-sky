@@ -10,6 +10,9 @@
 // The scene (metres, Y up, around the camera's start at the origin): a slatted roof 10 m up over a 40 m square
 // (beams 1.5 m wide every 4 m along x), so the air under it sees the sun and the sky through gaps, and a ring of
 // 24 pillars, 1.5 m wide and 15 m tall, 25 m out, on a ground slab at y = 0 (the plane the viewer draws).
+// --occluders-town adds, from 40 m out to 600 m: blocks of buildings 5-30 m tall on a 24 m street grid, street
+// poles 0.15 m and 0.3 m wide and 6 m tall every 6 m, and railings (0.05 m bars) along them: thin occluders for
+// the haze sun shadow map's texel-size checks, and enough geometry for ray costs.
 
 #pragma once
 
@@ -33,7 +36,9 @@ struct TestOccluders {
 
 // Builds the scene and waits for the build. The device must have been created with testOccluderExtensions()
 // and the bufferDeviceAddress, accelerationStructure and rayQuery features.
-TestOccluders buildTestOccluders(VkPhysicalDevice pd, VkDevice device, VkQueue queue, VkCommandPool pool);
+// town: add the --occluders-town blocks (sceneBoxes in test_occluders.cpp).
+TestOccluders buildTestOccluders(VkPhysicalDevice pd, VkDevice device, VkQueue queue, VkCommandPool pool,
+                                 bool town = false);
 void destroyTestOccluders(VkDevice device, TestOccluders& o);
 
 }  // namespace numos::viewer

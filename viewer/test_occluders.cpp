@@ -17,7 +17,7 @@ struct Box {
   float lo[3], hi[3];
 };
 
-std::vector<Box> sceneBoxes() {
+std::vector<Box> sceneBoxes(bool town) {
   std::vector<Box> boxes;
   // The ground plane the viewer draws (y = 0), as a slab, so the ground probes find it.
   boxes.push_back({ { -3000.0f, -1.0f, -3000.0f }, { 3000.0f, 0.0f, 3000.0f } });
@@ -30,6 +30,44 @@ std::vector<Box> sceneBoxes() {
     const float a = float(i) * (6.28318530718f / 24.0f);
     const float cx = 25.0f * std::cos(a), cz = 25.0f * std::sin(a);
     boxes.push_back({ { cx - 0.75f, 0.0f, cz - 0.75f }, { cx + 0.75f, 15.0f, cz + 0.75f } });
+  }
+  if (!town) {
+    return boxes;
+  }
+  // --occluders-town: a deterministic town from 40 m to 600 m out (a fixed hash, no RNG state).
+  auto hash = [](int x, int z) {
+    uint32_t h = uint32_t(x) * 73856093u ^ uint32_t(z) * 19349663u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return float(h & 0xFFFFu) / 65535.0f;
+  };
+  const float cell = 24.0f;    // street grid
+  const float street = 8.0f;   // street width
+  for (int gx = -25; gx < 25; ++gx) {
+    for (int gz = -25; gz < 25; ++gz) {
+      const float x0 = float(gx) * cell, z0 = float(gz) * cell;
+      const float cx = x0 + 0.5f * cell, cz = z0 + 0.5f * cell;
+      const float r = std::sqrt(cx * cx + cz * cz);
+      if (r < 40.0f || r > 600.0f) {
+        continue;
+      }
+      // Two buildings per block, 5-30 m tall.
+      const float h0 = 5.0f + 25.0f * hash(gx, gz), h1 = 5.0f + 25.0f * hash(gz + 101, gx);
+      const float half = 0.5f * (cell - street);
+      boxes.push_back({ { x0, 0.0f, z0 }, { x0 + half - 0.5f, h0, z0 + cell - street } });
+      boxes.push_back({ { x0 + half + 0.5f, 0.0f, z0 }, { x0 + 2.0f * half, h1, z0 + cell - street } });
+      // Street poles along the street in front of the block: alternately 0.15 m and 0.3 m wide, 6 m tall.
+      const float sz = z0 + cell - street + 1.0f;
+      for (int k = 0; k < 4; ++k) {
+        const float px = x0 + 3.0f + 6.0f * float(k);
+        const float w = (k & 1) ? 0.15f : 0.075f;
+        boxes.push_back({ { px - w, 0.0f, sz - w }, { px + w, 6.0f, sz + w } });
+      }
+      // A railing: two 0.05 m bars, 0.5 m and 1 m up, along the block's street side.
+      boxes.push_back({ { x0, 0.475f, sz + 1.0f }, { x0 + cell - street, 0.525f, sz + 1.05f } });
+      boxes.push_back({ { x0, 0.975f, sz + 1.0f }, { x0 + cell - street, 1.025f, sz + 1.05f } });
+    }
   }
   return boxes;
 }
@@ -114,7 +152,7 @@ bool testOccludersSupported(VkPhysicalDevice pd) {
   return true;
 }
 
-TestOccluders buildTestOccluders(VkPhysicalDevice pd, VkDevice device, VkQueue queue, VkCommandPool pool) {
+TestOccluders buildTestOccluders(VkPhysicalDevice pd, VkDevice device, VkQueue queue, VkCommandPool pool, bool town) {
   auto createAs = deviceProc<PFN_vkCreateAccelerationStructureKHR>(device, "vkCreateAccelerationStructureKHR");
   auto sizes = deviceProc<PFN_vkGetAccelerationStructureBuildSizesKHR>(device, "vkGetAccelerationStructureBuildSizesKHR");
   auto build = deviceProc<PFN_vkCmdBuildAccelerationStructuresKHR>(device, "vkCmdBuildAccelerationStructuresKHR");
@@ -126,7 +164,7 @@ TestOccluders buildTestOccluders(VkPhysicalDevice pd, VkDevice device, VkQueue q
   // ---- triangles: 12 per box ----
   std::vector<float> vertices;
   std::vector<uint32_t> indices;
-  for (const Box& b : sceneBoxes()) {
+  for (const Box& b : sceneBoxes(town)) {
     const uint32_t base = uint32_t(vertices.size() / 3);
     for (int c = 0; c < 8; ++c) {
       vertices.push_back((c & 1) ? b.hi[0] : b.lo[0]);

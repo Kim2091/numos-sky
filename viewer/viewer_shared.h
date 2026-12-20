@@ -74,6 +74,7 @@ struct Options {
   float sunSpeed = 0.0f;       // --sun-speed: degrees of sun elevation per second (fast time cycles)
   bool interactive = false;    // --interactive: open the window (app_main.cpp) instead of rendering headless
   bool occluders = false;      // --occluders: a test scene in a TLAS for the traced passes (test_occluders.h)
+  bool occludersTown = false;  // --occluders-town: the same plus a town with thin poles and rails (implies --occluders)
   // --haze-composite: under haze v3 the composite reads the near field as Remix does (numosEvaluateHaze,
   // hazeNearLookup) instead of the legacy read; also tells NUMOS the host reads the sun's lobes
   // (FrameInputs::hostReadsSunLobe).

@@ -19,6 +19,7 @@
 //                [--lens MAG[,RADIUS]] (a magnifier on the view axis, eyepiece radius in metres)
 //                [--interactive]     (window, free camera and settings UI; needs NUMOS_BUILD_VIEWER_UI)
 //                [--occluders]       (headless: a test scene in a TLAS, so the traced passes run; test_occluders.h)
+//                [--occluders-town]  (the same plus a 1.2 km town with thin poles and rails, for ray costs)
 
 #include <algorithm>
 #include <cmath>
@@ -179,7 +180,7 @@ int main(int argc, char** argv) try {
 
   TestOccluders occluders;
   if (opt.occluders) {
-    occluders = buildTestOccluders(pd, device, queue, pool);
+    occluders = buildTestOccluders(pd, device, queue, pool, opt.occludersTown);
   }
 
   {
