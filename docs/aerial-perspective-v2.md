@@ -443,6 +443,39 @@ One participating medium, evaluated identically by both volumes:
       trilinear taps cover about the same. Above 16 px a cell straddling an edge-on wall mixes indoor and
       outdoor air over a wider band (check doorways and windows before using it). Rays: at 1080p, 4 px / 256
       slices, 16.6 M sky rays a frame become about 0.7 M with 12 px / 96 slices.
+    * `hazeSunShadowMap` (0 by default): the sun's visibility from a ray-traced depth map along the sun instead
+      of one sun ray per froxel. 1 uses it, 2 only for grids of 2 M froxels or more, 3 compares (the rays decide,
+      `[Haze sun map] compare` log lines every 60 frames count where the map disagrees, and debug views 1 and 6
+      show the disagreement). `haze_v3_sun_map` traces 4 camera-centred cascades (half-widths 1/64, 1/16, 1/4 and
+      1.05 of the froxels' farthest distance, the range times the frustum's corner factor; the outer one grows by
+      the camera's travel), `hazeSunShadowMapResolution` texels a side (512, 1024 by default, 2048), R32F, over
+      `hazeSunShadowMapFrames` frames (1-16, 8 by default; one interleave phase a frame) into the back map, then
+      swaps it to the front. A build freezes the sun direction, the plane's axes and the cascade centres (ahead
+      by the camera's travel, snapped to whole texels, so texels stay on world lines while the sun is still).
+      Each texel traces two rays from a plane 1.05 reaches toward the sun: an any-hit ray toward the sun (a hit
+      stores -1: the column is shadowed), else a closest-hit ray down the column over 2.2 reaches (its distance,
+      or no hit). Both origins stay within a few kilometres of the camera: one closest-hit ray from far upstream
+      cost about 370 ns a texel on an RTX 5080, the pair 1-2.5 ns. The map pass runs at the top of the near
+      field, before the tile depth, in its own zone "Haze v3 Sun Map". The lighting pass's third variant,
+      `aerial_perspective_froxel_lighting_traced_sunmap`, reads the front map (lib/haze_v3_sun_map.slangh):
+      the finest cascade holding the sample with a 1.5-texel margin (dithered hand-over in the outer 10 %), a
+      bilinear 2x2 depth compare with a 0.05-texel tolerance and no bias, so walls never leak and air within
+      about a texel of a sunlit surface can read partly shadowed. Where the map answers, the sun is sampled
+      every frame at the single rate, and the contradiction check confirms with lookups. Samples the map does
+      not cover, samples within `hazeSunShadowMapRayMeters` (0 by default) of the camera, and every froxel while
+      no complete map is valid (first build, after a camera cut, history reset or frame gap, or once the sun
+      moved 0.25 degrees from the front map's) trace their ray as before; the other two variants are
+      unchanged byte for byte. `hazeSunShadowMapSamples` (1-4) adds lookups at more jittered points of the
+      froxel (depth clamp only, no guard ray). Memory: 2 x 16 MiB at 1024 (2 x 64 MiB at 2048), only while on.
+      Viewer, 1920x1080, `--occluders-town` (190 k triangles, cheap rays), RTX 5080: the map costs 0.055 ms a
+      frame at 1024 / 8 frames, 0.14 ms at 2048 / 16, 0.02 ms at 512; the froxel lighting pass at 4 px / 256
+      slices 2.58 -> 1.96 ms (1.63 -> 1.45 ms with 12 px sky cells), at 6 / 160 0.73 -> 0.58 ms. In game the
+      froxel sun rays cost far more (0.5-0.9 ns each on a 6.6 M-triangle town, 33 M of them at 1080p 4 px).
+      Compare mode, 1024: 0.2 % of samples disagree (half lit by the map where the ray is shadowed, half the
+      other way, nearly all within a texel of a shadow edge; 0.1 % at 2048, 0.4 % at 512); leaks with all four
+      texels lit (an occluder no texel's ray met: poles, rails thinner than a texel) 0.0001 % of samples.
+      Picture against the rays: mean difference 0.025 % (fog) and 0.005 % (haze), about the change of sky
+      filter radius 1 -> 2, the same with `hazeSunPhasePerPixel` on or off.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.

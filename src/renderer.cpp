@@ -2718,10 +2718,18 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   // The host's linear view Z is at the render resolution. Without it the 1x1 stand-in is read.
   const uint32_t hazeWidth = linearViewZ != 0 ? std::max(m_inputs.renderWidth, 1u) : 1u;
   const uint32_t hazeHeight = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
+  const bool sunMapWanted = hazeSunMapWanted(args, m_apNearGrid, hazeV3SunShadow);
+  if (!sunMapWanted && (m_hazeSunMap[0].isValid() || m_hazeSunMapStats.isValid())) {
+    releaseHazeSunMap(rec);
+  }
   if (hazeV3 && !hazeV3SunShadow && !hazeV3LocalShadow) {
     dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, false, false, false);
     return;
   }
+
+  // ---- sun shadow map (hazeSunShadowMap, off by default): one phase of the map being built ----
+  // The tile depth below is independent of it; the barrier after the tile depth covers both for the lighting pass.
+  const bool sunMapRead = sunMapWanted && dispatchHazeSunMap(rec, args, m_apNearGrid);
 
   // ---- tile depth: the deepest surface of every column's screen tile ----
   // Paired with the lighting history: the spare one keeps the previous frame's.
@@ -2816,7 +2824,15 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     // The sun's history in aux A and no lighting volume (apPackedVisibility).
     lightingArgs.packedVisibility = packed ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
-    rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
+    if (traced && sunMapRead) {
+      // The sun's visibility from the front sun shadow map where it covers the sample (the ray elsewhere).
+      rec.bindTexture(AP_LIGHTING_SUN_MAP, m_hazeSunMap[m_hazeSunMapFront]);
+      rec.bindConstants(AP_LIGHTING_SUN_MAP_ARGS, &m_hazeSunMapArgs[m_hazeSunMapFront], sizeof(HazeSunMapArgs));
+      rec.bindBuffer(AP_LIGHTING_SUN_MAP_STATS, m_hazeSunMapStats);
+      rec.setPass(PassId::aerial_perspective_froxel_lighting_traced_sunmap);
+    } else {
+      rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
+    }
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
   rec.barrier();
@@ -3079,6 +3095,225 @@ void Renderer::Impl::dispatchHazeSkyVisibility(PassRecorder& rec, const Atmosphe
   m_hazeSkyHistoryValid = true;
   m_hazeSkyLastFrame = m_apNearFrame;
   m_hazeSkyUpsample = true;
+}
+
+// Haze v3 sun shadow map (WP4 4a, rtx.atmosphere.hazeSunShadowMap; lib/haze_v3_sun_map.h). Mode 1 always, 2 for
+// grids of kHazeSunMapAutoFroxels or more, 3 (compare) always; only with Scene Shadows and a TLAS.
+namespace {
+  constexpr uint64_t kHazeSunMapAutoFroxels = 2000000u;
+  constexpr uint32_t kHazeSunMapCascades = 4u;
+  // Cascade half-widths as shares of the froxels' farthest distance (outermost: plus the camera's travel).
+  constexpr float kHazeSunMapRadius[kHazeSunMapCascades] = { 1.0f / 64.0f, 1.0f / 16.0f, 1.0f / 4.0f, 1.05f };
+  // The front map stops being read once the sun has moved this far from the direction it was traced for, and a
+  // build in progress restarts.
+  constexpr float kHazeSunMapMaxSunDegrees = 0.25f;
+  constexpr uint32_t kHazeSunMapStatsLogFrames = 60u;
+  vec3 toShaderVec3(const Vector3& v) { return vec3(v.x, v.y, v.z); }
+  Vector3 fromShaderVec3(const vec3& v) { return Vector3(v.x, v.y, v.z); }
+}
+
+bool Renderer::Impl::hazeSunMapWanted(const AtmosphereArgs& args, const ApGrid& grid, bool sunShadow) const {
+  const int mode = m_settings.hazeSunShadowMap;
+  if (mode <= 0 || !sunShadow || m_inputs.opaqueTlas == 0 || args.apHazeMode == 0u) {
+    return false;
+  }
+  if (mode == 2) {
+    return uint64_t(grid.x) * grid.y * grid.z >= kHazeSunMapAutoFroxels;
+  }
+  return true;
+}
+
+void Renderer::Impl::releaseHazeSunMap(PassRecorder& rec) {
+  for (uint32_t i = 0; i < 2; ++i) {
+    replaceTexture(rec, m_hazeSunMap[i], Texture {});
+  }
+  replaceBuffer(rec, m_hazeSunMapStats, Buffer {});
+  for (uint32_t i = 0; i < 3; ++i) {
+    replaceBuffer(rec, m_hazeSunMapStatsReadback[i], Buffer {});
+    m_hazeSunMapStatsPending[i] = false;
+  }
+  m_hazeSunMapFrontValid = false;
+  m_hazeSunMapPhase = 0u;
+  m_hazeSunMapStatsSumFrames = 0u;
+  std::fill(std::begin(m_hazeSunMapStatsSum), std::end(m_hazeSunMapStatsSum), uint64_t(0));
+}
+
+// Compare mode: takes in the counters of earlier frames that came back, logs their sum every
+// kHazeSunMapStatsLogFrames frames, then copies last frame's counters out and clears them for this frame.
+void Renderer::Impl::readHazeSunMapStats(PassRecorder& rec) {
+  for (uint32_t i = 0; i < 3; ++i) {
+    uint32_t counts[HAZE_SUN_MAP_STATS_COUNT];
+    if (m_hazeSunMapStatsPending[i] && rec.gpu().readBuffer(m_hazeSunMapStatsReadback[i].handle, counts, sizeof(counts))) {
+      m_hazeSunMapStatsPending[i] = false;
+      for (uint32_t k = 0; k < HAZE_SUN_MAP_STATS_COUNT; ++k) {
+        m_hazeSunMapStatsSum[k] += counts[k];
+      }
+      ++m_hazeSunMapStatsSumFrames;
+    }
+  }
+  if (m_hazeSunMapStatsSumFrames >= kHazeSunMapStatsLogFrames) {
+    const uint64_t* s = m_hazeSunMapStatsSum;
+    const double covered = double(std::max<uint64_t>(s[0], 1u));
+    const double samples = double(std::max<uint64_t>(s[6], 1u));
+    logInfo(format("[Haze sun map] compare frames=", m_hazeSunMapStatsSumFrames, " samples=", s[6],
+                   " covered=", 100.0 * double(s[0]) / samples, "% rays=", s[1],
+                   " disagree=", 100.0 * double(s[2]) / covered, "% leak=", 100.0 * double(s[3]) / covered,
+                   "% dark=", 100.0 * double(s[4]) / covered, "% leakAllLit=", 100.0 * double(s[7]) / covered,
+                   "% darkAllShadowed=", 100.0 * double(s[8]) / covered, "% meanAbs=", double(s[5]) / 256.0 / covered,
+                   " builds=", m_hazeSunMapBuilds));
+    m_hazeSunMapStatsSumFrames = 0u;
+    std::fill(std::begin(m_hazeSunMapStatsSum), std::end(m_hazeSunMapStatsSum), uint64_t(0));
+  }
+  if (m_settings.hazeSunShadowMap == 3) {
+    for (uint32_t i = 0; i < 3; ++i) {
+      if (!m_hazeSunMapStatsPending[i]) {
+        rec.gpu().copyBuffer(m_hazeSunMapStatsReadback[i].handle, 0, m_hazeSunMapStats.handle, 0,
+                             sizeof(uint32_t) * HAZE_SUN_MAP_STATS_COUNT);
+        m_hazeSunMapStatsPending[i] = true;
+        break;
+      }
+    }
+  }
+  const uint32_t zero[HAZE_SUN_MAP_STATS_COUNT] = {};
+  rec.gpu().updateBuffer(m_hazeSunMapStats.handle, 0, sizeof(zero), zero);
+}
+
+// The map pass: one interleave phase of the map being built (the back map) per frame, from the split ray pair of
+// haze_v3_sun_map. A build freezes the sun direction, the plane's axes and the cascade centres (camera-centred,
+// ahead by the camera's travel, snapped to whole texels so the texels stay on world lines while the sun is still)
+// and takes hazeSunShadowMapFrames frames; then it becomes the front map the lighting pass reads, and the next
+// build starts. No map is read until one is complete, after a camera cut, a history reset or a frame gap, or once
+// the sun moved kHazeSunMapMaxSunDegrees from the front map's: the froxels trace their rays meanwhile.
+bool Renderer::Impl::dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid) {
+  const int resolutionOption = m_settings.hazeSunShadowMapResolution;
+  const uint32_t n = resolutionOption >= 1536 ? 2048u : resolutionOption >= 768 ? 1024u : 512u;
+  const int framesOption = std::clamp(m_settings.hazeSunShadowMapFrames, 1, 16);
+  const uint32_t frames = framesOption >= 16 ? 16u : framesOption >= 8 ? 8u : framesOption >= 4 ? 4u
+                        : framesOption >= 2 ? 2u : 1u;
+  // Interleave: frames = gx x gy.
+  const uint32_t gx = frames >= 4u ? 4u : frames;
+  const uint32_t gy = frames / gx;
+  bool restart = false;
+  const Texture& t = m_hazeSunMap[0];
+  if (!(t.isValid() && t.desc.width == n)) {
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeSunMap[i], createTexture(rec, i == 0 ? "Haze v3 Sun Map 0" : "Haze v3 Sun Map 1",
+        TextureType::Tex2DArray, Format::R32Float, n, n, kHazeSunMapCascades, 1));
+    }
+    m_hazeSunMapFrontValid = false;
+    restart = true;
+  }
+  if (!m_hazeSunMapStats.isValid()) {
+    const size_t bytes = sizeof(uint32_t) * HAZE_SUN_MAP_STATS_COUNT;
+    replaceBuffer(rec, m_hazeSunMapStats, createBuffer(rec, "Haze v3 Sun Map Stats", BufferUsage::Structured, bytes));
+    for (Buffer& readback : m_hazeSunMapStatsReadback) {
+      replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Sun Map Stats Readback", BufferUsage::Readback, bytes));
+    }
+  }
+  readHazeSunMapStats(rec);
+
+  const bool zUp = args.isZUp != 0u;
+  const bool flip = args.flipUpAxis != 0u;
+  const Vector3 sunYUp = normalize(Vector3(args.sunDirection.x, args.sunDirection.y, args.sunDirection.z));
+  const Vector3 cam = m_apCameraPosition;
+  const bool gap = m_inputs.cameraCut || m_hazeSunMapLastFrame + 1u != m_apNearFrame || args.apHistoryReset != 0u;
+  const Vector3 velocity = gap ? Vector3(0.0f, 0.0f, 0.0f) : cam - m_hazeSunMapLastCamera;
+  m_hazeSunMapLastCamera = cam;
+  m_hazeSunMapLastFrame = m_apNearFrame;
+  // The lighting pass's own test: a sun below it traces nothing and is unshadowed.
+  if (!(sunYUp.y > -0.1f)) {
+    m_hazeSunMapFrontValid = false;
+    m_hazeSunMapPhase = 0u;
+    return false;
+  }
+  if (gap) {
+    m_hazeSunMapFrontValid = false;
+    restart = true;
+  }
+  Vector3 sun = flip ? Vector3(sunYUp.x, -sunYUp.y, sunYUp.z) : sunYUp;
+  sun = zUp ? Vector3(sun.x, sun.z, sun.y) : sun;
+  const float cosLimit = std::cos(kHazeSunMapMaxSunDegrees * 3.14159265f / 180.0f);
+  const uint32_t back = m_hazeSunMapFront ^ 1u;
+  const HazeSunMapArgs& front = m_hazeSunMapArgs[m_hazeSunMapFront];
+  if (m_hazeSunMapFrontValid && dot(sun, fromShaderVec3(front.sunDirection)) < cosLimit) {
+    m_hazeSunMapFrontValid = false;
+  }
+  if (m_hazeSunMapPhase != 0u
+      && (m_hazeSunMapFrames != frames || dot(sun, fromShaderVec3(m_hazeSunMapArgs[back].sunDirection)) < cosLimit)) {
+    restart = true;
+  }
+  if (restart) {
+    m_hazeSunMapPhase = 0u;
+  }
+
+  HazeSunMapArgs& b = m_hazeSunMapArgs[back];
+  if (m_hazeSunMapPhase == 0u) {
+    // The froxels' farthest distance: the range is a forward distance, and the frustum's corners reach further.
+    float corner = 1.0f;
+    const Vector2 corners[] = {
+      Vector2(-1.0f, -1.0f), Vector2(1.0f, -1.0f), Vector2(1.0f, 1.0f), Vector2(-1.0f, 1.0f)
+    };
+    for (const Vector2& c : corners) {
+      const Vector4 view = mulColumnMajor(m_inputs.projectionToView, Vector4(c.x, c.y, 1.0f, 1.0f));
+      const Vector3 v(view.x, view.y, view.z);
+      if (std::fabs(v.z) > 1e-6f) {
+        corner = std::max(corner, length(v) / std::fabs(v.z));
+      }
+    }
+    corner = std::min(corner, 4.0f);
+    const float reach = grid.range * corner;
+    // Where the camera can get to before this map is replaced (built over `frames`, then read for as many).
+    const float travel = length(velocity) * float(2u * frames);
+    const Vector3 target = cam + velocity * (1.5f * float(frames));
+    const Vector3 axis = zUp ? Vector3(0.0f, 0.0f, 1.0f) : Vector3(0.0f, 1.0f, 0.0f);
+    const Vector3 reference = std::fabs(dot(axis, sun)) > 0.99f ? Vector3(1.0f, 0.0f, 0.0f) : axis;
+    const Vector3 u = normalize(cross(reference, sun));
+    const Vector3 v = cross(sun, u);
+    b = HazeSunMapArgs {};
+    b.sunDirection = toShaderVec3(sun);
+    b.planeOffset = 1.05f * reach + travel;
+    b.basisU = toShaderVec3(u);
+    b.depthRange = 2.2f * reach + 2.0f * travel;
+    b.basisV = toShaderVec3(v);
+    b.resolution = float(n);
+    b.anchor = toShaderVec3(cam);
+    b.cascadeCount = float(kHazeSunMapCascades);
+    const double anchorU = double(cam.x) * u.x + double(cam.y) * u.y + double(cam.z) * u.z;
+    const double anchorV = double(cam.x) * v.x + double(cam.y) * v.y + double(cam.z) * v.z;
+    const double targetU = double(target.x) * u.x + double(target.y) * u.y + double(target.z) * u.z;
+    const double targetV = double(target.x) * v.x + double(target.y) * v.y + double(target.z) * v.z;
+    for (uint32_t c = 0; c < kHazeSunMapCascades; ++c) {
+      const double radius = double(kHazeSunMapRadius[c]) * reach + (c + 1u == kHazeSunMapCascades ? travel : 0.0f);
+      const double texel = 2.0 * radius / double(n);
+      const double cu = std::round(targetU / texel) * texel;
+      const double cv = std::round(targetV / texel) * texel;
+      b.cascade[c] = vec4(float(cu - anchorU), float(cv - anchorV), float(texel), float(1.0 / texel));
+    }
+    m_hazeSunMapFrames = frames;
+  }
+  const uint32_t phase = m_hazeSunMapPhase;
+  b.build = uvec4 { phase % gx, phase / gx, gx, gy };
+  b.flags = uvec4 { 0u, 0u, 0u, 0u };
+  {
+    GpuZone zone(rec.gpu(), "Haze v3 Sun Map");
+    rec.bindConstants(HAZE_SUN_MAP_ARGS, &b, sizeof(HazeSunMapArgs));
+    rec.bindAccelerationStructure(HAZE_SUN_MAP_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
+    rec.bindTexture(HAZE_SUN_MAP_OUTPUT, m_hazeSunMap[back]);
+    rec.setPass(PassId::haze_v3_sun_map);
+    rec.dispatch((n / gx + 7u) / 8u, (n / gy + 7u) / 8u, kHazeSunMapCascades);
+  }
+  if (++m_hazeSunMapPhase >= frames) {
+    m_hazeSunMapPhase = 0u;
+    m_hazeSunMapFront = back;
+    m_hazeSunMapFrontValid = true;
+    ++m_hazeSunMapBuilds;
+  }
+  HazeSunMapArgs& f = m_hazeSunMapArgs[m_hazeSunMapFront];
+  const int mode = m_settings.hazeSunShadowMap;
+  f.flags = uvec4 { m_hazeSunMapFrontValid ? 1u : 0u, mode == 3 ? 3u : 1u,
+                    uint32_t(std::clamp(m_settings.hazeSunShadowMapSamples, 1, 4)), mode == 3 ? 1u : 0u };
+  f.limits = vec4(std::max(m_settings.hazeSunShadowMapRayMeters, 0.0f) * 0.001f * hazeWorldUnitsPerKm(), 0.0f, 0.0f, 0.0f);
+  return m_hazeSunMapFrontValid;
 }
 
 // Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs

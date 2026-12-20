@@ -21,6 +21,7 @@
 #include "numos/weather.h"
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/haze_v3_volume.h"
+#include "numos/lib/haze_v3_sun_map.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -243,6 +244,13 @@ struct Renderer::Impl {
   bool hazeSkyGrid(const ApGrid& grid, ApGrid& cells) const;
   void dispatchHazeSkyVisibility(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& cells, GpuHandle depth,
                                  const float surfaceArgs[4]);
+  // Haze v3 sun shadow map (WP4 4a, hazeSunShadowMap): whether this frame uses it (mode, grid size, sun above the
+  // horizon), and the map pass (one interleave phase of the map being built; swaps it in when complete). Returns
+  // true when the front map is valid for this frame's lighting pass (m_hazeSunMapArgs[m_hazeSunMapFront]).
+  bool hazeSunMapWanted(const AtmosphereArgs& args, const ApGrid& grid, bool sunShadow) const;
+  bool dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid);
+  void releaseHazeSunMap(PassRecorder& rec);
+  void readHazeSunMapStats(PassRecorder& rec);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
@@ -398,6 +406,22 @@ struct Renderer::Impl {
   bool     m_hazeSkyUpsample = false;
   // Last frame's choice of sky grid: switching it resets the froxel history (aux R is stale under the cells).
   bool     m_hazeSkyCellsLast = false;
+  // Haze v3 sun shadow map (hazeSunShadowMap, dispatchHazeSunMap). Allocated only while it is used.
+  Texture  m_hazeSunMap[2];                  // R32F N x N x cascades: [m_hazeSunMapFront] read, the other built
+  HazeSunMapArgs m_hazeSunMapArgs[2] {};     // the geometry each map was (or is being) built with
+  uint32_t m_hazeSunMapFront = 0u;
+  bool     m_hazeSunMapFrontValid = false;   // the front map is complete and may be read
+  uint32_t m_hazeSunMapPhase = 0u;           // the next interleave phase of the map being built; 0 starts one
+  uint32_t m_hazeSunMapFrames = 0u;          // frames per build (gx x gy) of the map being built
+  uint32_t m_hazeSunMapLastFrame = UINT32_MAX - 1u;
+  Vector3  m_hazeSunMapLastCamera {};        // camera position of the last map frame (velocity)
+  uint32_t m_hazeSunMapBuilds = 0u;          // completed builds (tests, logs)
+  // Compare mode's counters (HAZE_SUN_MAP_STATS_COUNT uints) and their readback ring.
+  Buffer   m_hazeSunMapStats;
+  Buffer   m_hazeSunMapStatsReadback[3];
+  bool     m_hazeSunMapStatsPending[3] = {};
+  uint64_t m_hazeSunMapStatsSum[HAZE_SUN_MAP_STATS_COUNT] = {};  // summed since the last log line
+  uint32_t m_hazeSunMapStatsSumFrames = 0u;
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;

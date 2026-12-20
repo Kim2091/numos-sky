@@ -23,6 +23,7 @@
 #include "numos/lib/ground_probe.h"
 #include "numos/lib/atmosphere_args.h"
 #include "numos/lib/haze_v3_binding_indices.h"
+#include "numos/lib/haze_v3_sun_map.h"
 #include "numos/log.h"
 #include "numos/renderer.h"
 #include "numos/seed.h"
@@ -49,7 +50,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 284 + 7 * kMaxMoons);
+  CHECK(infos.size() == 289 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -309,7 +310,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 50);
+  CHECK(passCount() == 52);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -656,6 +657,10 @@ static void testHazeSunShadow() {
     CHECK(count(PassId::haze_v3_sky_visibility) == 0);
     CHECK(count(PassId::aerial_perspective_froxel_filter_sky_upsample) == 0);
     CHECK(gpu.liveTextures("Haze v3 Sky").empty());
+    // No sun shadow map (hazeSunShadowMap 0, default): no map pass, no map variant, no map.
+    CHECK(count(PassId::haze_v3_sun_map) == 0);
+    CHECK(count(PassId::aerial_perspective_froxel_lighting_traced_sunmap) == 0);
+    CHECK(gpu.liveTextures("Haze v3 Sun Map").empty());
     CHECK((renderer.outputs().hazeFarSun != 0) == (shadows != 0));
     CHECK(renderer.outputs().args.hazeFarSunShadow == (shadows ? 1u : 0u));
     // The lit medium runs after the lighting pass of its frame.
@@ -824,7 +829,7 @@ static void testHazeSunLobe() {
 
 // One v3 haze frame on `gpu` with a scene TLAS (Scene Shadows default on), 64x32, a still camera.
 static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, uint32_t frame, uint32_t width = 64,
-                         uint32_t height = 32) {
+                         uint32_t height = 32, bool cut = false) {
   const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
   const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
   FrameInputs in;
@@ -842,8 +847,151 @@ static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, 
   in.renderWidth = width;
   in.renderHeight = height;
   in.opaqueTlas = 999;
+  in.cameraCut = in.cameraCut || cut;
   renderer.beginFrame(gpu, in);
   renderer.dispatchPostDepth(gpu, depth, 1e9f);
+}
+
+// The haze sun shadow map (WP4 4a, hazeSunShadowMap). Mode 1 builds it over hazeSunShadowMapFrames frames, one
+// interleave phase a frame (haze_v3_sun_map before the lighting pass); the lighting pass takes the plain traced
+// variant until a build is complete, then the _sunmap variant with the front map's args (valid, mode, lookups).
+// A camera cut drops the front map and restarts the build; mode 2 builds it only for grids of 2 M froxels or more;
+// mode 3 (compare) reads it with its counters on; back to 0 everything goes, without leaks.
+static void testHazeSunMap() {
+  auto count = [](const LifetimeGpu& gpu, size_t from, PassId p) {
+    return uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+  };
+  struct Case { int frames, resolution; uint32_t g, gx, gy, n; };
+  const Case cases[] = { { 8, 512, 8, 4, 2, 512 }, { 1, 1024, 1, 1, 1, 1024 }, { 3, 2048, 2, 2, 1, 2048 },
+                         { 16, 700, 16, 4, 4, 512 } };
+  for (const Case& c : cases) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeSunShadowMap = 1;
+    s.hazeSunShadowMapFrames = c.frames;
+    s.hazeSunShadowMapResolution = c.resolution;
+    s.hazeSunShadowMapSamples = 2;
+    s.hazeSunShadowMapRayMeters = c.frames == 8 ? 5.0f : 0.0f;  // 1 world unit per meter here
+    renderer.setSettings(s);
+    // Two builds, then a cut and one more build.
+    const uint32_t cutFrame = 2u * c.g + 2u;
+    const uint32_t last = cutFrame + c.g + 1u;
+    std::vector<int> usedMap;
+    for (uint32_t f = 1; f <= last; ++f) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, f, 64, 32, f == cutFrame);
+      CHECK(count(gpu, before, PassId::haze_v3_sun_map) == 1u);
+      const uint32_t mapped = count(gpu, before, PassId::aerial_perspective_froxel_lighting_traced_sunmap);
+      const uint32_t traced = count(gpu, before, PassId::aerial_perspective_froxel_lighting_traced);
+      CHECK(mapped + traced == 1u);
+      usedMap.push_back(int(mapped));
+      // The map pass runs before the lighting pass of its frame.
+      const auto mapPass = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_sun_map));
+      const auto lighting = std::find_if(gpu.passes.begin() + before, gpu.passes.end(), [](uint32_t p) {
+        return p == uint32_t(PassId::aerial_perspective_froxel_lighting_traced)
+            || p == uint32_t(PassId::aerial_perspective_froxel_lighting_traced_sunmap);
+      });
+      CHECK(mapPass < lighting);
+    }
+    // The first build completes on frame g (read that frame); after the cut the next one g frames later.
+    for (uint32_t f = 1; f <= last; ++f) {
+      const bool expect = (f >= c.g && f < cutFrame) || f >= cutFrame + c.g - 1u;
+      CHECK(usedMap[f - 1u] == (expect ? 1 : 0));
+    }
+    // The build phases: 0..g-1 over the interleave, restarted by the cut.
+    const std::vector<HazeSunMapArgs> built = gpu.bound<HazeSunMapArgs>(PassId::haze_v3_sun_map, HAZE_SUN_MAP_ARGS);
+    CHECK(built.size() == last);
+    for (uint32_t i = 0; i < built.size(); ++i) {
+      const uint32_t f = i + 1u;
+      const uint32_t phase = f < cutFrame ? (f - 1u) % c.g : (f - cutFrame) % c.g;
+      const HazeSunMapArgs& a = built[i];
+      CHECK(a.build.x == phase % c.gx && a.build.y == phase / c.gx && a.build.z == c.gx && a.build.w == c.gy);
+      CHECK(a.resolution == float(c.n) && a.cascadeCount == 4.0f && a.flags.x == 0u);
+      // Nested cascades, 4x apart up to the outer one; the plane above the froxel range, the depth range below it.
+      CHECK(a.cascade[1].z > 3.9f * a.cascade[0].z && a.cascade[1].z < 4.1f * a.cascade[0].z);
+      CHECK(a.cascade[3].z > a.cascade[2].z && std::fabs(a.cascade[0].z * a.cascade[0].w - 1.0f) < 1e-4f);
+      CHECK(a.planeOffset > 0.0f && a.depthRange > 2.0f * a.planeOffset * 0.95f);
+      CHECK(std::fabs(a.sunDirection.x * a.basisU.x + a.sunDirection.y * a.basisU.y + a.sunDirection.z * a.basisU.z) < 1e-4f);
+      CHECK(std::fabs(a.basisU.x * a.basisV.x + a.basisU.y * a.basisV.y + a.basisU.z * a.basisV.z) < 1e-4f);
+    }
+    const std::vector<HazeSunMapArgs> read = gpu.bound<HazeSunMapArgs>(
+      PassId::aerial_perspective_froxel_lighting_traced_sunmap, AP_LIGHTING_SUN_MAP_ARGS);
+    CHECK(!read.empty());
+    for (const HazeSunMapArgs& a : read) {
+      CHECK(a.flags.x == 1u && a.flags.y == 1u && a.flags.z == 2u && a.flags.w == 0u);
+      CHECK(std::fabs(a.limits.x - (c.frames == 8 ? 5.0f : 0.0f)) < 1e-3f);
+    }
+    const std::vector<TextureDesc> maps = gpu.liveTextures("Haze v3 Sun Map");
+    CHECK(maps.size() == 2);
+    for (const TextureDesc& d : maps) {
+      CHECK(d.type == TextureType::Tex2DArray && d.format == Format::R32Float);
+      CHECK(d.width == c.n && d.height == c.n && d.depth == 4u);
+    }
+
+    // Compare mode: the map is read with its counters on.
+    s.hazeSunShadowMap = 3;
+    renderer.setSettings(s);
+    for (uint32_t f = last + 1u; f <= last + 2u * c.g; ++f) {
+      runHazeFrame(gpu, renderer, depth, f);
+    }
+    const std::vector<HazeSunMapArgs> compared = gpu.bound<HazeSunMapArgs>(
+      PassId::aerial_perspective_froxel_lighting_traced_sunmap, AP_LIGHTING_SUN_MAP_ARGS);
+    CHECK(compared.size() > read.size() && compared.back().flags.y == 3u && compared.back().flags.w == 1u);
+
+    // Off again: no map pass, the plain traced variant, the map and its counters released.
+    s.hazeSunShadowMap = 0;
+    renderer.setSettings(s);
+    const size_t before = gpu.passes.size();
+    const uint32_t offFrame = last + 2u * c.g + 1u;
+    runHazeFrame(gpu, renderer, depth, offFrame);
+    CHECK(count(gpu, before, PassId::haze_v3_sun_map) == 0u);
+    CHECK(count(gpu, before, PassId::aerial_perspective_froxel_lighting_traced_sunmap) == 0u);
+    CHECK(count(gpu, before, PassId::aerial_perspective_froxel_lighting_traced) == 1u);
+    CHECK(gpu.liveTextures("Haze v3 Sun Map").empty());
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+
+  // Mode 2: only from 2 M froxels (64x32 at 8 px is far below; 1920x1080 at 4 px / 64 slices = 480x270x64 = 8.3 M).
+  for (int big = 0; big <= 1; ++big) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeSunShadowMap = 2;
+    s.aerialPerspectiveFroxelSizePixels = big ? 4 : 8;
+    s.aerialPerspectiveFroxelDepthSlices = 64;
+    renderer.setSettings(s);
+    for (uint32_t f = 1; f <= 3; ++f) {
+      runHazeFrame(gpu, renderer, depth, f, big ? 1920u : 64u, big ? 1080u : 32u);
+    }
+    CHECK(count(gpu, 0, PassId::haze_v3_sun_map) == (big ? 3u : 0u));
+    CHECK(gpu.liveTextures("Haze v3 Sun Map").size() == (big ? 2u : 0u));
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+
+  // Without Scene Shadows nothing is built.
+  {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeSunShadowMap = 1;
+    s.aerialPerspectiveSceneShadow = false;
+    renderer.setSettings(s);
+    for (uint32_t f = 1; f <= 3; ++f) {
+      runHazeFrame(gpu, renderer, depth, f);
+    }
+    CHECK(count(gpu, 0, PassId::haze_v3_sun_map) == 0u && gpu.liveTextures("Haze v3 Sun Map").empty());
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
 }
 
 // hazeFarSunInterval (WP4 4c). At 1 (default) the far-sun pass is today's haze_v3_far_sun and the interval variant
@@ -2668,6 +2816,7 @@ int main(int argc, char** argv) {
   testHazeSunShadow();
   testHazeFarSunInterval();
   testHazeSkyCells();
+  testHazeSunMap();
   testHazeLocalShadow();
   testHazePackedLayout();
   testFroxelGridOptions();

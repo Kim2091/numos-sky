@@ -58,6 +58,12 @@
 #define HAZE_SKY_VIS_HISTORY_TILE_DEPTH      9
 #define HAZE_SKY_VIS_PARAMS                  10
 
+// haze_v3_sun_map: the sun shadow map's depths along the sun (rtx.atmosphere.hazeSunShadowMap; lib/haze_v3_sun_map.h),
+// one interleave phase of the map being built per frame.
+#define HAZE_SUN_MAP_ARGS                    0
+#define HAZE_SUN_MAP_ACCELERATION_STRUCTURE  1
+#define HAZE_SUN_MAP_OUTPUT                  2
+
 // haze_v3_integrate: cumulative in-scatter and optical-depth residual per column.
 #define HAZE_INTEGRATE_ATMOSPHERE_ARGS   0
 #define HAZE_INTEGRATE_CAMERA            1
