@@ -1,6 +1,11 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
+//!variant haze_v3_far_sun.comp
+//!variant haze_v3_far_sun_interval.comp
+//!>       HAZE_FAR_SUN_INTERVAL
+//!end-variants
+
 // Haze v3: the sun's visibility of the air past the froxel range (lib/haze_v3.slangh, "The sun's
 // visibility past the froxel range"; docs/aerial-perspective-v2.md, Haze v3).
 //
@@ -12,6 +17,12 @@
 //
 // No history: the points are fixed in the column, so a still view gives the same answer every frame, and
 // the far air is smooth enough at the froxel grid's resolution.
+//
+// HAZE_FAR_SUN_INTERVAL (rtx.atmosphere.hazeFarSunInterval above 1): the rays are spread over interval x interval
+// frames. Each frame only the columns of one phase of an interval x interval pattern trace; the others keep what
+// they wrote last (the volume persists, and its readers are unchanged). A column traces at once, whatever its
+// phase, when the host says the volume holds nothing usable (a new volume, a camera cut, a frame without this
+// pass), and when its deepest surface moved by more than the readers' depth tolerance: new air in the column.
 
 #include "numos/lib/haze_v3.slangh"
 #include "numos/lib/haze_v3_binding_indices.h"
@@ -36,6 +47,19 @@ RaytracingAccelerationStructure sceneTlas;
 // RGBA16F, (froxel columns X, Y, kHazeFarSunSamples + 1): see lib/haze_v3.slangh for the channels.
 layout(binding = HAZE_FAR_SUN_OUTPUT, rgba16f)
 RWTexture3D<float4> farSunOutput;
+
+#if defined(HAZE_FAR_SUN_INTERVAL)
+// Renderer::Impl::dispatchHazeFarSun.
+struct HazeFarSunParams {
+  uint interval;  // 2..4: columns per side of the pattern
+  uint phase;     // this frame's phase, 0 .. interval^2 - 1
+  uint traceAll;  // 1: the volume holds nothing usable, every column traces
+  uint pad;
+};
+
+layout(binding = HAZE_FAR_SUN_PARAMS)
+ConstantBuffer<HazeFarSunParams> farSunParams;
+#endif
 
 // As the froxel lighting pass's sun ray (apOccluded): OBJECT_MASK_OPAQUE takes alpha-tested geometry with the
 // solid world, FORCE_OPAQUE keeps clip-planed instances occluding, and the first hit ends the search.
@@ -101,6 +125,19 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
 
+#if defined(HAZE_FAR_SUN_INTERVAL)
+  {
+    const HazeFarSunParams p = farSunParams;
+    const uint n = max(p.interval, 1u);
+    const bool phaseTurn = (column.x % n) + n * (column.y % n) == p.phase;
+    // The deepest surface this column stored when it last traced (b of any slice), against today's.
+    const float storedDepth = farSunOutput[uint3(column, 0u)].b;
+    const bool moved = abs(log(max(storedDepth, 1e-3f) / max(depthOut, 1e-3f))) > log(kHazeFarSunDepthTolerance);
+    if (p.traceAll == 0u && !phaseTurn && !moved) {
+      return;
+    }
+  }
+#endif
   const vec3 rayVector = apFroxelRayVector(pixel / vec2(size), atmosphereCamera);
   const vec3 sunDirWorld = normalize(atmosphereYUpToWorld(sunDirYUp, args.isZUp != 0u, args.flipUpAxis != 0u));
   float sum = 0.0f;

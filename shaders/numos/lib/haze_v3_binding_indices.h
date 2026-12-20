@@ -37,6 +37,8 @@
 #define HAZE_FAR_SUN_SURFACE_ARGS            3
 #define HAZE_FAR_SUN_ACCELERATION_STRUCTURE  4
 #define HAZE_FAR_SUN_OUTPUT                  5
+// haze_v3_far_sun_interval only (rtx.atmosphere.hazeFarSunInterval): the phase of this frame's columns.
+#define HAZE_FAR_SUN_PARAMS                  6
 // Samples per column, at forward distances from the froxel range to HAZE_FAR_SUN_SPAN times it, evenly in
 // log distance. The volume holds one more slice: the column's mean past the last boundary.
 #define HAZE_FAR_SUN_SAMPLES                 16

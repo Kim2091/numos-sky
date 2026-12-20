@@ -49,7 +49,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 273 + 7 * kMaxMoons);
+  CHECK(infos.size() == 278 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -309,7 +309,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 47);
+  CHECK(passCount() == 48);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -333,12 +333,30 @@ public:
   AtmosphereArgs litArgs {};         // the atmosphere args the last haze_v3_lit_medium bound
   uint32_t filterArgs[8] = {};       // the args the last aerial_perspective_froxel_filter bound
   std::vector<std::vector<char>> constants;  // every constants upload, at offset index x 256
+  std::vector<std::vector<uint32_t>> farSunParams;  // what each haze_v3_far_sun_interval bound at HAZE_FAR_SUN_PARAMS
+  std::unordered_map<GpuHandle, TextureDesc> textures;  // every texture created, by handle (debugName copied below)
+  std::unordered_map<GpuHandle, std::string> textureNames;
   static constexpr GpuHandle kRing = 1;  // the host's constant ring, not NUMOS's to destroy
 
   bool known(GpuHandle h) const { return h == 0 || h == kRing || live.count(h) != 0; }
   GpuHandle make() { ++created; live.insert(m_next); return m_next++; }
+  // The live textures whose debug name starts with `prefix`.
+  std::vector<TextureDesc> liveTextures(const std::string& prefix) const {
+    std::vector<TextureDesc> out;
+    for (const auto& [h, name] : textureNames) {
+      if (live.count(h) != 0 && name.rfind(prefix, 0) == 0) {
+        out.push_back(textures.at(h));
+      }
+    }
+    return out;
+  }
 
-  GpuHandle createTexture(const TextureDesc&) override { return make(); }
+  GpuHandle createTexture(const TextureDesc& d) override {
+    const GpuHandle h = make();
+    textures[h] = d;
+    textureNames[h] = d.debugName ? d.debugName : "";
+    return h;
+  }
   GpuHandle createBuffer(const BufferDesc&) override { return make(); }
   GpuHandle createSampler(const SamplerDesc&) override { return make(); }
   void destroy(GpuHandle h) override { CHECK(h != 0 && live.erase(h) == 1); }
@@ -373,6 +391,12 @@ public:
         if (d.pass == uint32_t(PassId::aerial_perspective_froxel_filter) && b.slot == AP_FILTER_ARGS
             && c.size() >= sizeof(filterArgs)) {
           std::memcpy(filterArgs, c.data(), sizeof(filterArgs));
+        }
+        if (d.pass == uint32_t(PassId::haze_v3_far_sun_interval) && b.slot == HAZE_FAR_SUN_PARAMS
+            && c.size() >= 4 * sizeof(uint32_t)) {
+          std::vector<uint32_t> p(4);
+          std::memcpy(p.data(), c.data(), 4 * sizeof(uint32_t));
+          farSunParams.push_back(p);
         }
       }
     }
@@ -561,6 +585,7 @@ static void testHazeSunShadow() {
     // The far field past the froxel range takes the scene's sun shadow from haze_v3_far_sun, published with
     // its flag only on frames that wrote it.
     CHECK(count(PassId::haze_v3_far_sun) == (shadows ? 4 : 0));
+    CHECK(count(PassId::haze_v3_far_sun_interval) == 0);  // hazeFarSunInterval 1 (default): today's pass only
     CHECK((renderer.outputs().hazeFarSun != 0) == (shadows != 0));
     CHECK(renderer.outputs().args.hazeFarSunShadow == (shadows ? 1u : 0u));
     // The lit medium runs after the lighting pass of its frame.
@@ -570,6 +595,71 @@ static void testHazeSunShadow() {
                                     uint32_t(PassId::aerial_perspective_froxel_lighting_traced));
       CHECK(traced < lit);
     }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
+  }
+}
+
+// One v3 haze frame on `gpu` with a scene TLAS (Scene Shadows default on), 64x32, a still camera.
+static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, uint32_t frame, uint32_t width = 64,
+                         uint32_t height = 32) {
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  FrameInputs in;
+  in.frameIndex = frame;
+  in.deltaSeconds = 1.0f / 60.0f;
+  in.cameraCut = frame == 1;
+  in.lastCameraCutFrame = 1;
+  in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, width, height, 0.1f, false);
+  in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+  in.cameraPositionGame = in.cameraPosition;
+  in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+  std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+  std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+  in.hostUnitsPerMeter = 1.0f;
+  in.renderWidth = width;
+  in.renderHeight = height;
+  in.opaqueTlas = 999;
+  renderer.beginFrame(gpu, in);
+  renderer.dispatchPostDepth(gpu, depth, 1e9f);
+}
+
+// hazeFarSunInterval (WP4 4c). At 1 (default) the far-sun pass is today's haze_v3_far_sun and the interval variant
+// never runs. Above 1 every frame runs haze_v3_far_sun_interval with the frame's phase of the interval x interval
+// pattern; the first frame, and the frame after a gap, trace every column.
+static void testHazeFarSunInterval() {
+  for (int interval = 1; interval <= 3; ++interval) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeFarSunInterval = interval;
+    renderer.setSettings(s);
+    const uint32_t frames[] = { 1, 2, 3, 4, 5, 6, 8, 9 };  // 7 skipped: a gap
+    for (uint32_t f : frames) {
+      runHazeFrame(gpu, renderer, depth, f);
+    }
+    auto count = [&](PassId p) { return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p)); };
+    const uint32_t n = uint32_t(interval);
+    CHECK(count(PassId::haze_v3_far_sun) == (n == 1 ? 8 : 0));
+    CHECK(count(PassId::haze_v3_far_sun_interval) == (n == 1 ? 0 : 8));
+    CHECK(renderer.outputs().hazeFarSun != 0 && renderer.outputs().args.hazeFarSunShadow == 1u);
+    if (n > 1) {
+      CHECK(gpu.farSunParams.size() == 8);
+      for (size_t i = 0; i < gpu.farSunParams.size() && i < 8; ++i) {
+        const std::vector<uint32_t>& p = gpu.farSunParams[i];
+        CHECK(p[0] == n);
+        CHECK(p[1] == frames[i] % (n * n));
+        // Frame 1 (new volume, history reset) and frame 8 (after the gap) trace everything.
+        CHECK(p[2] == ((frames[i] == 1 || frames[i] == 8) ? 1u : 0u));
+      }
+    } else {
+      CHECK(gpu.farSunParams.empty());
+    }
+    // One far-sun volume whatever the interval: (columns, rows, samples + 1).
+    const std::vector<TextureDesc> farSun = gpu.liveTextures("Haze v3 Far Sun");
+    CHECK(farSun.size() == 1 && farSun[0].depth == HAZE_FAR_SUN_SAMPLES + 1u);
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
@@ -2267,6 +2357,7 @@ int main(int argc, char** argv) {
   testGpuLifetime();
   testHazeNoTlas();
   testHazeSunShadow();
+  testHazeFarSunInterval();
   testHazeLocalShadow();
   testHazeOpenness();
   testHazeHostFog();

@@ -342,6 +342,16 @@ One participating medium, evaluated identically by both volumes:
       (aux A), edge-aware like the sky's, and the lit medium then reads it from that copy. This takes the
       stair steps off shaft edges with large froxels, and the shafts get softer. The hidden depth's reach
       grows with it.
+    **Fewer froxel rays** (2026-12-20, WP4 of the haze optimization plan; every option off by default, so
+    the default picture and passes are unchanged).
+    * `hazeFarSunInterval` (1 by default, up to 4): `haze_v3_far_sun_interval` spreads the far-sun rays over
+      interval x interval frames. Each frame the columns of one phase of the pattern trace (column x mod n +
+      n (y mod n) = frame mod n^2); the others keep what they wrote last frame, and the volume and its readers
+      (`hazeFarSunVisibility`) are unchanged. Every column traces when the volume holds nothing usable (new
+      volume, history reset, camera cut, or a frame without the pass), and a column traces out of turn when its
+      deepest surface moved by more than the readers' depth tolerance (`kHazeFarSunDepthTolerance`): new air
+      in the column. At 2 the pass traces a quarter of its rays; the far-air shadows follow a moving sun or
+      camera up to n^2 - 1 frames late. At 1 the pass is today's `haze_v3_far_sun`, byte for byte.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.

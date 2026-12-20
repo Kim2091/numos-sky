@@ -357,6 +357,8 @@ struct Renderer::Impl {
   // dispatchPostDepth wrote it (FrameOutputs::hazeFarSun, AtmosphereArgs::hazeFarSunShadow).
   Texture  m_hazeFarSun;
   bool     m_hazeFarSunValid = false;
+  // Frame index of the last far-sun dispatch: with hazeFarSunInterval above 1 a gap makes every column trace.
+  uint32_t m_hazeFarSunLastFrame = UINT32_MAX - 1u;
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;

@@ -2859,10 +2859,17 @@ void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid
 void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]) {
   const ApGrid grid = m_apNearGrid;
   const Texture& t = m_hazeFarSun;
+  bool created = false;
   if (!(t.isValid() && t.desc.width == grid.x && t.desc.height == grid.y)) {
     replaceTexture(rec, m_hazeFarSun, createTexture(rec, "Haze v3 Far Sun", TextureType::Tex3D,
       Format::RGBA16Float, grid.x, grid.y, HAZE_FAR_SUN_SAMPLES + 1u, 1));
+    created = true;
   }
+  // hazeFarSunInterval above 1: one phase of an interval x interval column pattern traces per frame, the rest keep
+  // last frame's values (haze_v3_far_sun_interval). Every column traces when the volume holds nothing usable.
+  const uint32_t interval = static_cast<uint32_t>(std::clamp(m_settings.hazeFarSunInterval, 1, 4));
+  const bool traceAll = created || m_apNearArgs.apHistoryReset != 0u || m_hazeFarSunLastFrame + 1u != m_apNearFrame;
+  m_hazeFarSunLastFrame = m_apNearFrame;
   GpuZone inner(rec.gpu(), "Haze v3 Far Sun");
   rec.bindConstants(HAZE_FAR_SUN_ATMOSPHERE_ARGS, &m_apNearArgs, sizeof(AtmosphereArgs));
   rec.bindConstants(HAZE_FAR_SUN_CAMERA, &m_inputs.camera, sizeof(Camera));
@@ -2870,7 +2877,14 @@ void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, cons
   rec.bindConstants(HAZE_FAR_SUN_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
   rec.bindAccelerationStructure(HAZE_FAR_SUN_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
   rec.bindTexture(HAZE_FAR_SUN_OUTPUT, m_hazeFarSun);
-  rec.setPass(PassId::haze_v3_far_sun);
+  if (interval > 1u) {
+    // HazeFarSunParams (haze_v3_far_sun.comp.slang).
+    const uint32_t params[4] = { interval, m_apNearFrame % (interval * interval), traceAll ? 1u : 0u, 0u };
+    rec.bindConstants(HAZE_FAR_SUN_PARAMS, params, sizeof(params));
+    rec.setPass(PassId::haze_v3_far_sun_interval);
+  } else {
+    rec.setPass(PassId::haze_v3_far_sun);
+  }
   rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
   rec.barrier();
   m_hazeFarSunValid = true;
