@@ -18,6 +18,7 @@
 //                [--sun-speed deg/s] (sun elevation changes by this much per second of 60 fps frames)
 //                [--lens MAG[,RADIUS]] (a magnifier on the view axis, eyepiece radius in metres)
 //                [--interactive]     (window, free camera and settings UI; needs NUMOS_BUILD_VIEWER_UI)
+//                [--occluders]       (headless: a test scene in a TLAS, so the traced passes run; test_occluders.h)
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,7 @@
 #include "numos/settings.h"
 #include "numos/weather.h"
 #include "numos_vulkan.h"
+#include "test_occluders.h"
 #include "viewer_shared.h"
 #if NUMOS_VIEWER_UI
 #include "app.h"
@@ -134,6 +136,23 @@ int main(int argc, char** argv) try {
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
   dci.pEnabledFeatures = &features;
+  // --occluders: acceleration structures and ray queries, for the traced passes.
+  VkPhysicalDeviceVulkan12Features features12 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
+  VkPhysicalDeviceRayQueryFeaturesKHR rqFeatures { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+  if (opt.occluders) {
+    if (!testOccludersSupported(pd)) {
+      throw std::runtime_error("--occluders: the GPU has no ray query support");
+    }
+    features12.bufferDeviceAddress = VK_TRUE;
+    asFeatures.accelerationStructure = VK_TRUE;
+    rqFeatures.rayQuery = VK_TRUE;
+    features12.pNext = &asFeatures;
+    asFeatures.pNext = &rqFeatures;
+    dci.pNext = &features12;
+    dci.enabledExtensionCount = uint32_t(testOccluderExtensions().size());
+    dci.ppEnabledExtensionNames = testOccluderExtensions().data();
+  }
   VkDevice device;
   check(vkCreateDevice(pd, &dci, nullptr, &device), "vkCreateDevice");
   VkQueue queue;
@@ -158,8 +177,14 @@ int main(int argc, char** argv) try {
     check(vkCreateFence(device, &fci, nullptr, &f), "vkCreateFence");
   }
 
+  TestOccluders occluders;
+  if (opt.occluders) {
+    occluders = buildTestOccluders(pd, device, queue, pool);
+  }
+
   {
     vulkan::VulkanGpuCreateInfo gci;
+    gci.rayQuerySupported = opt.occluders;
     gci.physicalDevice = pd;
     gci.device = device;
     gci.spirvDirectory = opt.root + "/build/spirv";
@@ -331,6 +356,7 @@ int main(int argc, char** argv) try {
       in.weather = useWeather ? &blender.current() : nullptr;
       in.renderWidth = opt.width;
       in.renderHeight = opt.height;
+      in.opaqueTlas = opt.occluders ? reinterpret_cast<GpuHandle>(occluders.tlas) : 0;
       in.localLights = opt.lights.empty() ? nullptr : opt.lights.data();
       in.localLightCount = uint32_t(opt.lights.size());
       in.lightningStrike = std::find(opt.lightningAt.begin(), opt.lightningAt.end(), frame) != opt.lightningAt.end();
@@ -509,6 +535,7 @@ int main(int argc, char** argv) try {
     renderer.releaseGpuResources(gpu);
   }
 
+  destroyTestOccluders(device, occluders);
   for (VkFence f : fences) vkDestroyFence(device, f, nullptr);
   vkDestroyCommandPool(device, pool, nullptr);
   vkDestroyDevice(device, nullptr);

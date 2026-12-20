@@ -73,6 +73,7 @@ struct Options {
   bool printSeed = false;      // --print-seed
   float sunSpeed = 0.0f;       // --sun-speed: degrees of sun elevation per second (fast time cycles)
   bool interactive = false;    // --interactive: open the window (app_main.cpp) instead of rendering headless
+  bool occluders = false;      // --occluders: a test scene in a TLAS for the traced passes (test_occluders.h)
 };
 
 Options parse(int argc, char** argv);

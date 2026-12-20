@@ -112,6 +112,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--print-seed") o.printSeed = true;
     else if (a == "--sequence-every") o.sequenceEvery = std::max(1u, uint32_t(std::stoul(next())));
     else if (a == "--interactive") o.interactive = true;
+    else if (a == "--occluders") o.occluders = true;
     else if (a == "--lens") {
       const std::string v = next();
       if (std::sscanf(v.c_str(), "%f,%f", &o.lensMagnification, &o.lensRadius) < 1 || !(o.lensMagnification > 0.0f)) {
