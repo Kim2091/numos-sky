@@ -564,6 +564,75 @@ One participating medium, evaluated identically by both volumes:
       does not change; the bake takes 0.2 ms once. Of what is left, about 0.8 ms (4 / 256, town) is the three fetches
       and 0.35 ms the taps and the threshold (a probe with no noise at all). 128^3 R16F with a 16-cell period ran as
       fast; 256^3 R16F a little slower than R8.
+    * `hazeCloudFogShortcut` (off by default): the cloud fog shortcut of the table form (below, `hazeFogLightTable`)
+      with the table off. In a host shader built with `ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT`
+      (`FrameOutputs::hazeCloudFogShortcut`, true while the option is on, haze v3 runs and no test medium is set), a
+      climbing ray's cloud whose fog past it is under 1e-4 of the fog's optical depth past the range
+      (`numosHazeFogCloudTakesSkyFog`) takes the sky's fog (`numosHazeSkyFog`, cached per pixel) instead of its own far
+      fog up to the cloud. Without the define the composite compiles exactly as before (SPIR-V byte-identical, the
+      viewer's 10-scene A/B identical plain and with `--haze-composite`). Measured with `hazeSkyFogLutCheck` (below) on
+      a 320 x 180 grid of the screen's rays at 6 depths of the cloud layer, 8 presets (Clear, FO4 Clear 15 m, Haze,
+      Fog, FO4 Fog, rolling fog, Rad Storm, Glowing Sea), sun -5 to 60 degrees, camera -50 m to 2 km and 5 / 10 km,
+      5 views each (2026-12-21): with the clouds' voxel shadows off the pixel (the fog plus its transmittance over the
+      clear sky behind) changes by at most 0.045 %, the transmittance by 5e-5 (absolute). With live cloud shadows the
+      two far fogs differ by up to 30 % of the frame's largest fog in places (Fog, 2 m, sun 15), but that is the full
+      model's own spread, not the shortcut's: past the cloud there is no fog, yet `hazeFarFog`'s cloud shadow over a
+      stretch (`hazeFarCloudSpan`) is the difference of two running means read from the far LUT in 16 bits, divided by
+      the stretch's weight, and it changes with the end distance where the stretch weighs little. The table form
+      ships with the same behaviour. Pictures (15 scenes, 960 x 540, fog light table off): at most 0.09 % per pixel,
+      one 8-bit step on single pixels.
+    * `hazeSkyFogLut` (off by default) and `hazeSkyFogLutSize` (512): the sky fog LUT. `haze_v3_sky_fog_lut` (zone
+      "Haze v3 Sky Fog LUT", at the end of `computeLuts`) writes `numosHazeSkyFog` (the full model, table off) for
+      this frame's camera once per direction of a grid into an RGBA32F texture (lib/haze_v3_sky_fog_lut.h): H
+      elevations (`hazeSkyFogLutSize`) by H / 2 azimuths, 4 blocks; 258 x 2048 texels (8.5 MB) at the default. The
+      composite's sky pixels (`numosEvaluateHaze`) and the clouds' fog (`numosHazeFogCloud`, where the near field
+      ends at the range) read it in a host shader built with `ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE`
+      (`AtmosphereHazeSkyFogLut`, `FrameOutputs::hazeSkyFogLut`; a texture under 3 x 6 texels is a stand-in and the
+      reader works the fog out as before). Each texel starts its fog where the composite does: the froxel range over
+      the direction's cosine to the camera's axis, or the ground level where it comes first. What it keeps, and why:
+      - The far fog (to the ground level or the end of the fog) and the fog along the ground level apart, each over
+        its own opacity; the reader takes both transmittances in closed form and multiplies the phase toward the sun
+        (and the level direction's) back in per pixel, so the sun's glow stays exact. Over the total opacity instead,
+        the far fog's share changes faster across directions than a LUT holds where the near field's end cuts a thin
+        fog layer.
+      - Where the near field reaches the ground level the far fog has no length; the texel keeps its limit (the far
+        fog over the last 1 % before the ground level) so a read beside it does not lose half the light.
+      - The upper half's rows go from the horizon up with power-2 spacing, the lower half's evenly in the log of the
+        descent (the distance to the ground level), from where a ray first comes down to the ground level within
+        `kHazeInfiniteKm`. Between that and the horizon (0.06 degrees from 2 km up) a ray dives into the fog without
+        reaching the ground level and the full model steps; those pixels keep the per-pixel path.
+      - log2 of the values: across directions they change mostly exponentially (the light with the height where the
+        fog starts, the air's transmittance with the distance).
+      - The error is in elevation: 256 x 512 is as close as 1024 x 512; 128 azimuths start to show.
+      Not built (the full path everywhere) in legacy haze, the test media, interiors, without the far field or the
+      AP, under a host sky override, and for several scattering orders without diffusion. NUMOS publishes it only
+      when the frame's args match the ones the LUT pass used (`cloudScreenInterleave`, which settles after the first
+      frame and never feeds the fog, aside).
+      Measured against the per-pixel full path with `hazeSkyFogLutCheck` (a test: the same grid and sweep as the
+      shortcut; the error over the pixel, the fog plus its transmittance over the clear sky behind), clouds' voxel
+      shadows off, 2026-12-21: at most 0.49 % everywhere except one case, 828 of 55 M samples: Rad Storm and Glowing
+      Sea, camera 2 km up, sun -5 and 0 degrees, up to 5.2 % of a very dark pixel (0.1 % of the frame's brightest
+      fog), on a band about 0.9 degrees under the horizon (131 km to the ground level). The error there does not fall
+      steadily with the LUT's size (3.5 % at 256, 5.2 % at 512, 2.2 % at 1024, 0.9 % at 2048), so it is a step in
+      the full model the LUT blurs over a row, most likely where the far fog's points leave the planet's shadow at
+      twilight. 5 and 10 km: at most 0.49 %. With live cloud shadows the full model's own spread (above) dominates:
+      up to 400 % of a dark pixel and 9 % of the frame's largest fog (Fog / Glowing Sea, 2 km up, sun 5); the LUT
+      cannot follow a quantity that changes from one direction to the next, and the pictures show it as speckles
+      where the reference is noisy. Pictures (15 scenes, cloud shadows live): at most 0.09 % per pixel and one
+      8-bit step in most scenes; Haze (sun 8, and 20 without ground) up to 2.4 % on 0.2 % of the pixels (a grainy
+      pattern of the reference's cloud shadow in the sky around the sun, 2 steps); Fog from 2 km up 19 % on 0.04 %
+      of the pixels (speckles at the far edges of the cloud deck, up to 16 steps). Before these changes (W x W/2,
+      3 blocks over the total opacity, linear values, power-2 rows on both halves) it missed by up to 42 % (FO4
+      Clear, 2 km) and 5 % (Fog, -50 m) with shadows off.
+      Timing, viewer, 1920 x 1080, RTX 5080, `--occluders-town --haze-composite --composite-repeat 16`, the planned FO4
+      haze options, median of 5 interleaved rounds (2026-12-21; the GPU was busy with other work throughout, so the
+      numbers are rough), composite ms per run, off -> shortcut / LUT / both:
+      Fog, sky view, table off 4.93 -> 4.20 / 2.58 / 1.88; table on 2.96 -> 2.97 / 1.99 / 1.88;
+      Fog, ground view, table off 4.12 -> 3.21 / 2.52 / 1.92; table on 2.66 -> 2.52 / 1.96 / 1.81;
+      Haze, sky view, table off 5.26 -> 5.04 / 2.53 / 2.51; table on 3.48 -> 3.52 / 2.09 / 2.08;
+      Haze, ground view, table off 3.90 -> 4.10 / 2.30 / 2.30; table on 2.98 -> 2.92 / 2.01 / 2.02;
+      Clear (no fog): 1.57-1.80 either way, within the noise (+0.2 to -0.14). The LUT pass takes 0.09-0.10 ms at 512
+      (0.016 ms in Clear, whose fog is empty). The shortcut does nothing with the table on (the table form has it).
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
@@ -846,6 +915,14 @@ map covering ~100 km) would drop in here unchanged.
   `Texture3D<float> AtmosphereHazeRollNoise` and defines `ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE` (with
   `ATMOSPHERE_AVAILABLE` and the repeating `AtmosphereCloudNoise3DSampler`) gets the same wisps in the per-pixel lamp
   glow as in the froxels while `args.hazeRollNoise` is 1; without the define the helpers compile exactly as before.
+* Cloud fog shortcut (`hazeCloudFogShortcut`): a host that defines `ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT` in a second
+  build of its cloud composite and runs that build while `FrameOutputs::hazeCloudFogShortcut` is true gets the
+  shortcut with the fog light table off.
+* Sky fog LUT (`hazeSkyFogLut`): a host that binds `FrameOutputs::hazeSkyFogLut` as `Texture2D<float4>
+  AtmosphereHazeSkyFogLut` and defines `ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE` (with `ATMOSPHERE_AVAILABLE`) in the
+  shaders that call `numosEvaluateHaze` / `numosApplyHaze` or `numosApplyCloudComposite` reads the sky's fog from it;
+  while the handle is 0 bind a 1 x 1 stand-in (the readers then work it out as before) or run a build without the
+  define. It is read with the AP sampler (linear, clamped).
 * `numosHazeFogLightTableActive(args)`: true when the v3 haze helpers (`numosHazeSegment`, `numosHazeFarFog`,
   `numosHazeSkyFog`) read the fog light table this frame (the host bound `AtmosphereFogLightTable` and defined
   `ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE`, and `hazeFogLightTable` is on). A host that thins the haze on secondary

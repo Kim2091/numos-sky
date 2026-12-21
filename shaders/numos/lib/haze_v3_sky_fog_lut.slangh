@@ -1,0 +1,121 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Haze v3 sky fog LUT (rtx.atmosphere.hazeSkyFogLut): directions, coordinates and the read. Layout and contents:
+// lib/haze_v3_sky_fog_lut.h. Needs lib/haze_v3.slangh.
+
+#include "numos/lib/haze_v3_sky_fog_lut.h"
+
+// The LUT's azimuth count W and elevation count H from its texture's size ((W + 2) x 3 H).
+uint2 hazeSkyFogLutSize(uint width, uint height) {
+  return uint2(width - 2u, height / HAZE_SKY_FOG_LUT_BLOCKS);
+}
+
+// The lower half's rows go by the steepness of the descent q = -dirYUp.y, evenly in log q from where a ray starts to
+// come down to the ground level within kHazeInfiniteKm (hazeGroundLevelKm; just under the horizon, 0.06 degrees from
+// 2 km up) to the nadir, so evenly in the log of the distance to the ground level: the air in front of the fog along
+// the ground thins its light with that distance. Never under 1e-5 (a camera at the ground level). The fog steps there
+// and at the horizon: a ray between them dives into the fog without reaching the ground level, so the LUT leaves that
+// sliver out (hazeSkyFogLutCovers) and a read never blends across either step. The upper half's rows go from the
+// horizon up with HAZE_SKY_FOG_LUT_POWER spacing.
+float hazeSkyFogLutLowestDescent(AtmosphereArgs args) {
+  return max(max(args.apCameraAltitudeKm, 0.0f) / kHazeInfiniteKm, 1e-5f) * 1.001f;
+}
+
+// Whether dirYUp comes down to the ground level (the LUT's lower half), as hazeGroundLevelKm decides it.
+bool hazeSkyFogLutGround(vec3 dirYUp, AtmosphereArgs args) {
+  return hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args) < kHazeInfiniteKm;
+}
+
+// Whether the LUT holds dirYUp's fog: at or above the horizon (the upper half) or down to the ground level (the lower
+// half). Not the sliver between them; the caller works the fog out there.
+bool hazeSkyFogLutCovers(vec3 dirYUp, AtmosphereArgs args) {
+  return dirYUp.y >= 0.0f || hazeSkyFogLutGround(dirYUp, args);
+}
+
+// The LUT keeps log2 of its values: across directions they change mostly exponentially (the fog's density and light
+// with the height where the far fog starts, the air's transmittance with the distance to the ground level), which a
+// bilinear read of the logarithm follows far closer than one of the values. Values under 1e-30 read as 0.
+vec3 hazeSkyFogLutEncode(vec3 v) {
+  return log2(max(v, vec3(1e-30f)));
+}
+
+vec3 hazeSkyFogLutDecode(vec3 stored) {
+  return select(stored > vec3(-99.0f), exp2(stored), vec3(0.0f));
+}
+
+// The Y-up direction of texel (column j in [0, W + 2), row r in [0, H)).
+vec3 hazeSkyFogLutDirection(uint2 texel, uint2 size, AtmosphereArgs args) {
+  const float azimuth = 2.0f * kPi * ((float(texel.x) - 1.0f + 0.5f) / float(size.x));
+  const uint half = size.y / 2u;
+  const bool up = texel.y >= half;
+  const float t = (up ? float(texel.y - half) : float(half - 1u - texel.y)) / float(half - 1u);
+  float y;
+  if (up) {
+    y = sin(pow(t, HAZE_SKY_FOG_LUT_POWER) * (0.5f * kPi));
+  } else {
+    const float lowest = hazeSkyFogLutLowestDescent(args);
+    y = -min(lowest * exp2(t * -log2(lowest)), 1.0f);
+  }
+  const float flat = sqrt(max(1.0f - y * y, 0.0f));
+  return vec3(flat * cos(azimuth), y, flat * sin(azimuth));
+}
+
+// The texture coordinate of a Y-up direction in block `block`, inside its half of the rows (`ground`:
+// hazeSkyFogLutGround).
+vec2 hazeSkyFogLutUv(vec3 dirYUp, uint2 size, uint block, bool ground, AtmosphereArgs args) {
+  float azimuth = atan2(dirYUp.z, dirYUp.x);
+  azimuth = azimuth < 0.0f ? azimuth + 2.0f * kPi : azimuth;
+  const float u = (1.0f + azimuth * (float(size.x) / (2.0f * kPi))) / float(size.x + 2u);
+  float t;
+  if (ground) {
+    const float lowest = hazeSkyFogLutLowestDescent(args);
+    t = saturate(log2(max(-dirYUp.y, lowest) / lowest) / -log2(lowest));
+  } else {
+    t = pow(saturate(asin(saturate(dirYUp.y)) / (0.5f * kPi)), 1.0f / HAZE_SKY_FOG_LUT_POWER);
+  }
+  const float half = float(size.y / 2u);
+  const float row = ground ? half - 1.0f - t * (half - 1.0f) : half + t * (half - 1.0f);
+  const float v = (float(block * size.y) + row + 0.5f) / float(HAZE_SKY_FOG_LUT_BLOCKS * size.y);
+  return vec2(u, v);
+}
+
+// numosHazeSkyFog's transmittances in closed form: farT the fog's from startWorld down to the ground level or to the end
+// of the fog, levelT the fog's along the ground level (hazeGroundLevelFog's fogT, which numosHazeSkyFog takes as its
+// levelT; 1 where the ray does not come down to it). numosHazeSkyFog's transmittance is farT x levelT.
+void hazeSkyFogTransmittances(vec3 dirYUp, float startWorld, AtmosphereArgs args, out float farT, out float levelT) {
+  const float groundKm = hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args);
+  levelT = 1.0f;
+  if (groundKm < kHazeInfiniteKm) {
+    farT = exp(-min(hazeFogOpticalDepth(dirYUp, startWorld, numosAirKmToWorld(groundKm, args), args), 80.0f));
+    const float levelAltitudeKm = args.apCameraAltitudeKm + dirYUp.y * groundKm;
+    levelT = exp(-min(hazeFogExtinctionAt(levelAltitudeKm, args) * kHazeInfiniteKm, 80.0f));
+    return;
+  }
+  farT = exp(-min(hazeFogOpticalDepth(dirYUp, startWorld, 1e30f, args), 80.0f));
+}
+
+// The sky fog's in-scatter along dirYUp from the LUT: (1 - farT) x (the phase toward the sun x block 0 + block 1)
+// + farT x (1 - levelT) x (the level direction's phase x block 2 + block 3), with the transmittances in closed form
+// (hazeSkyFogTransmittances).
+vec3 hazeSkyFogLutRead(Texture2D<float4> lut, SamplerState lutSampler, vec3 dirYUp, float farT, float levelT,
+                       AtmosphereArgs args) {
+  uint width;
+  uint height;
+  lut.GetDimensions(width, height);
+  const uint2 size = hazeSkyFogLutSize(width, height);
+  const vec3 sunDir = normalize(args.sunDirection);
+  const bool ground = hazeSkyFogLutGround(dirYUp, args);
+  const vec3 a = hazeSkyFogLutDecode(lut.SampleLevel(lutSampler, hazeSkyFogLutUv(dirYUp, size, 0u, ground, args), 0).rgb);
+  const vec3 b = hazeSkyFogLutDecode(lut.SampleLevel(lutSampler, hazeSkyFogLutUv(dirYUp, size, 1u, ground, args), 0).rgb);
+  vec3 inScatter = max(hazeFogPhase(dot(dirYUp, sunDir), 1.0f, args) * a + b, vec3(0.0f)) * (1.0f - farT);
+  if (ground && levelT < 1.0f) {
+    const vec3 level = hazeSkyFogLutDecode(lut.SampleLevel(lutSampler, hazeSkyFogLutUv(dirYUp, size, 2u, true, args), 0).rgb);
+    const vec3 levelRest = hazeSkyFogLutDecode(lut.SampleLevel(lutSampler, hazeSkyFogLutUv(dirYUp, size, 3u, true, args), 0).rgb);
+    inScatter += max(hazeFogPhase(dot(hazeLevelDirection(dirYUp), sunDir), 1.0f, args) * level + levelRest, vec3(0.0f))
+               * (farT * (1.0f - levelT));
+  }
+  return inScatter;
+}

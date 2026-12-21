@@ -132,3 +132,22 @@
 #define HAZE_FLT_CHECK_FAR_SCATTER       8
 #define HAZE_FLT_CHECK_FAR_TRANSMITTANCE 9
 #define HAZE_FLT_CHECK_STATS             10
+
+// haze_v3_sky_fog_lut (rtx.atmosphere.hazeSkyFogLut): the sky's fog past the froxel range per direction, once a frame for
+// this frame's camera (lib/haze_v3_sky_fog_lut.h).
+#define HAZE_SKY_FOG_ATMOSPHERE_ARGS     0
+#define HAZE_SKY_FOG_CAMERA              1
+#define HAZE_SKY_FOG_TRANSMITTANCE       2
+#define HAZE_SKY_FOG_SKY_VIEW            3
+#define HAZE_SKY_FOG_CLOUD_SKY           4
+#define HAZE_SKY_FOG_LUT_SAMPLER         5
+#define HAZE_SKY_FOG_CLOUD_SHADOW_MAP    6
+#define HAZE_SKY_FOG_CLOUD_SAMPLER       7
+#define HAZE_SKY_FOG_FAR_SCATTER         8
+#define HAZE_SKY_FOG_FAR_TRANSMITTANCE   9
+#define HAZE_SKY_FOG_OUTPUT              10
+
+// haze_v3_sky_fog_check (rtx.atmosphere.hazeSkyFogLutCheck): the LUT and the cloud fog shortcut against the full far fog.
+// The same bindings as the LUT pass, with the LUT as an input in HAZE_SKY_FOG_OUTPUT's slot, and the counters.
+#define HAZE_SKY_FOG_CHECK_LUT           10
+#define HAZE_SKY_FOG_CHECK_STATS         11
