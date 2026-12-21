@@ -860,6 +860,25 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
   return s_numosHazeSkyFog.rgb;
 }
 
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+// With the fog light table on (numosHazeFogCloud's table form): the share of the fog's optical depth past a cloud
+// below which the fog over the cloud is taken as the sky's (numosHazeSkyFog from the same start). That fog is then
+// computed once per sky pixel instead of twice (once to the cloud, once to the end of the fog for the sky's share).
+// A cloud lies far above the fog, so on a climbing ray nearly all of the fog is in front of it: the in-scatter and
+// transmittance differ by about this share of the fog's own (1e-4: under a tenth of an 8-bit step).
+static const float kNumosHazeFogPastCloudShare = 1e-4f;
+
+bool numosHazeFogCloudTakesSkyFog(vec3 dirYUp, float rangeDistance, float cloudWorld, AtmosphereArgs args)
+{
+  if (!numosHazeFogLightTableActive(args) || !(dirYUp.y > 0.0f))
+  {
+    return false;
+  }
+  const float past = hazeFogOpticalDepth(dirYUp, cloudWorld, 1e30f, args);
+  return past <= kNumosHazeFogPastCloudShare * hazeFogOpticalDepth(dirYUp, rangeDistance, 1e30f, args);
+}
+#endif
+
 // The v3 far fog over a cloud pixel of the cloud render (numosApplyCloudComposite): returns cloud.rgb with
 // the fog between the froxel range and the cloud laid over it. `meanKm` is the pixel's cloud depth
 // (cloudDepth.y). A pixel without one (cirrus alone, or a cloud's rim that the cloud render's history holds
@@ -883,7 +902,12 @@ vec3 numosHazeFogCloud(Camera camera, AtmosphereArgs args, Texture3D<float4> apF
   }
   float fogT;
   vec3 fogS;
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+  // Table on: past a cloud high above the fog, the sky's fog (shared with numosEvaluateHaze through its cache).
+  if (hasDepth && !numosHazeFogCloudTakesSkyFog(dirYUp, rangeDistance, meanWorld, args))
+#else
   if (hasDepth)
+#endif
   {
     fogS = numosHazeFarFog(dirYUp, rangeDistance, meanWorld, args, apFarScatter, apFarTransmittance, apSampler, fogT);
   }

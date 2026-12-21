@@ -521,6 +521,16 @@ One participating medium, evaluated identically by both volumes:
       with the option off and on differ by at most 0.1 % per pixel. At 1080p on an RTX 5080 the table pass takes
       0.02 ms, the lit medium drops from 5.7-5.9 ms to 1.8-2.3 ms (grid 4/256) and from 1.6-1.75 ms to
       0.53-0.60 ms (grid 6/160), and the far fog in the composite from 1.4-1.8 ms to 0.94 ms in fog.
+      With the table on, a cloud seen through fog whose layer ends well below it (less than 1e-4 of the fog's
+      optical depth past the range lies beyond the cloud, `numosHazeFogCloudTakesSkyFog`) takes the sky's fog
+      (`numosHazeSkyFog`, cached per pixel) in `numosHazeFogCloud` instead of its own far fog up to the cloud, so a
+      sky pixel computes the fog past the range once instead of twice. The cloud composite then differs from the
+      exact fog by less than 0.01 % (at most 1 step of 8 bits on single pixels, 11 scenes); with the table off the
+      composite is unchanged (the table-free shaders do not contain the test). In the viewer (1080p, RTX 5080,
+      `--haze-composite`) the composite drops by 0.11-0.12 ms in Fog (sky, horizon and ground views, about 12 %);
+      Haze (800 m fog scale height) and Clear keep their cost, their fog reaches the clouds.
+      The viewer's `--composite-repeat n` runs the composite n times inside its GPU zone (for timing only:
+      with accumulation the repeats add up), which makes the zone time stable enough to compare per-pixel changes.
       Until the column fix of 2026-12-21 (`lib/exponential_column.h`, "Transmittance is not stored" below) the
       full model itself overflowed for a straight-down column from more than about 87 fog scale heights above
       the ground (2 km in Fog, 1.3 km in FO4 Clear), so far fog and segments from such heights were wrong with
