@@ -1187,6 +1187,7 @@ static void testHazeLitMediumInterval() {
     s.hazeFogLightTable = table;
     s.fogVisibilityMeters = 300.0f;
     s.hazeLitMediumInterval = 1;
+    s.hazeGroundFromCamera = true;
     renderer.setSettings(s);
     const PassId plain = table ? PassId::haze_v3_lit_medium_table : PassId::haze_v3_lit_medium;
     const PassId interval = table ? PassId::haze_v3_lit_medium_table_interval : PassId::haze_v3_lit_medium_interval;
@@ -1263,9 +1264,22 @@ static void testHazeLitMediumInterval() {
         CHECK(p[6].reuse == 0u && p[7].reuse == 1u);
       }
     }
-    s.hazeLitMediumInterval = 1;
+    // A step in the camera's height above the fog's ground (here Haze Eye Height under Haze Ground From Camera):
+    // every froxel lit that frame, reuse again the next.
+    s.hazeEyeHeightWorldUnits = 130.0f;
     renderer.setSettings(s);
     runHazeFrame(gpu, renderer, depth, 15);
+    runHazeFrame(gpu, renderer, depth, 16);
+    {
+      const std::vector<Params> p = gpu.bound<Params>(interval, HAZE_LIT_INTERVAL_PARAMS);
+      CHECK(p.size() == 10u);
+      if (p.size() == 10u) {
+        CHECK(p[8].reuse == 0u && p[9].reuse == 1u);
+      }
+    }
+    s.hazeLitMediumInterval = 1;
+    renderer.setSettings(s);
+    runHazeFrame(gpu, renderer, depth, 17);
     CHECK(gpu.liveTextures("Haze v3 Lit Medium Previous").empty() && gpu.liveTextures("Haze v3 Lit Medium Flags").empty());
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);

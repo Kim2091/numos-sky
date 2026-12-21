@@ -467,6 +467,7 @@ struct Renderer::Impl {
   uint32_t m_hazeLitLastFrame = UINT32_MAX - 1u;
   float    m_hazeLitLastSun = 0.0f;           // last frame's sun illuminance (grey) and lightning flash
   float    m_hazeLitLastFlash = 0.0f;
+  float    m_hazeLitLastAltitudeKm = 0.0f;     // last frame's camera height above the fog's ground (km)
   uint32_t m_hazeLitReuseFrames = 0u;         // frames that reused (tests)
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).

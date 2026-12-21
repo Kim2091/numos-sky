@@ -569,7 +569,10 @@ One participating medium, evaluated identically by both volumes:
       holds local lights, its reprojection leaves the grid, or one of the two source slices was hidden or moved
       last frame (a per-froxel RGBA8 flags volume, ping-ponged: sun and sky visibility, fresh flag). The whole
       frame computes fresh after a history reset or camera cut, a skipped frame, a sun or moon colour change of
-      more than 1 %, or a lightning flash this frame or last. Reference mode and the legacy haze never use it.
+      more than 1 %, a lightning flash this frame or last, or a step of more than 0.5 m in the camera's height
+      above the fog's ground (`apCameraAltitudeKm`: Ground Level: Auto's first measurement or a new level moves
+      the whole medium, which the reprojection does not follow; without this check the viewer showed a one-frame
+      flash, brighter than both the old and the new picture, when the first measurement arrived). Reference mode and the legacy haze never use it.
       Memory: a second lit medium volume (last frame's, RGBA16F, twice the slices with the sun lobe) and two RGBA8
       grid volumes: 147 + 74 MB at 6 px / 160 (1080p, 9.2 M froxels), 531 + 266 MB at 4 / 256. The wisps move with the wind, so a reused
       slice lags them by one frame: the picture is not the same as at 1. At 1 the lit medium, its passes and

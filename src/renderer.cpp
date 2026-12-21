@@ -3595,8 +3595,12 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     const float sun = (args.sunIlluminance.x + args.sunIlluminance.y + args.sunIlluminance.z) * (1.0f / 3.0f);
     const float flash = args.lightningFlashIntensity;
     const bool sunSteady = std::fabs(sun - m_hazeLitLastSun) <= 0.01f * std::max(sun, m_hazeLitLastSun);
+    // The fog stands on the ground level: a step in the camera's height above it (Ground Level: Auto's first
+    // measurement, a new measured level, Haze Ground From Camera) moves the whole medium, which the reprojection
+    // does not follow. More than 0.5 m in a frame (30 m/s) lights every froxel.
+    const bool groundSteady = std::fabs(args.apCameraAltitudeKm - m_hazeLitLastAltitudeKm) <= 0.0005f;
     const bool usable = !created && m_hazeLitIntervalValid && m_hazeLitLastFrame + 1u == m_apNearFrame
-      && args.apHistoryReset == 0u && !m_inputs.cameraCut && sunSteady && !(flash > 0.0f) && !(m_hazeLitLastFlash > 0.0f);
+      && args.apHistoryReset == 0u && !m_inputs.cameraCut && sunSteady && groundSteady && !(flash > 0.0f) && !(m_hazeLitLastFlash > 0.0f);
     litParams.reuse = usable ? 1u : 0u;
     litParams.phase = m_apNearFrame & 1u;
     // Last frame lit the slices s with ((s + its phase) & 1) == 0 itself, or all of them.
@@ -3609,6 +3613,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     m_hazeLitLastFrame = m_apNearFrame;
     m_hazeLitLastSun = sun;
     m_hazeLitLastFlash = flash;
+    m_hazeLitLastAltitudeKm = args.apCameraAltitudeKm;
     m_hazeLitReuseFrames += usable ? 1u : 0u;
   } else if (m_hazeLitPrevious.isValid() || m_hazeLitFlags[0].isValid()) {
     replaceTexture(rec, m_hazeLitPrevious, Texture {});
