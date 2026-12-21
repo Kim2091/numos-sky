@@ -860,8 +860,10 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
   return s_numosHazeSkyFog.rgb;
 }
 
-#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
-// With the fog light table on (numosHazeFogCloud's table form): the share of the fog's optical depth past a cloud
+#if defined(ATMOSPHERE_AVAILABLE) && (defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE) || defined(ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT))
+// With the fog light table on (numosHazeFogCloud's table form), or in a host shader built with
+// ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT (rtx.atmosphere.hazeCloudFogShortcut, FrameOutputs::hazeCloudFogShortcut;
+// table on or off): the share of the fog's optical depth past a cloud
 // below which the fog over the cloud is taken as the sky's (numosHazeSkyFog from the same start). That fog is then
 // computed once per sky pixel instead of twice (once to the cloud, once to the end of the fog for the sky's share).
 // A cloud lies far above the fog, so on a climbing ray nearly all of the fog is in front of it: the in-scatter and
@@ -870,7 +872,12 @@ static const float kNumosHazeFogPastCloudShare = 1e-4f;
 
 bool numosHazeFogCloudTakesSkyFog(vec3 dirYUp, float rangeDistance, float cloudWorld, AtmosphereArgs args)
 {
+#if defined(ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT)
+  // The host runs this shader only while the shortcut is on: with or without the table.
+  if (!hazeV3Active(args) || args.hazeTestMedium != kHazeTestOff || !(dirYUp.y > 0.0f))
+#else
   if (!numosHazeFogLightTableActive(args) || !(dirYUp.y > 0.0f))
+#endif
   {
     return false;
   }
@@ -902,8 +909,9 @@ vec3 numosHazeFogCloud(Camera camera, AtmosphereArgs args, Texture3D<float4> apF
   }
   float fogT;
   vec3 fogS;
-#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
-  // Table on: past a cloud high above the fog, the sky's fog (shared with numosEvaluateHaze through its cache).
+#if defined(ATMOSPHERE_AVAILABLE) && (defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE) || defined(ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT))
+  // Table on (or the cloud fog shortcut): past a cloud high above the fog, the sky's fog (shared with
+  // numosEvaluateHaze through its cache).
   if (hasDepth && !numosHazeFogCloudTakesSkyFog(dirYUp, rangeDistance, meanWorld, args))
 #else
   if (hasDepth)

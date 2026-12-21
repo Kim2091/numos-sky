@@ -231,6 +231,10 @@ ViewerPasses registerViewerPasses(vulkan::VulkanGpu& gpu, const std::string& roo
   };
   p.composite = reg("viewer_composite");
   p.compositeTable = reg("viewer_composite_table");
+  p.compositeVariants[0] = p.composite;
+  p.compositeVariants[1] = p.compositeTable;
+  p.compositeVariants[2] = reg("viewer_composite_cfs");
+  p.compositeVariants[3] = reg("viewer_composite_table_cfs");
   p.depth = reg("viewer_depth");
   return p;
 }
@@ -342,7 +346,11 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   tex(VIEWER_NIGHT_SKY_MILKY_WAY, outs.nightSkyMilkyWay);
   tex(VIEWER_NIGHT_SKY_STARLIGHT_LOW, outs.nightSkyStarlightLow);
   tex(VIEWER_NIGHT_SKY_MOON, outs.nightSkyMoon);
-  const PassInfo& pi = viewerPass(fogLightTable ? "viewer_composite_table" : "viewer_composite");
+  // The variant: the fog light table (bit 0), the cloud fog shortcut (bit 1).
+  static const char* const kCompositeNames[4] = { "viewer_composite", "viewer_composite_table", "viewer_composite_cfs",
+                                                  "viewer_composite_table_cfs" };
+  const uint32_t variant = (fogLightTable ? 1u : 0u) | (outs.hazeCloudFogShortcut ? 2u : 0u);
+  const PassInfo& pi = viewerPass(kCompositeNames[variant]);
   std::vector<Binding> b;
   for (uint32_t i = 0; i < pi.bindingCount; ++i) {
     Binding x = bySlot[pi.bindings[i].slot];
@@ -351,7 +359,7 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
     b.push_back(x);
   }
   DispatchDesc d;
-  d.pass = fogLightTable ? passes.compositeTable : passes.composite;
+  d.pass = passes.compositeVariants[variant];
   d.bindings = b.data();
   d.bindingCount = uint32_t(b.size());
   d.groupsX = (width + 7) / 8;

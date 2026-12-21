@@ -113,6 +113,9 @@ void writePipelineCache(const std::string& path, const std::vector<uint8_t>& dat
 struct ViewerPasses {
   uint32_t composite = 0;
   uint32_t compositeTable = 0;  // the composite reading the fog light table (FrameOutputs::hazeFogLightTable)
+  // The composite's variants by bits (index 0 and 1 are the two above): the fog light table (1), the cloud fog shortcut
+  // (2, FrameOutputs::hazeCloudFogShortcut).
+  uint32_t compositeVariants[4] = {};
   uint32_t depth = 0;
 };
 // Registers the viewer's passes from <root>/build/viewer_spirv.

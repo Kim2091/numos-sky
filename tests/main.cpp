@@ -53,7 +53,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 293 + 7 * kMaxMoons);
+  CHECK(infos.size() == 294 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -1088,6 +1088,40 @@ static void testHazeFogLightTable() {
       } else {
         CHECK(gpu.liveTextures("Haze v3 Fog Light Table").empty());
       }
+    }
+  }
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+}
+
+// The cloud fog shortcut (hazeCloudFogShortcut): a host-side shader option, so NUMOS only says when it is on. Off by
+// default; on under v3 haze, with or without the fog light table; never for legacy haze or a test medium; off again
+// when the setting goes off.
+static void testHazeCloudFogShortcut() {
+  struct Case { const char* what; int hazeMode; bool shortcut, table; int testMedium; bool published; };
+  const Case cases[] = {
+    { "default", 1, false, false, 0, false },
+    { "on", 1, true, false, 0, true },
+    { "on, table", 1, true, true, 0, true },
+    { "test medium", 1, true, false, 1, false },
+    { "legacy", 0, true, false, 0, false },
+    { "off again", 1, false, false, 0, false },
+  };
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  uint32_t frame = 1;
+  for (const Case& c : cases) {
+    Settings s;
+    s.hazeMode = c.hazeMode;
+    s.hazeCloudFogShortcut = c.shortcut;
+    s.hazeFogLightTable = c.table;
+    s.hazeTestMedium = c.testMedium;
+    s.fogVisibilityMeters = 300.0f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 2; ++k, ++frame) {
+      runHazeFrame(gpu, renderer, depth, frame);
+      CHECK(renderer.outputs().hazeCloudFogShortcut == c.published);
     }
   }
   renderer.releaseGpuResources(gpu);
@@ -3187,6 +3221,7 @@ int main(int argc, char** argv) {
   testHazeSkyCellFilter();
   testHazeSunMap();
   testHazeFogLightTable();
+  testHazeCloudFogShortcut();
   testHazeRollNoise();
   testHazeLocalShadow();
   testHazePackedLayout();

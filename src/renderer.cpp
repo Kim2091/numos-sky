@@ -5734,6 +5734,8 @@ void Renderer::Impl::publishOutputs() {
                          && m_hazeRollNoise.isValid();
   o.hazeRollNoise = rollNoise ? m_hazeRollNoise.handle : 0;
   o.args.hazeRollNoise = rollNoise ? 1.0f : 0.0f;
+  // The cloud fog shortcut: the host runs its cloud composite in the version that takes the sky's fog over high clouds.
+  o.hazeCloudFogShortcut = hazeV3 && m_settings.hazeCloudFogShortcut && o.args.hazeTestMedium == 0u;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   // 0 under haze v3's packed layout, which has no lighting volume and takes no host injection (the sun's
