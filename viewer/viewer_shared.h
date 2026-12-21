@@ -51,6 +51,7 @@ struct Options {
   uint32_t accumulate = 0;  // average the last n frames in linear light (still-camera denoise)
   bool secondarySky = false;  // sky through the secondary-ray path (reflection dome LUT)
   bool timings = false;  // print per-zone GPU times of the last frame
+  uint32_t compositeRepeat = 1;  // --composite-repeat n: the composite n times per frame (timing only; one zone)
   std::vector<LocalLight> lights;
   std::string out = "viewer.ppm";
   std::string hdrOut;  // linear accumulated radiance x exposure as PFM (needs --accumulate)
@@ -138,6 +139,7 @@ void dispatchViewerDepth(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, con
                          const Camera& camera, GpuHandle depth, uint32_t width, uint32_t height);
 void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, const ViewerArgs& va,
                              const Camera& camera, const FrameOutputs& outs, GpuHandle depth,
-                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height);
+                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height,
+                             uint32_t repeat = 1);
 
 } // namespace numos::viewer

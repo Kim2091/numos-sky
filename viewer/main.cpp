@@ -8,7 +8,7 @@
 //
 //   numos_viewer [--conf rtx.conf] [--sun-elevation deg] [--sun-azimuth deg] [--yaw deg] [--pitch deg]
 //                [--eye-height m] [--width w] [--height h] [--frames n] [--exposure e]
-//                [--set key=value]... [--fov-y DEG] [--accumulate n] [--secondary-sky] [--timings] [--out file.ppm]
+//                [--set key=value]... [--fov-y DEG] [--accumulate n] [--secondary-sky] [--timings] [--composite-repeat n] [--out file.ppm]
 //                [--night-sky dir] [--no-ground] [--sky-ambient-check n]
 //                [--light x,y,z,r,g,b,radius]...   (sphere light in metres, radiance in viewer units)
 //                [--weather Preset] [--lightning-at frame]... [--lightning-pos x,y,z]  (strike there, metres)
@@ -418,7 +418,7 @@ int main(int argc, char** argv) try {
       dispatchViewerDepth(gpu, viewerPasses, va, camera, depth, opt.width, opt.height);
       renderer.dispatchPostDepth(gpu, depth, kMissLinearViewZ);
       dispatchViewerComposite(gpu, viewerPasses, va, camera, renderer.outputs(), depth, output, accum,
-                              opt.width, opt.height);
+                              opt.width, opt.height, opt.compositeRepeat);
 
       gpu.endFrame();
       check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
