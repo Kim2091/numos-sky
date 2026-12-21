@@ -96,6 +96,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--accumulate") o.accumulate = uint32_t(std::stoul(next()));
     else if (a == "--secondary-sky") o.secondarySky = true;
     else if (a == "--timings") o.timings = true;
+    else if (a == "--composite-repeat") o.compositeRepeat = std::max(uint32_t(std::stoul(next())), 1u);
     else if (a == "--out") o.out = next();
     else if (a == "--hdr-out") o.hdrOut = next();
     else if (a == "--root") o.root = next();
@@ -297,7 +298,8 @@ void dispatchViewerDepth(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, con
 
 void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, const ViewerArgs& va,
                              const Camera& camera, const FrameOutputs& outs, GpuHandle depth,
-                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height) {
+                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height,
+                             uint32_t repeat) {
   // Bindings in the table's order.
   const IGpu::ConstantsRegion args = gpu.uploadConstants(&va, sizeof(va));
   const IGpu::ConstantsRegion cam = gpu.uploadConstants(&camera, sizeof(camera));
@@ -356,8 +358,12 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   d.groupsY = (height + 7) / 8;
   // A zone of its own, so --timings shows the composite (with --haze-composite: the v3 far fog, ground-level fog and
   // segments per pixel).
+  // repeat (--composite-repeat) runs it more than once inside the zone, so a timing averages over the runs; the
+  // zone then shows the sum. Timing only: with --accumulate each run would add to the running average again.
   GpuZone zone(gpu, "Viewer Composite");
-  gpu.dispatch(d);
+  for (uint32_t i = 0; i < repeat; ++i) {
+    gpu.dispatch(d);
+  }
 }
 
 std::string pipelineCachePath(const std::string& root) {
