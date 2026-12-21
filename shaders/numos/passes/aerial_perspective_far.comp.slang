@@ -1,6 +1,11 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
+//!variant aerial_perspective_far.comp
+//!variant aerial_perspective_far_interval.comp
+//!>       AP_FAR_INTERVAL
+//!end-variants
+
 // Aerial perspective far field (docs/aerial-perspective-v2.md, section 4.3).
 //
 // Hillaire 2020's aerial perspective volume, re-indexed around the camera instead of fitted to its
@@ -50,6 +55,20 @@ RWTexture3D<float4> farScatterOutput;
 layout(binding = AP_FAR_TRANSMITTANCE_OUTPUT, rgba16f)
 RWTexture3D<float4> farTransmittanceOutput;
 
+#ifdef AP_FAR_INTERVAL
+// rtx.atmosphere.aerialPerspectiveFarLutInterval above 1: the host dispatches every rowStride-th row of directions,
+// from rowOffset; the other rows keep what earlier frames wrote.
+struct ApFarIntervalParams {
+  uint rowStride;
+  uint rowOffset;
+  uint pad0;
+  uint pad1;
+};
+
+layout(binding = AP_FAR_INTERVAL_PARAMS)
+ConstantBuffer<ApFarIntervalParams> farInterval;
+#endif
+
 // Sub-steps per slice. Slices are ~15 % deeper than their predecessor, so two midpoint steps keep
 // every step within ~8 % of its own distance - finer than the scale heights it resolves past 10 km.
 static const uint kStepsPerSlice = 2u;
@@ -59,7 +78,11 @@ static const uint kStepsPerSliceV3 = 6u;
 [numthreads(AP_SCAN_LANES, 1, 1)]
 void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
   const AtmosphereArgs args = atmosphereArgs;
+#ifdef AP_FAR_INTERVAL
+  const uint2 threadId = uint2(groupId.x, groupId.y * farInterval.rowStride + farInterval.rowOffset);
+#else
   const uint2 threadId = groupId.xy;  // the direction; uniform over the group
+#endif
   const uint lane = groupThread.x;
   if (any(threadId >= uint2(args.apFarSizeX, args.apFarSizeY))) {
     return;

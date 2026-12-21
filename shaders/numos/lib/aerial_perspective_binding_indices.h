@@ -14,6 +14,8 @@
 #define AP_FAR_CLOUD_SAMPLER             5
 #define AP_FAR_SCATTER_OUTPUT            6
 #define AP_FAR_TRANSMITTANCE_OUTPUT      7
+// aerial_perspective_far_interval only (rtx.atmosphere.aerialPerspectiveFarLutInterval): this frame's rows.
+#define AP_FAR_INTERVAL_PARAMS           8
 
 // aerial_perspective_light_cull: local lights binned into froxel clusters.
 #define AP_CULL_ATMOSPHERE_ARGS          0

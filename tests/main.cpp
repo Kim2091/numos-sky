@@ -4,6 +4,7 @@
 // NUMOS unit tests. No framework: each CHECK prints on failure and the exit code counts failures.
 // Optional argument: path to an rtx.conf to load (reports how many NUMOS keys it set).
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -53,7 +54,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 293 + 7 * kMaxMoons);
+  CHECK(infos.size() == 295 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -313,7 +314,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 59);
+  CHECK(passCount() == 64);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -1165,6 +1166,161 @@ static void testHazeRollNoise() {
   CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
   CHECK(HAZE_ROLL_NOISE_SIZE == HAZE_ROLL_NOISE_PERIOD_CELLS * HAZE_ROLL_NOISE_TEXELS_PER_CELL);
   CHECK(HAZE_ROLL_PERIOD_CELLS % HAZE_ROLL_NOISE_PERIOD_CELLS == 0u);
+}
+
+// hazeLitMediumInterval (lit medium every other frame). At 1 (default) the lit medium is one of today's four variants
+// and nothing else is allocated. At 2 every frame runs the matching _interval variant, writing one volume of the pair
+// and reading last frame's from the other, with its flags: the first frame (a cut) and the frame after a gap light
+// every froxel (reuse 0); the next reuses with last frame's slices all fresh (stride 1), then every other slice
+// (stride 2, offset = last frame's phase). Reference mode and 1 again release the pair, without leaks.
+static void testHazeLitMediumInterval() {
+  struct Params { uint32_t reuse, phase, prevStride, prevOffset; float tolerance, pad0, pad1, pad2; };
+  auto count = [](const LifetimeGpu& gpu, size_t from, PassId p) {
+    return uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+  };
+  for (const bool table : { false, true }) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeFogLightTable = table;
+    s.fogVisibilityMeters = 300.0f;
+    s.hazeLitMediumInterval = 1;
+    s.hazeGroundFromCamera = true;
+    renderer.setSettings(s);
+    const PassId plain = table ? PassId::haze_v3_lit_medium_table : PassId::haze_v3_lit_medium;
+    const PassId interval = table ? PassId::haze_v3_lit_medium_table_interval : PassId::haze_v3_lit_medium_interval;
+    uint32_t frame = 1;
+    for (uint32_t k = 0; k < 3; ++k, ++frame) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame);
+      CHECK(count(gpu, before, plain) == 1u && count(gpu, before, interval) == 0u);
+      CHECK(gpu.liveTextures("Haze v3 Lit Medium Previous").empty() && gpu.liveTextures("Haze v3 Lit Medium Flags").empty());
+    }
+    s.hazeLitMediumInterval = 2;
+    renderer.setSettings(s);
+    // Frames 4-7, then 9 after a gap (8 skipped), then 10.
+    const uint32_t frames[] = { 4, 5, 6, 7, 9, 10 };
+    const uint32_t reuse[] = { 0, 1, 1, 1, 0, 1 };
+    // Stride and offset follow last frame (its reuse and phase), also on a frame that lights every froxel.
+    const uint32_t stride[] = { 1, 1, 2, 2, 2, 1 };
+    const uint32_t offset[] = { 0, 0, 1, 0, 1, 0 };
+    GpuHandle lastOutput = 0;
+    for (size_t i = 0; i < 6; ++i) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frames[i]);
+      CHECK(count(gpu, before, plain) == 0u && count(gpu, before, interval) == 1u);
+      const std::vector<Params> p = gpu.bound<Params>(interval, HAZE_LIT_INTERVAL_PARAMS);
+      CHECK(p.size() == i + 1u);
+      if (p.size() == i + 1u) {
+        const Params& q = p.back();
+        CHECK(q.reuse == reuse[i] && q.phase == (frames[i] & 1u) && q.prevStride == stride[i]);
+        CHECK(q.prevOffset == offset[i]);
+        CHECK(q.tolerance > 0.0f && q.tolerance < 0.05f);
+      }
+      const GpuHandle output = gpu.lastResource[(uint32_t(interval) << 8) | HAZE_LIT_OUTPUT];
+      const GpuHandle previous = gpu.lastResource[(uint32_t(interval) << 8) | HAZE_LIT_PREVIOUS];
+      const GpuHandle flagsOut = gpu.lastResource[(uint32_t(interval) << 8) | HAZE_LIT_FLAGS_OUTPUT];
+      const GpuHandle flagsIn = gpu.lastResource[(uint32_t(interval) << 8) | HAZE_LIT_PREVIOUS_FLAGS];
+      CHECK(output != previous && flagsOut != flagsIn);
+      if (i > 0) {
+        CHECK(previous == lastOutput);  // last frame's output is read
+      }
+      lastOutput = output;
+      // The integration reads this frame's output.
+      CHECK(gpu.lastResource[(uint32_t(PassId::haze_v3_integrate) << 8) | HAZE_INTEGRATE_LIT_MEDIUM] == output);
+      const std::vector<TextureDesc> prev = gpu.liveTextures("Haze v3 Lit Medium Previous");
+      const std::vector<TextureDesc> flags = gpu.liveTextures("Haze v3 Lit Medium Flags");
+      CHECK(prev.size() == 1u && flags.size() == 2u);
+      if (prev.size() == 1u && flags.size() == 2u) {
+        CHECK(prev[0].type == TextureType::Tex3D && prev[0].format == Format::RGBA16Float);
+        CHECK(flags[0].type == TextureType::Tex3D && flags[0].format == Format::RGBA8Unorm);
+        CHECK(flags[0].width == prev[0].width && flags[0].height == prev[0].height
+              && (flags[0].depth == prev[0].depth || 2u * flags[0].depth == prev[0].depth));
+      }
+    }
+    // Reference mode: today's lit medium, the pair released.
+    s.hazeMode = 2;
+    renderer.setSettings(s);
+    {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, 11);
+      CHECK(count(gpu, before, interval) == 0u);
+      CHECK(gpu.liveTextures("Haze v3 Lit Medium Previous").empty() && gpu.liveTextures("Haze v3 Lit Medium Flags").empty());
+    }
+    // Legacy, then v3 at 2 again (a gap: every froxel lit), then 1.
+    s.hazeMode = 0;
+    renderer.setSettings(s);
+    runHazeFrame(gpu, renderer, depth, 12);
+    s.hazeMode = 1;
+    renderer.setSettings(s);
+    runHazeFrame(gpu, renderer, depth, 13);
+    runHazeFrame(gpu, renderer, depth, 14);
+    {
+      const std::vector<Params> p = gpu.bound<Params>(interval, HAZE_LIT_INTERVAL_PARAMS);
+      CHECK(p.size() == 8u);
+      if (p.size() == 8u) {
+        CHECK(p[6].reuse == 0u && p[7].reuse == 1u);
+      }
+    }
+    // A step in the camera's height above the fog's ground (here Haze Eye Height under Haze Ground From Camera):
+    // every froxel lit that frame, reuse again the next.
+    s.hazeEyeHeightWorldUnits = 130.0f;
+    renderer.setSettings(s);
+    runHazeFrame(gpu, renderer, depth, 15);
+    runHazeFrame(gpu, renderer, depth, 16);
+    {
+      const std::vector<Params> p = gpu.bound<Params>(interval, HAZE_LIT_INTERVAL_PARAMS);
+      CHECK(p.size() == 10u);
+      if (p.size() == 10u) {
+        CHECK(p[8].reuse == 0u && p[9].reuse == 1u);
+      }
+    }
+    s.hazeLitMediumInterval = 1;
+    renderer.setSettings(s);
+    runHazeFrame(gpu, renderer, depth, 17);
+    CHECK(gpu.liveTextures("Haze v3 Lit Medium Previous").empty() && gpu.liveTextures("Haze v3 Lit Medium Flags").empty());
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  }
+}
+
+// aerialPerspectiveFarLutInterval. At 1 (default) every frame rebuilds the whole far LUT with today's pass. Above 1
+// the first frame, the frame after a gap and a cut rebuild it whole; the others run aerial_perspective_far_interval
+// over one row phase in turn (stride = interval, offset 1, 2, ..., 0), with ceil((64 - offset) / interval) rows.
+static void testApFarLutInterval() {
+  for (int interval = 1; interval <= 3; ++interval) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveFarLutInterval = interval;
+    renderer.setSettings(s);
+    const uint32_t frames[] = { 1, 2, 3, 4, 5, 7, 8 };  // 6 skipped: a gap
+    std::vector<uint32_t> whole;
+    for (uint32_t f : frames) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, f);
+      const auto n = [&](PassId p) { return uint32_t(std::count(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(p))); };
+      CHECK(n(PassId::aerial_perspective_far) + n(PassId::aerial_perspective_far_interval) == 1u);
+      whole.push_back(n(PassId::aerial_perspective_far));
+    }
+    const uint32_t n = uint32_t(interval);
+    const std::vector<uint32_t> expected = n == 1u ? std::vector<uint32_t> { 1, 1, 1, 1, 1, 1, 1 }
+                                                   : std::vector<uint32_t> { 1, 0, 0, 0, 0, 1, 0 };
+    CHECK(whole == expected);
+    const std::vector<std::array<uint32_t, 4>> p =
+      gpu.bound<std::array<uint32_t, 4>>(PassId::aerial_perspective_far_interval, AP_FAR_INTERVAL_PARAMS);
+    CHECK(p.size() == (n == 1u ? 0u : 5u));
+    const uint32_t offsets[] = { 1, 2, 3, 4, 1 };
+    for (size_t i = 0; i < p.size() && i < 5; ++i) {
+      CHECK(p[i][0] == n && p[i][1] == offsets[i] % n);
+    }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  }
 }
 
 // hazeFarSunInterval (WP4 4c). At 1 (default) the far-sun pass is today's haze_v3_far_sun and the interval variant
@@ -3188,6 +3344,8 @@ int main(int argc, char** argv) {
   testHazeSunMap();
   testHazeFogLightTable();
   testHazeRollNoise();
+  testHazeLitMediumInterval();
+  testApFarLutInterval();
   testHazeLocalShadow();
   testHazePackedLayout();
   testFroxelGridOptions();
