@@ -1471,6 +1471,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeNearJitter = std::clamp(m_settings.hazeNearJitter, 0.0f, 0.5f);
     args.hazeFarSunHalfRays = m_settings.hazeFarSunHalfRays ? 1u : 0u;
     args.hazeSkipHidden = 0u;  // set per dispatch by dispatchHazeV3
+    // Fog light table (WP2): its layer count this frame, 0 without one (hazeFogLightTableLayers).
+    args.hazeFogLightTable = hazeFogLightTableLayers(args);
     if (args.apHazeMode != 0u) {
       args.aerialPerspectiveMieAnisotropyMax = 1.0f;
       // The height fog stands on the ground level. On the camera's own height less Haze Eye Height instead
@@ -1933,6 +1935,10 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     rec.barrier();
     dispatchCloudSkyTransmittanceLut(rec);
   }
+
+  // Haze v3 fog light table: reads the sky-view and cloud sky-light LUTs above; the lit medium (dispatchPostDepth) and
+  // the host's composite and secondary rays read it.
+  dispatchHazeFogLightTable(rec);
 
   // All LUTs are written before the host's ray tracing reads them.
   rec.barrier();
@@ -3316,6 +3322,132 @@ bool Renderer::Impl::dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs&
   return m_hazeSunMapFrontValid;
 }
 
+// Haze v3 fog light table (WP2, rtx.atmosphere.hazeFogLightTable; lib/haze_v3_fog_light_table.h). One layer while the
+// rolling fog's banks leave the fog columns alone (patchiness 0), HAZE_FLT_LAYERS_ROLLING otherwise. None for a test
+// medium (its closed forms take no table), for a fog base more than 10 scale heights above the ground level (the
+// table's column assumes the fog column above the ground level falls with height), or without the aerial
+// perspective (a host sky override).
+uint32_t Renderer::Impl::hazeFogLightTableLayers(const AtmosphereArgs& args) const {
+  if (!m_settings.hazeFogLightTable || args.apHazeMode == 0u || args.hazeTestMedium != 0u || !m_settings.aerialPerspective
+      || m_inputs.hostSkyOverride) {
+    return 0u;
+  }
+  if (args.fogExtinctionPerKm > 0.0f && args.fogBaseAltitudeKm > 10.0f * args.fogScaleHeightKm) {
+    return 0u;
+  }
+  return args.hazeRollPatchiness > 0.0f && args.hazeRollFeatureKm > 0.0f ? HAZE_FLT_LAYERS_ROLLING : 1u;
+}
+
+void Renderer::Impl::releaseHazeFogLightTable(PassRecorder& rec) {
+  replaceTexture(rec, m_hazeFogLightTable, Texture {});
+  replaceBuffer(rec, m_hazeFltCheckStats, Buffer {});
+  for (uint32_t i = 0; i < 3; ++i) {
+    replaceBuffer(rec, m_hazeFltCheckReadback[i], Buffer {});
+    m_hazeFltCheckPending[i] = false;
+  }
+}
+
+// The table pass, at the end of computeLuts: after the sky-view LUT and the cloud sky-light LUT it reads, before the lit
+// medium (dispatchPostDepth) and the host's composite and secondary rays. Takes this frame's aerial perspective args
+// (m_apNearArgs: the key light in the sun's slot, as the lit medium has them).
+void Renderer::Impl::dispatchHazeFogLightTable(PassRecorder& rec) {
+  m_hazeFogLightTableValid = false;
+  const AtmosphereArgs& args = m_apNearArgs;
+  const uint32_t layers = args.hazeFogLightTable;
+  if (layers == 0u || m_apNearFrame != m_inputs.frameIndex || !m_skyViewLut.isValid()
+      || !m_cloudSkyTransmittanceLut.isValid()) {
+    if (m_hazeFogLightTable.isValid() || m_hazeFltCheckStats.isValid()) {
+      releaseHazeFogLightTable(rec);
+    }
+    return;
+  }
+  const uint32_t height = 1u + HAZE_FLT_ROWS * layers;
+  if (!(m_hazeFogLightTable.isValid() && m_hazeFogLightTable.desc.height == height)) {
+    replaceTexture(rec, m_hazeFogLightTable, createTexture(rec, "Haze v3 Fog Light Table", TextureType::Tex2D,
+      Format::RGBA32Float, HAZE_FLT_WIDTH, height, 1, 1));
+  }
+  rec.barrier();
+  {
+    GpuZone zone(rec.gpu(), "Haze v3 Fog Light Table");
+    const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+    rec.bindConstants(HAZE_FLT_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindTexture(HAZE_FLT_SKY_VIEW_INPUT, m_skyViewLut);
+    rec.bindTexture(HAZE_FLT_CLOUD_SKY_INPUT, m_cloudSkyTransmittanceLut);
+    rec.bindSampler(HAZE_FLT_LUT_SAMPLER, lutSampler);
+    rec.bindTexture(HAZE_FLT_OUTPUT, m_hazeFogLightTable);
+    rec.setPass(PassId::haze_v3_fog_light_table);
+    rec.dispatch((HAZE_FLT_WIDTH + 63u) / 64u, layers, 1u);
+  }
+  m_hazeFogLightTableValid = true;
+  ++m_hazeFogLightTableDispatches;
+  if (m_settings.hazeFogLightTableCheck) {
+    rec.barrier();
+    dispatchHazeFogLightTableCheck(rec, args);
+  }
+}
+
+// The check (hazeFogLightTableCheck, a test): the table's readers against the full model at a fixed set of points around
+// the camera. Takes in the counters of earlier frames that came back and logs the last, then copies last frame's
+// counters out, clears them and runs this frame's check.
+void Renderer::Impl::dispatchHazeFogLightTableCheck(PassRecorder& rec, const AtmosphereArgs& args) {
+  const size_t bytes = sizeof(uint32_t) * HAZE_FLT_CHECK_COUNT;
+  if (!m_hazeFltCheckStats.isValid()) {
+    replaceBuffer(rec, m_hazeFltCheckStats, createBuffer(rec, "Haze v3 Fog Light Table Check", BufferUsage::Structured, bytes));
+    for (Buffer& readback : m_hazeFltCheckReadback) {
+      replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Fog Light Table Check Readback", BufferUsage::Readback, bytes));
+    }
+  }
+  for (uint32_t i = 0; i < 3; ++i) {
+    uint32_t counts[HAZE_FLT_CHECK_COUNT];
+    if (m_hazeFltCheckPending[i] && rec.gpu().readBuffer(m_hazeFltCheckReadback[i].handle, counts, sizeof(counts))) {
+      m_hazeFltCheckPending[i] = false;
+      std::memcpy(m_hazeFltCheckLast, counts, sizeof(counts));
+      ++m_hazeFltCheckResults;
+      static const char* const kNames[HAZE_FLT_CHECK_CATEGORIES] = { "source", "fogSource", "farFog", "segment", "groundLevel" };
+      std::string line = format("[Haze fog light table] check layers=", args.hazeFogLightTable);
+      for (uint32_t c = 0; c < HAZE_FLT_CHECK_CATEGORIES; ++c) {
+        const uint32_t* s = counts + c * HAZE_FLT_CHECK_STRIDE;
+        float maxRel = 0.0f;
+        float maxAbs = 0.0f;
+        float maxValue = 0.0f;
+        std::memcpy(&maxRel, &s[1], 4);
+        std::memcpy(&maxAbs, &s[6], 4);
+        std::memcpy(&maxValue, &s[7], 4);
+        line += format(" ", kNames[c], ": n=", s[0], " maxRel=", 100.0 * double(maxRel), "% over0.1%=", s[2],
+                       " over0.25%=", s[3], " over0.5%=", s[4], " over1%=", s[5], " maxAbs/maxValue=",
+                       100.0 * double(maxAbs) / std::max(double(maxValue), 1e-30), "%");
+      }
+      logInfo(line);
+    }
+  }
+  for (uint32_t i = 0; i < 3; ++i) {
+    if (!m_hazeFltCheckPending[i]) {
+      rec.gpu().copyBuffer(m_hazeFltCheckReadback[i].handle, 0, m_hazeFltCheckStats.handle, 0, bytes);
+      m_hazeFltCheckPending[i] = true;
+      break;
+    }
+  }
+  const uint32_t zero[HAZE_FLT_CHECK_COUNT] = {};
+  rec.gpu().updateBuffer(m_hazeFltCheckStats.handle, 0, bytes, zero);
+  rec.barrier();
+  GpuZone zone(rec.gpu(), "Haze v3 Fog Light Table Check");
+  const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+  const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
+  rec.bindConstants(HAZE_FLT_CHECK_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+  rec.bindTexture(HAZE_FLT_CHECK_TABLE, m_hazeFogLightTable);
+  rec.bindTexture(HAZE_FLT_CHECK_TRANSMITTANCE, m_transmittanceLut);
+  rec.bindTexture(HAZE_FLT_CHECK_SKY_VIEW, m_skyViewLut);
+  rec.bindTexture(HAZE_FLT_CHECK_CLOUD_SKY, m_cloudSkyTransmittanceLut);
+  rec.bindSampler(HAZE_FLT_CHECK_LUT_SAMPLER, lutSampler);
+  rec.bindTexture(HAZE_FLT_CHECK_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+  rec.bindSampler(HAZE_FLT_CHECK_CLOUD_SAMPLER, cloudSampler);
+  rec.bindTexture(HAZE_FLT_CHECK_FAR_SCATTER, m_apFarScatter);
+  rec.bindTexture(HAZE_FLT_CHECK_FAR_TRANSMITTANCE, m_apFarTransmittance);
+  rec.bindBuffer(HAZE_FLT_CHECK_STATS, m_hazeFltCheckStats);
+  rec.setPass(PassId::haze_v3_fog_light_table_check);
+  rec.dispatch(64u / 8u, 32u / 8u, 16u);
+}
+
 // Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
 // in dispatchPostDepth, as the sampling rule and the reference read this frame's linear view Z.
 // sunShadow: the froxel lighting pass traced the sun's visibility this frame (m_apFroxelLighting at
@@ -3347,6 +3479,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     litArgs.apSceneShadow = sunShadow ? 1u : 0u;
     litArgs.apLocalLightShadows = localShadow ? 1u : 0u;
     litArgs.hazeSkyShadow = skyShadow ? 1u : 0u;
+    litArgs.hazeFogLightTable = m_hazeFogLightTableValid ? litArgs.hazeFogLightTable : 0u;
     rec.bindConstants(HAZE_LIT_ATMOSPHERE_ARGS, &litArgs, sizeof(AtmosphereArgs));
     rec.bindConstants(HAZE_LIT_CAMERA, &m_inputs.camera, sizeof(Camera));
     rec.bindTexture(HAZE_LIT_LINEAR_VIEW_Z, depth);
@@ -3370,6 +3503,8 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
       : apPackedVisibility(args) ? m_apFroxelAux[m_apHistoryIndex] : m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(HAZE_LIT_LOCAL_VISIBILITY, m_apFroxelAux[m_apAuxOutputIndex]);
     rec.bindTexture(HAZE_LIT_HIDDEN_DEPTH, m_apHiddenDepth);
+    // The fog light table where this frame wrote one (any 2D float4 texture otherwise: nothing reads it then).
+    rec.bindTexture(HAZE_LIT_FOG_LIGHT_TABLE, m_hazeFogLightTableValid ? m_hazeFogLightTable : m_skyViewLut);
     rec.setPass(PassId::haze_v3_lit_medium);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
@@ -5511,6 +5646,10 @@ void Renderer::Impl::publishOutputs() {
   o.args.hazeSkyShadow = hazeV3 && m_hazeSkyShadowValid ? 1u : 0u;
   o.hazeShapingAtlas = hazeShapingAtlas();
   o.hazeVolumes = hazeV3 && m_hazeVolumeBuffer.isValid() ? m_hazeVolumeBuffer.handle : 0;
+  // The fog light table where this frame wrote one; the args say so (hazeFogLightTable is its layer count, 0 without).
+  const bool fogLightTable = hazeV3 && m_hazeFogLightTableValid && m_hazeFogLightTable.isValid();
+  o.hazeFogLightTable = fogLightTable ? m_hazeFogLightTable.handle : 0;
+  o.args.hazeFogLightTable = fogLightTable ? m_apNearArgs.hazeFogLightTable : 0u;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   // 0 under haze v3's packed layout, which has no lighting volume and takes no host injection (the sun's

@@ -22,6 +22,7 @@
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/haze_v3_sun_map.h"
+#include "numos/lib/haze_v3_fog_light_table.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -251,6 +252,12 @@ struct Renderer::Impl {
   bool dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid);
   void releaseHazeSunMap(PassRecorder& rec);
   void readHazeSunMapStats(PassRecorder& rec);
+  // Haze v3 fog light table (WP2, hazeFogLightTable): its layer count for these args (0: none), the table pass (after
+  // the sky-view and cloud sky-light LUTs) and the check pass with its counters (hazeFogLightTableCheck).
+  uint32_t hazeFogLightTableLayers(const AtmosphereArgs& args) const;
+  void dispatchHazeFogLightTable(PassRecorder& rec);
+  void releaseHazeFogLightTable(PassRecorder& rec);
+  void dispatchHazeFogLightTableCheck(PassRecorder& rec, const AtmosphereArgs& args);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
@@ -422,6 +429,16 @@ struct Renderer::Impl {
   bool     m_hazeSunMapStatsPending[3] = {};
   uint64_t m_hazeSunMapStatsSum[HAZE_SUN_MAP_STATS_COUNT] = {};  // summed since the last log line
   uint32_t m_hazeSunMapStatsSumFrames = 0u;
+  // Haze v3 fog light table (hazeFogLightTable, dispatchHazeFogLightTable). Allocated only while it is used.
+  Texture  m_hazeFogLightTable;              // RGBA32F HAZE_FLT_WIDTH x (1 + HAZE_FLT_ROWS x layers)
+  bool     m_hazeFogLightTableValid = false; // written this frame (FrameOutputs::hazeFogLightTable)
+  uint32_t m_hazeFogLightTableDispatches = 0u;  // tables written (tests)
+  // The check pass's counters (HAZE_FLT_CHECK_COUNT uints) and their readback ring; the last result read back.
+  Buffer   m_hazeFltCheckStats;
+  Buffer   m_hazeFltCheckReadback[3];
+  bool     m_hazeFltCheckPending[3] = {};
+  uint32_t m_hazeFltCheckLast[HAZE_FLT_CHECK_COUNT] = {};
+  uint32_t m_hazeFltCheckResults = 0u;      // check results read back (tests)
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;

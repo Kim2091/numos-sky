@@ -230,7 +230,7 @@ static_assert(offsetof(AtmosphereArgs, apFarCarryVisibility) == 1564, "Atmospher
 static_assert(offsetof(AtmosphereArgs, fogMultiScatterR) == 1568, "AtmosphereArgs::fogMultiScatterR offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogMultiScatterG) == 1572, "AtmosphereArgs::fogMultiScatterG offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogMultiScatterB) == 1576, "AtmosphereArgs::fogMultiScatterB offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padFogMs) == 1580, "AtmosphereArgs::padFogMs offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeFogLightTable) == 1580, "AtmosphereArgs::hazeFogLightTable offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apHazeMode) == 1584, "AtmosphereArgs::apHazeMode offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeTestMedium) == 1588, "AtmosphereArgs::hazeTestMedium offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeTestEmissionPerKm) == 1592, "AtmosphereArgs::hazeTestEmissionPerKm offset differs from the shader");

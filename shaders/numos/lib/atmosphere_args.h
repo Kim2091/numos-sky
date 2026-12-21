@@ -443,7 +443,9 @@ struct AtmosphereArgs {
   float fogMultiScatterR;
   float fogMultiScatterG;
   float fogMultiScatterB;
-  float padFogMs;
+  // Haze v3 fog light table (rtx.atmosphere.hazeFogLightTable; lib/haze_v3_fog_light_table.h): its layer count this
+  // frame, 0 without one. The readers take the sky and diffusion part of the fog's light from it.
+  uint  hazeFogLightTable;
 
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh). 0 legacy, 1 v3, 2 reference.
   uint  apHazeMode;

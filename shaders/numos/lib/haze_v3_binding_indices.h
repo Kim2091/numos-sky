@@ -29,6 +29,9 @@
 // The tile depth's maximum over the columns a froxel's readers reach (aerial_perspective_tile_depth_dilate):
 // froxels past it are not lit while AtmosphereArgs::hazeSkipHidden is set.
 #define HAZE_LIT_HIDDEN_DEPTH            19
+// The fog light table (rtx.atmosphere.hazeFogLightTable; lib/haze_v3_fog_light_table.h), read while
+// AtmosphereArgs::hazeFogLightTable is set.
+#define HAZE_LIT_FOG_LIGHT_TABLE         20
 
 // haze_v3_far_sun: the sun's visibility of the air past the froxel range, per froxel column.
 #define HAZE_FAR_SUN_ATMOSPHERE_ARGS         0
@@ -97,3 +100,23 @@
 #define HAZE_REF_PROBES_X                32
 #define HAZE_REF_PROBES_Y                18
 #define HAZE_REF_PROBE_FLOATS            12
+
+// haze_v3_fog_light_table: the fog's sky and diffusion light per fog height, once a frame (lib/haze_v3_fog_light_table.h).
+#define HAZE_FLT_ATMOSPHERE_ARGS         0
+#define HAZE_FLT_SKY_VIEW_INPUT          1
+#define HAZE_FLT_CLOUD_SKY_INPUT         2
+#define HAZE_FLT_LUT_SAMPLER             3
+#define HAZE_FLT_OUTPUT                  4
+
+// haze_v3_fog_light_table_check (rtx.atmosphere.hazeFogLightTableCheck): the table's readers against the full model.
+#define HAZE_FLT_CHECK_ATMOSPHERE_ARGS   0
+#define HAZE_FLT_CHECK_TABLE             1
+#define HAZE_FLT_CHECK_TRANSMITTANCE     2
+#define HAZE_FLT_CHECK_SKY_VIEW          3
+#define HAZE_FLT_CHECK_CLOUD_SKY         4
+#define HAZE_FLT_CHECK_LUT_SAMPLER       5
+#define HAZE_FLT_CHECK_CLOUD_SHADOW_MAP  6
+#define HAZE_FLT_CHECK_CLOUD_SAMPLER     7
+#define HAZE_FLT_CHECK_FAR_SCATTER       8
+#define HAZE_FLT_CHECK_FAR_TRANSMITTANCE 9
+#define HAZE_FLT_CHECK_STATS             10

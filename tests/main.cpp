@@ -24,6 +24,7 @@
 #include "numos/lib/atmosphere_args.h"
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/haze_v3_sun_map.h"
+#include "numos/lib/haze_v3_fog_light_table.h"
 #include "numos/log.h"
 #include "numos/renderer.h"
 #include "numos/seed.h"
@@ -50,7 +51,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 289 + 7 * kMaxMoons);
+  CHECK(infos.size() == 291 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -310,7 +311,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 52);
+  CHECK(passCount() == 54);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -332,6 +333,7 @@ public:
   std::vector<uint32_t> passes;  // every dispatch's pass, in order
   GpuHandle litLocalVisibility = 0;  // what the last haze_v3_lit_medium bound at HAZE_LIT_LOCAL_VISIBILITY
   GpuHandle litOutput = 0;           // ... at HAZE_LIT_OUTPUT
+  GpuHandle litFogLightTable = 0;    // ... at HAZE_LIT_FOG_LIGHT_TABLE
   std::unordered_map<GpuHandle, TextureDesc> textures;  // every texture's description
   AtmosphereArgs litArgs {};         // the atmosphere args the last haze_v3_lit_medium bound
   uint32_t filterArgs[8] = {};       // the args the last aerial_perspective_froxel_filter bound
@@ -404,6 +406,9 @@ public:
       }
       if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_OUTPUT) {
         litOutput = d.bindings[i].resource;
+      }
+      if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_FOG_LIGHT_TABLE) {
+        litFogLightTable = d.bindings[i].resource;
       }
       const Binding& b = d.bindings[i];
       if (b.kind == BindingKind::ConstantBuffer && b.offset / 256u < constants.size()) {
@@ -992,6 +997,81 @@ static void testHazeSunMap() {
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
+}
+
+// The fog light table (WP2, hazeFogLightTable). Off by default: no table pass, nothing published, the lit medium's
+// args say none. On: one table pass a frame in beginFrame (after the LUTs it reads, before the lit medium in
+// dispatchPostDepth), an RGBA32F table of 1 layer, published with its layer count in the args, which the lit medium
+// gets with the table bound. Rolling fog with patchiness: HAZE_FLT_LAYERS_ROLLING layers. None for a test medium or
+// legacy haze. The check pass runs after the table while hazeFogLightTableCheck is on. Off again: released, no leaks.
+static void testHazeFogLightTable() {
+  auto count = [](const LifetimeGpu& gpu, size_t from, PassId p) {
+    return uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+  };
+  struct Case { const char* what; int hazeMode; bool table, check; float patchiness; int testMedium; uint32_t layers; };
+  const Case cases[] = {
+    { "default", 1, false, false, 0.0f, 0, 0u },
+    { "on", 1, true, false, 0.0f, 0, 1u },
+    { "rolling", 1, true, false, 0.6f, 0, HAZE_FLT_LAYERS_ROLLING },
+    { "check", 1, true, true, 0.0f, 0, 1u },
+    { "test medium", 1, true, false, 0.0f, 1, 0u },
+    { "legacy", 0, true, false, 0.0f, 0, 0u },
+    { "off again", 1, false, false, 0.0f, 0, 0u },
+  };
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  uint32_t frame = 1;
+  for (const Case& c : cases) {
+    Settings s;
+    s.hazeMode = c.hazeMode;
+    s.hazeFogLightTable = c.table;
+    s.hazeFogLightTableCheck = c.check;
+    s.hazeRollPatchiness = c.patchiness;
+    s.hazeRollFeatureMeters = c.patchiness > 0.0f ? 6.0f : 0.0f;
+    s.hazeTestMedium = c.testMedium;
+    s.fogVisibilityMeters = 300.0f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 2; ++k, ++frame) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame);
+      const FrameOutputs& o = renderer.outputs();
+      const uint32_t tables = count(gpu, before, PassId::haze_v3_fog_light_table);
+      CHECK(tables == (c.layers != 0u ? 1u : 0u));
+      CHECK(o.args.hazeFogLightTable == c.layers);
+      CHECK((o.hazeFogLightTable != 0) == (c.layers != 0u));
+      CHECK(count(gpu, before, PassId::haze_v3_fog_light_table_check) == (c.check ? 1u : 0u));
+      if (c.hazeMode != 0) {
+        CHECK(count(gpu, before, PassId::haze_v3_lit_medium) == 1u);
+        CHECK(gpu.litArgs.hazeFogLightTable == c.layers);
+        CHECK((gpu.litFogLightTable == o.hazeFogLightTable) == (c.layers != 0u));
+      }
+      if (tables != 0u) {
+        const auto table = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_fog_light_table));
+        const auto lit = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_lit_medium));
+        const auto skyView = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::cloud_sky_transmittance_lut));
+        CHECK(table < lit && (skyView == gpu.passes.end() || skyView < table));
+        if (c.check) {
+          const auto check = std::find(gpu.passes.begin() + before, gpu.passes.end(),
+                                       uint32_t(PassId::haze_v3_fog_light_table_check));
+          CHECK(table < check);
+        }
+        const std::vector<AtmosphereArgs> bound = gpu.bound<AtmosphereArgs>(PassId::haze_v3_fog_light_table,
+                                                                            HAZE_FLT_ATMOSPHERE_ARGS);
+        CHECK(!bound.empty() && bound.back().hazeFogLightTable == c.layers);
+        const std::vector<TextureDesc> t = gpu.liveTextures("Haze v3 Fog Light Table");
+        CHECK(t.size() == 1u);
+        if (t.size() == 1u) {
+          CHECK(t[0].type == TextureType::Tex2D && t[0].format == Format::RGBA32Float);
+          CHECK(t[0].width == HAZE_FLT_WIDTH && t[0].height == 1u + HAZE_FLT_ROWS * c.layers);
+        }
+      } else {
+        CHECK(gpu.liveTextures("Haze v3 Fog Light Table").empty());
+      }
+    }
+  }
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
 }
 
 // hazeFarSunInterval (WP4 4c). At 1 (default) the far-sun pass is today's haze_v3_far_sun and the interval variant
@@ -2817,6 +2897,7 @@ int main(int argc, char** argv) {
   testHazeFarSunInterval();
   testHazeSkyCells();
   testHazeSunMap();
+  testHazeFogLightTable();
   testHazeLocalShadow();
   testHazePackedLayout();
   testFroxelGridOptions();

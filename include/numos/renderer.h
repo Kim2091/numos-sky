@@ -292,6 +292,13 @@ struct FrameOutputs {
   // the sun's visibility of the air past the froxel range, which numosApplyHaze's hazeFarSun takes. 0, with
   // args.hazeFarSunShadow 0, when this frame's dispatchPostDepth did not write it.
   GpuHandle hazeFarSun = 0;
+  // Haze v3 fog light table (rtx.atmosphere.hazeFogLightTable; Texture2D, RGBA32F, lib/haze_v3_fog_light_table.h):
+  // the sky and diffusion part of the fog's light per fog height, written this frame by computeLuts. Bind it as
+  // AtmosphereFogLightTable and define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE in the shaders that call numosHazeFarFog,
+  // numosHazeSkyFog, numosHazeFogCloud, numosEvaluateHaze / numosApplyHaze or numosHazeSegment
+  // (shaders/numos/host/numos_host.slangh), and they read it instead of the full model. 0, with args.hazeFogLightTable
+  // 0, when the setting is off or this frame wrote none; bind any 2D float4 texture then (nothing reads it).
+  GpuHandle hazeFogLightTable = 0;
   // The light shaping atlas the haze reads (FrameInputs::lightShapingAtlas, or a 1x1 white stand-in), for
   // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
   GpuHandle hazeShapingAtlas = 0;
