@@ -1481,6 +1481,11 @@ bool hazeFogLightFromTable<T : IHazeFogLightTable>(T table, HazeMedium m, vec3 s
     layer = min(uint(t), layers - 2u);
     fl = t - float(layer);
   }
+  // Below the ground level the table reaches an optical depth of HAZE_FLT_BELOW_MAX_TAU straight down; deeper points
+  // (a pit far below the ground level) take the full model.
+  if (m.fogAltitudeKm < 0.0f && apFogExtinctionAt(0.0f, args) * -m.fogAltitudeKm > HAZE_FLT_BELOW_MAX_TAU) {
+    return false;
+  }
   const float x = hazeFogLightTableColumn(m.fogAltitudeKm, args);
   const int x0 = min(int(x), int(HAZE_FLT_WIDTH) - 2);
   const float fx = saturate(x - float(x0));

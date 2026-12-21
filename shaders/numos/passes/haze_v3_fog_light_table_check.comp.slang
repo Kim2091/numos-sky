@@ -98,6 +98,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       ? exp2(lerp(HAZE_FLT_SCALE_MIN_LOG2, HAZE_FLT_SCALE_MAX_LOG2, float(hash & 1023u) / 1023.0f)) : 1.0f;
     s_hazeLayerColumnScale = scale;
     const HazeMedium m = hazeMediumAtRel(dirYUp * distanceKm, args);
+    // Not past 80 fog scale heights above the ground level: there the full model's column down to the ground
+    // (apExponentialColumn, exp(h / H) over 87 overflows a float) reads 0 or NaN, and the table, built below
+    // 69 scale heights, holds the right value. The air's source there differs by a few percent.
+    const bool reference = !(m.fogAltitudeKm > 80.0f * args.fogScaleHeightKm);
     const float cloudT = apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler);
     const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT);
     const float sunFogTau = hazeSunFogTau(m, args);
@@ -110,12 +114,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       const vec3 direct = hazeSource(m, view, sun, sunFogTau, sky, args);
       const vec3 directNoLobe = hazeSourceWithoutSunLobe(m, view, sun, sunFogTau, sky, args);
       const vec3 directFog = hazeFogSourcePerExtinction(m, view, sun, sunFogTau, sky, args);
-      if (ok) {
+      if (ok && reference) {
         hazeFltRecord(0u, direct, hazeSourceFrom(m, view, sun, sunFogTau, light, args));
         hazeFltRecord(0u, directNoLobe, hazeSourceWithoutSunLobeFrom(m, view, sun, sunFogTau, light, args));
         hazeFltRecord(1u, directFog, hazeFogSourcePerExtinctionFrom(m, view, sun, sunFogTau, light, args));
-      } else {
-        hazeFltRecord(0u, direct, vec3(1e30f));
       }
     }
     s_hazeLayerColumnScale = 1.0f;

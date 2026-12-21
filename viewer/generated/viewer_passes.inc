@@ -6,7 +6,7 @@
 
 #ifdef NUMOS_PASS
 NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0xd37c1eed4bab1d1cull, 8, 8, 1, 0, 0, 29)
-NUMOS_PASS(viewer_composite_table, "viewer_composite_table.comp.spv", 0x4069ea46c00ec0bcull, 8, 8, 1, 0, 29, 30)
+NUMOS_PASS(viewer_composite_table, "viewer_composite_table.comp.spv", 0x00b0f709a4a06e16ull, 8, 8, 1, 0, 29, 30)
 NUMOS_PASS(viewer_depth, "viewer_depth.comp.spv", 0x90ace3f2bb5759edull, 8, 8, 1, 0, 59, 3)
 #undef NUMOS_PASS
 #endif
