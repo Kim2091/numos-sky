@@ -345,8 +345,8 @@ vec3 hazeGlowWith<V : IHazeVolumes>(V volumes, StructuredBuffer<AerialPerspectiv
     const float n = float(max(args.apFroxelSlices, 1u));
     const float sliceMid = apFroxelDepthToSlice(min(forwardMid, args.apFroxelRange), args) * n;
     const float residualMid = sliceMid >= 1.0f
-      ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (min(sliceMid, n) - 0.5f) / n), 0).a
-      : sliceMid * integrated.SampleLevel(volumeSampler, vec3(screenUv, 0.5f / n), 0).a;
+      ? integrated.SampleLevel(volumeSampler, vec3(screenUv, hazeIntegratedZ((min(sliceMid, n) - 0.5f) / n, args)), 0).a
+      : sliceMid * integrated.SampleLevel(volumeSampler, vec3(screenUv, hazeIntegratedZ(0.5f / n, args)), 0).a;
     vec3 sum = vec3(0.0f);
     for (uint i = 0u; i < kHazeGlowTaps; ++i) {
       const float theta = thetaA + (float(i) + 0.5f) * dTheta;

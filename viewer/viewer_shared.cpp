@@ -112,6 +112,9 @@ Options parse(int argc, char** argv) {
     else if (a == "--print-seed") o.printSeed = true;
     else if (a == "--sequence-every") o.sequenceEvery = std::max(1u, uint32_t(std::stoul(next())));
     else if (a == "--interactive") o.interactive = true;
+    else if (a == "--occluders") o.occluders = true;
+    else if (a == "--occluders-town") o.occluders = o.occludersTown = true;
+    else if (a == "--haze-composite") o.hazeComposite = true;
     else if (a == "--lens") {
       const std::string v = next();
       if (std::sscanf(v.c_str(), "%f,%f", &o.lensMagnification, &o.lensRadius) < 1 || !(o.lensMagnification > 0.0f)) {
@@ -256,6 +259,7 @@ ViewerArgs makeViewerArgs(const FrameOutputs& outs0, const ViewerFrameParams& p)
   va.secondarySky = p.secondarySky ? 1u : 0u;
   va.skyAmbientCheck = p.skyAmbientCheck;
   va.accumFrames = p.accumFrames;
+  va.hazeComposite = p.hazeComposite ? 1u : 0u;
   return va;
 }
 

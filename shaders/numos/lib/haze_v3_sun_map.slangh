@@ -1,0 +1,61 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Haze v3 sun shadow map: the lookup (lib/haze_v3_sun_map.h has the layout; haze_v3_sun_map.comp.slang builds it).
+
+#include "numos/lib/haze_v3_sun_map.h"
+
+// A point must lie this many texels inside a cascade's edge: the 2x2 compare reads one texel past the point's.
+static const float kHazeSunMapMargin = 1.5f;
+// The outer share of each cascade where the finer cascade hands over to the next coarser one, picked per froxel by
+// a dither so the seam is spread over the band and the history blends it.
+static const float kHazeSunMapBand = 0.1f;
+// Depth tolerance of the compare, in texels of the cascade: no bias beyond it, so a thin wall never lets the sun
+// through. The price is a sliver of air within about a texel of a sunlit surface that reads partly shadowed.
+static const float kHazeSunMapEpsilonTexels = 0.05f;
+
+// The sun's visibility (0-1, bilinear over 2x2 depth compares) of `worldPos` from the map, and whether the map
+// covers the point at all (`covered` false: the caller traces its ray). `dither` in [0, 1) picks between two
+// cascades in the hand-over band.
+float hazeSunMapVisibility(Texture2DArray<float> map, HazeSunMapArgs a, vec3 worldPos, float dither, out bool covered) {
+  covered = false;
+  const vec3 rel = worldPos - a.anchor;
+  const float below = a.planeOffset - dot(rel, a.sunDirection);
+  if (!(below >= 0.0f && below <= a.depthRange)) {
+    return 1.0f;
+  }
+  const vec2 planar = vec2(dot(rel, a.basisU), dot(rel, a.basisV));
+  const float n = a.resolution;
+  const uint count = min(uint(a.cascadeCount), HAZE_SUN_MAP_MAX_CASCADES);
+  for (uint c = 0u; c < count; ++c) {
+    const vec4 cascade = a.cascade[c];
+    // Continuous texel coordinates: texel i covers [i, i + 1).
+    const vec2 t = (planar - cascade.xy) * cascade.w + 0.5f * n;
+    if (any(t < vec2(kHazeSunMapMargin)) || any(t > vec2(n - kHazeSunMapMargin))) {
+      continue;
+    }
+    // 0 at the usable edge, 1 at the centre.
+    const vec2 inside = (min(t, vec2(n) - t) - kHazeSunMapMargin) / max(0.5f * n - kHazeSunMapMargin, 1.0f);
+    const float edge = min(inside.x, inside.y);
+    if (c + 1u < count && edge < kHazeSunMapBand && dither * kHazeSunMapBand > edge) {
+      continue;
+    }
+    const vec2 p = t - 0.5f;
+    const vec2 base = floor(p);
+    const vec2 f = p - base;
+    const float limit = below - kHazeSunMapEpsilonTexels * cascade.z;
+    float visibility = 0.0f;
+    for (uint k = 0u; k < 4u; ++k) {
+      const vec2 offset = vec2(float(k & 1u), float(k >> 1u));
+      const int2 texel = int2(base + offset);
+      const float depth = map.Load(int4(texel, int(c), 0));
+      const vec2 w2 = lerp(1.0f - f, f, offset);
+      visibility += (depth >= 0.0f && limit <= depth) ? w2.x * w2.y : 0.0f;
+    }
+    covered = true;
+    return visibility;
+  }
+  return 1.0f;
+}

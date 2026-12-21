@@ -427,8 +427,8 @@ struct AtmosphereArgs {
 
   float cloudCirrusShadowCenterZ;
   float cloudCirrusHaloStrength;   // the 22 degree halo; 0: none
-  float padCirrus1;
-  float padCirrus2;
+  uint  hazeRollThinFogSkip;       // 1: froxels whose fog extinction is under 1/2048 of the medium's take the even fog (hazeRollFroxelFactor)
+  uint  hazeSunLobe;               // 1: the lit medium and integrated volumes hold the sun's lobes in a second half (rtx.atmosphere.hazeSunPhasePerPixel)
 
   // Height fog colour: the fog's single-scattering albedo per channel is fogAlbedo times this tint.
   float fogTintR;

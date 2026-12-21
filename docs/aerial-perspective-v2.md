@@ -114,13 +114,15 @@ One participating medium, evaluated identically by both volumes:
 
 ### 4.2 Near field: froxel grid
 
-* **Resolution.** X = ceil(renderWidth / `aerialPerspectiveFroxelSizePixels`), Y likewise; default
+* **Resolution.** X = ceil(renderWidth / `aerialPerspectiveFroxelSizePixels`), Y likewise (with
+  `aerialPerspectiveFroxelMaxColumns`, the size grows until X fits under the cap); default
   8 px, i.e. 240 x 135 at a 1080p render resolution, the same XY as Remix's default grid.
   Z = `aerialPerspectiveFroxelDepthSlices`, default 96.
 * **Range.** `aerialPerspectiveFroxelRangeMeters`, default 1000 m (Remix: 20 m). That is where scene
   shadows and local lights live; past it the far field takes over.
 * **Slice distribution.** Linear near the camera, exponential far:
-  `z(w) = d0 * ((1 + R / d0)^w - 1)`, `d0 = R / 500` (2 m at the default range), z = forward view
+  `z(w) = d0 * ((1 + R / d0)^w - 1)`, `d0 = R / 500` (2 m at the default range; or
+  `aerialPerspectiveFroxelLinearDepthMeters`), z = forward view
   distance. At the defaults each slice is ~6.5 % deeper than the previous: 0.13 m thick at the
   camera, 0.8 m at 10 m, 6.6 m at 100 m, 65 m at 1 km. Inside its 20 m Remix's quadratic grid is
   still finer (0.44 m at 10 m); matching it there takes ~128 slices. Past 20 m Remix has nothing,
@@ -342,6 +344,138 @@ One participating medium, evaluated identically by both volumes:
       (aux A), edge-aware like the sky's, and the lit medium then reads it from that copy. This takes the
       stair steps off shaft edges with large froxels, and the shafts get softer. The hidden depth's reach
       grows with it.
+    **Fewer and cheaper froxels** (2026-12-20). Picture identical at the defaults (checked bit for bit in the
+    viewer with `--occluders`, a TLAS test scene that runs the traced passes):
+    * Rolling fog. `hazeRollWisps` tests its fade (the finest octave's `hazeOctaveKeep` at the footprint)
+      before the three noise octaves and returns 0 where it is 0; the caller adds fade x turbulence x that to
+      1, which is 1 for +0 and -0 alike. `hazeRollFactor` returns 1 there without banks before it touches the
+      noise cells, and `hazeRollFroxelFactor` skips the per-tap medium and noise for the whole slice when
+      every tap would be 1 (no banks, footprint at least 0.25025 features: 0.1 % past the fade's end, so the
+      test holds whatever rounding the two places compile to), adding 1 per tap so the sum and division are
+      unchanged. With 4 px froxels the wisps are gone past about 125 m (about a third of the slices), with 8 px
+      on nearly half. `hazeRollSkipThinFog` (off by default, not bit-identical) also gives the even fog to a
+      slice whose fog extinction at its middle is under 2^-11 (a half float's step next to 1) of the whole
+      medium's: there the rolling fog only ever changed the 16-bit volumes by rounding. In the viewer it is
+      identical in the Clear, Haze and Fog presets and only acts where the fog is all but gone.
+    * Volume layout. Under v3 (outside debug views 9 and 10) the lighting pass keeps the sun's visibility
+      history in aux A, which always held the same value as the lighting volume's A, and writes no lighting
+      volume (`ApLightingArgs::packedVisibility`). So v3 allocates neither the lighting pair nor legacy's near
+      scatter (v3's composite reads its own integrated volume) nor the host light injection (v3 forces
+      `apHostLightInjection` to 0): `FrameOutputs::apFroxelLighting` and `apLightInjection` are 0 under v3.
+      Sun, sky, age and local-light visibility stay in one RGBA16F pair (8-bit never converges, "Formats").
+      The lit medium reads the sun from aux A (filtered or as traced). Debug views 9 and 10 put the surface
+      clamp's share in aux A, so they keep the lighting pair; the history key holds the layout, so a switch
+      between layouts or modes resets the history, and the volumes of the other layout are released.
+      Near-field volumes per froxel under v3: 64 bytes before (near scatter, lighting pair, aux pair,
+      injection, lit medium, integrated, RGBA16F each), 32 after (aux pair, lit medium, integrated): at a
+      1080p render 4 px / 256 slices (33.2 M froxels) 2.0 GiB -> 1.0 GiB, at 6 px / 160 (9.2 M) 0.55 ->
+      0.27 GiB. Legacy keeps its layout.
+    * Grid options. `aerialPerspectiveFroxelLinearDepthMeters` (0 by default: range / 500, 2 m at 1 km) sets
+      d0 of the slice mapping, `z(w) = d0 ((1 + R / d0)^w - 1)`. A larger d0 puts fewer slices right at the
+      camera (at 256 slices and d0 = 2 m, 28 lie within 2 m) and spaces the rest more evenly: at 8 m, 160
+      slices step 3.0 % per slice past 10 m against 2.46 % with 256 at 2 m. `aerialPerspectiveFroxelMaxColumns`
+      (0 by default: no cap) caps the grid's columns: past it the froxels grow on screen in both directions, so
+      the grid keeps its angular cell size at any render resolution (a 1440p render at 4 px is 640 x 360 x 256,
+      59 M froxels, without a cap). The glow window follows the grown froxel size.
+
+    **The sun's phase per pixel** (`hazeSunPhasePerPixel`, off by default, 2026-12-20). The lit medium takes
+    one view direction per froxel column, so the sun's sharp single-scattering lobes (the air's Mie lobe, FO4
+    runs anisotropy 0.97, and the fog's droplet or HG lobe) were sampled once per column: looking at the sun the
+    halo carried a pattern of concentric froxel squares, which shrank only with smaller froxels. With the option
+    (and a host that sets `FrameInputs::hostReadsSunLobe`) the lit medium and the integrated volume are twice as
+    deep (`args.hazeSunLobe`). Slices [0, n) hold everything but those two lobes. Slices [n, 2n) hold the two
+    lobes' light without their phase (`hazeSunLobeSource`: the Mie part through the fog column, the fog part
+    through the delta-scaled column with Fog Diffusion or its first scattering order without), and in A the Mie
+    part's grey, integrated with the same optical depths. The lookup (`hazeNearLookupWith`, and
+    `hazeIntegratedRead` for single-slice readers) multiplies them by the phase of the pixel's own ray: the Mie
+    share's HG plus the rest's fog phase. Exact for each lobe alone; for a mix, exact where the two carry light of
+    the same colour (both are the sun's beam times a grey-ish coefficient). A holds the Mie share, not the fog's:
+    in fog the Mie lobe carries a few 1e-4 of the light, under a half float's step next to 1, while at the sun
+    its phase is about 17000 times the fog's (a first version kept the fog's share and its rounding brightened
+    the halo's core by 6 %). Rayleigh, the local volumes' lobe, the fog's higher orders and its diffused light
+    keep the column's direction (broad phases); sky and local light are unchanged.
+    Every read of the v3 integrated volume goes through `hazeIntegratedZ` / `hazeIntegratedLobeZ`
+    (`hazeNearLookupWith`, `hazeGlowWith`, the reference pass). A host that samples `apNearScatter` itself
+    (the Remix runtime's raster particles) must switch to `hazeIntegratedRead` before it sets the flag;
+    without the flag the setting does nothing and the picture is bit-identical to before.
+    Cost per froxel: two more RGBA16F texels (16 bytes more per froxel). In the NUMOS viewer
+    (1080p, Haze, sun at 35 degrees, rolling fog, shared GPU, medians of five runs) the lit medium stays within
+    noise (6/160: 8.0 ms either way) and the integration adds 0.08 ms (0.12 -> 0.20); the composite reads two
+    or three more texels per tap. Measured against a 2 px reference, the halo's error near the sun at 6/160 and
+    8/128 with the option is at most 0.08 % in clear air with Mie 0.97 (4/256 without: 0.34 %, 8/128
+    without: 1.6 %) and 0.3-0.5 % in haze (4/256 without: 0.8 %, 8/128 without: 2.1 %); in the Fog preset the
+    froxel error is the rolling fog's and the option changes little.
+    The viewer's `--haze-composite` reads the near field as Remix does (`numosEvaluateHaze`) and sets the host
+    flag. Halo checks also need `--occluders`. Fixed (2026-12-20, older than this change): on a frame that
+    traces neither Scene Shadows nor Local Light Shadows (no TLAS, or both off), `dispatchPostDepth` returns
+    before it writes the hidden depth, yet the lit medium and the integration still skipped by it
+    (`aerialPerspectiveSkipHiddenFroxels`, on by default), and the near field stayed almost empty. Such a frame
+    now sets `hazeSkipHidden` 0, so nothing is skipped by a hidden depth that was not written that frame (the
+    same picture as with the option off).
+    **Fewer froxel rays** (2026-12-20, WP4 of the haze optimization plan; every option off by default, so
+    the default picture and passes are unchanged).
+    * `hazeFarSunInterval` (1 by default, up to 4): `haze_v3_far_sun_interval` spreads the far-sun rays over
+      interval x interval frames. Each frame the columns of one phase of the pattern trace (column x mod n +
+      n (y mod n) = frame mod n^2); the others keep what they wrote last frame, and the volume and its readers
+      (`hazeFarSunVisibility`) are unchanged. Every column traces when the volume holds nothing usable (new
+      volume, history reset, camera cut, or a frame without the pass), and a column traces out of turn when its
+      deepest surface moved by more than the readers' depth tolerance (`kHazeFarSunDepthTolerance`): new air
+      in the column. At 2 the pass traces a quarter of its rays; the far-air shadows follow a moving sun or
+      camera up to n^2 - 1 frames late. At 1 the pass is today's `haze_v3_far_sun`, byte for byte.
+    * `hazeSkyVisibilityCellPixels` and `hazeSkyVisibilitySlices` (0 by default): the sky's visibility is
+      traced on its own cell grid, max(froxel size, cell pixels) pixels wide over the render resolution and
+      min(froxel slices, slices) deep (at least 16; 0 keeps the froxel grid's), over the same slice
+      distribution. `haze_v3_sky_visibility` is the sky part of the froxel lighting pass on that grid: its
+      AtmosphereArgs are the frame's with the cell grid in `apFroxelSizeX/Y` and `apFroxelSlices`, so the
+      froxel helpers work on cells. Per cell: the jittered sample in front of the surface with its guard ray,
+      reprojected history (its own RG16F pair, visibility and age, with its own reset), the sky ray on the
+      cell's turns (every other frame by the hashed phase, every frame in a penumbra, 4 strata when fresh),
+      the contradiction check, the silhouette hold and the hidden-cell skip (past the deepest surface of the
+      3x3 cell columns around it). The cell tile depth is the tile depth pass run a second time with the cell
+      grid. The lighting pass then traces no sky (`sunOnly` 1, `skyWithSun` 0: the sun every frame) and
+      leaves aux R as it was, and the froxel filter's `aerial_perspective_froxel_filter_sky_upsample` variant,
+      which then runs every frame, writes R from the cells: trilinear at the froxel's centre, leaving out cell
+      columns whose deepest surface lies in front of the froxel (the one-sided rule of `hazeColumnTaps`; all
+      columns when every one is in front). The sky filter radius does not apply to the cells. Switching
+      between the grids resets the froxel history once; the cell volumes (RG16F pair plus an RG32F tile depth
+      pair, ~11 MB at 1080p with 12 px cells and 96 slices) exist only while the option is on. Today's
+      sky visibility at 4 px froxels is filtered over 3 froxels, about 12 px; 12 px cells read with the
+      trilinear taps cover about the same. Above 16 px a cell straddling an edge-on wall mixes indoor and
+      outdoor air over a wider band (check doorways and windows before using it). Rays: at 1080p, 4 px / 256
+      slices, 16.6 M sky rays a frame become about 0.7 M with 12 px / 96 slices.
+    * `hazeSunShadowMap` (0 by default): the sun's visibility from a ray-traced depth map along the sun instead
+      of one sun ray per froxel. 1 uses it, 2 only for grids of 2 M froxels or more, 3 compares (the rays decide,
+      `[Haze sun map] compare` log lines every 60 frames count where the map disagrees, and debug views 1 and 6
+      show the disagreement). `haze_v3_sun_map` traces 4 camera-centred cascades (half-widths 1/64, 1/16, 1/4 and
+      1.05 of the froxels' farthest distance, the range times the frustum's corner factor; the outer one grows by
+      the camera's travel), `hazeSunShadowMapResolution` texels a side (512, 1024 by default, 2048), R32F, over
+      `hazeSunShadowMapFrames` frames (1-16, 8 by default; one interleave phase a frame) into the back map, then
+      swaps it to the front. A build freezes the sun direction, the plane's axes and the cascade centres (ahead
+      by the camera's travel, snapped to whole texels, so texels stay on world lines while the sun is still).
+      Each texel traces two rays from a plane 1.05 reaches toward the sun: an any-hit ray toward the sun (a hit
+      stores -1: the column is shadowed), else a closest-hit ray down the column over 2.2 reaches (its distance,
+      or no hit). Both origins stay within a few kilometres of the camera: one closest-hit ray from far upstream
+      cost about 370 ns a texel on an RTX 5080, the pair 1-2.5 ns. The map pass runs at the top of the near
+      field, before the tile depth, in its own zone "Haze v3 Sun Map". The lighting pass's third variant,
+      `aerial_perspective_froxel_lighting_traced_sunmap`, reads the front map (lib/haze_v3_sun_map.slangh):
+      the finest cascade holding the sample with a 1.5-texel margin (dithered hand-over in the outer 10 %), a
+      bilinear 2x2 depth compare with a 0.05-texel tolerance and no bias, so walls never leak and air within
+      about a texel of a sunlit surface can read partly shadowed. Where the map answers, the sun is sampled
+      every frame at the single rate, and the contradiction check confirms with lookups. Samples the map does
+      not cover, samples within `hazeSunShadowMapRayMeters` (0 by default) of the camera, and every froxel while
+      no complete map is valid (first build, after a camera cut, history reset or frame gap, or once the sun
+      moved 0.25 degrees from the front map's) trace their ray as before; the other two variants are
+      unchanged byte for byte. `hazeSunShadowMapSamples` (1-4) adds lookups at more jittered points of the
+      froxel (depth clamp only, no guard ray). Memory: 2 x 16 MiB at 1024 (2 x 64 MiB at 2048), only while on.
+      Viewer, 1920x1080, `--occluders-town` (190 k triangles, cheap rays), RTX 5080: the map costs 0.055 ms a
+      frame at 1024 / 8 frames, 0.14 ms at 2048 / 16, 0.02 ms at 512; the froxel lighting pass at 4 px / 256
+      slices 2.58 -> 1.96 ms (1.63 -> 1.45 ms with 12 px sky cells), at 6 / 160 0.73 -> 0.58 ms. In game the
+      froxel sun rays cost far more (0.5-0.9 ns each on a 6.6 M-triangle town, 33 M of them at 1080p 4 px).
+      Compare mode, 1024: 0.2 % of samples disagree (half lit by the map where the ray is shadowed, half the
+      other way, nearly all within a texel of a shadow edge; 0.1 % at 2048, 0.4 % at 512); leaks with all four
+      texels lit (an occluder no texel's ray met: poles, rails thinner than a texel) 0.0001 % of samples.
+      Picture against the rays: mean difference 0.025 % (fog) and 0.005 % (haze), about the change of sky
+      filter radius 1 -> 2, the same with `hazeSunPhasePerPixel` on or off.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
@@ -366,7 +500,8 @@ One participating medium, evaluated identically by both volumes:
   31 m, far below a scale height). The composite evaluates the RGB transmittance per pixel, exactly,
   instead of reading a filtered texture.
 * **Formats.** Lighting: RGBA16F (local RGB, sun visibility) + RGBA16F aux (sky visibility, age,
-  local-light visibility, and a copy of the sun visibility for the debug view), double-buffered;
+  local-light visibility, and a copy of the sun visibility for the debug view), double-buffered (under
+  haze v3 the aux pair alone, its A the sun's history; "Fewer and cheaper froxels" above);
   integrated: RGBA16F; the host injection volume: RGBA16F, allocated with the grid. 3.11 M froxels
   -> 2 x 49.8 MB + 24.9 MB + 24.9 MB = **~150 MB**, plus the far field's 6.3 MB and the tile depth
   textures' 0.4 MB: **~156 MB** in all (Remix's default grid: ~54 MB plus its reservoirs). Until

@@ -27,7 +27,7 @@ struct ViewerArgs {
   vec3  moonRadiance;       // the brightest active moon light, FrameOutputs::lights[kFirstMoonLight + i]
   uint  skyAmbientCheck;   // --sky-ambient-check: 0 off; 1-3 write a diagnostic (viewer_composite)
   vec3  moonDirection;      // its propagation direction
-  float pad2;
+  uint  hazeComposite;      // --haze-composite: under haze v3, the host's v3 composite (numosEvaluateHaze)
   vec3  flashPosition;      // FrameOutputs::lights[kLightningLight], a sphere light (render space)
   float flashRadius;
   vec3  flashRadiance;      // 0 while there is no flash

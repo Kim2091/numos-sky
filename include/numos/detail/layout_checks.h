@@ -8,6 +8,7 @@
 #include "numos/lib/atmosphere_args.h"
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/haze_v3_volume.h"
+#include "numos/lib/haze_v3_sun_map.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/util/camera.h"
 #include "numos/lib/generate_mipmap.h"
@@ -220,8 +221,8 @@ static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowDirZ) == 1528, "Atmosphe
 static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowCenterX) == 1532, "AtmosphereArgs::cloudCirrusShadowCenterX offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusShadowCenterZ) == 1536, "AtmosphereArgs::cloudCirrusShadowCenterZ offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudCirrusHaloStrength) == 1540, "AtmosphereArgs::cloudCirrusHaloStrength offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padCirrus1) == 1544, "AtmosphereArgs::padCirrus1 offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padCirrus2) == 1548, "AtmosphereArgs::padCirrus2 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeRollThinFogSkip) == 1544, "AtmosphereArgs::hazeRollThinFogSkip offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeSunLobe) == 1548, "AtmosphereArgs::hazeSunLobe offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintR) == 1552, "AtmosphereArgs::fogTintR offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintG) == 1556, "AtmosphereArgs::fogTintG offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, fogTintB) == 1560, "AtmosphereArgs::fogTintB offset differs from the shader");
@@ -405,5 +406,20 @@ static_assert(offsetof(HazeFogVolume, boundRadius) == 92, "HazeFogVolume::boundR
 static_assert(offsetof(HazeFogVolume, ambient) == 96, "HazeFogVolume::ambient offset differs from the shader");
 static_assert(offsetof(HazeFogVolume, padVolume) == 108, "HazeFogVolume::padVolume offset differs from the shader");
 static_assert(sizeof(HazeFogVolume) >= 112, "HazeFogVolume is smaller than the shader layout");
+
+// HazeSunMapArgs: 12 members, 176 bytes in the shader layout
+static_assert(offsetof(HazeSunMapArgs, sunDirection) == 0, "HazeSunMapArgs::sunDirection offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, planeOffset) == 12, "HazeSunMapArgs::planeOffset offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, basisU) == 16, "HazeSunMapArgs::basisU offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, depthRange) == 28, "HazeSunMapArgs::depthRange offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, basisV) == 32, "HazeSunMapArgs::basisV offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, resolution) == 44, "HazeSunMapArgs::resolution offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, anchor) == 48, "HazeSunMapArgs::anchor offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, cascadeCount) == 60, "HazeSunMapArgs::cascadeCount offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, cascade) == 64, "HazeSunMapArgs::cascade offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, build) == 128, "HazeSunMapArgs::build offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, flags) == 144, "HazeSunMapArgs::flags offset differs from the shader");
+static_assert(offsetof(HazeSunMapArgs, limits) == 160, "HazeSunMapArgs::limits offset differs from the shader");
+static_assert(sizeof(HazeSunMapArgs) >= 176, "HazeSunMapArgs is smaller than the shader layout");
 
 } // namespace numos::detail

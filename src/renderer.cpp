@@ -1302,8 +1302,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apFroxelSizeY = active ? grid.y : 0u;
     args.apFroxelSlices = active ? grid.z : 0u;
     args.apFroxelRange = grid.range;
-    args.apFroxelLinearDepth = grid.range / kApFroxelLinearDepthFraction;
-    args.apFroxelLogScale = std::log(1.0f + kApFroxelLinearDepthFraction);
+    args.apFroxelLinearDepth = grid.linearDepth;
+    args.apFroxelLogScale = grid.logScale;
     // Host input (Remix: froxelMaxDistanceMeters in world units while its volumetrics are on).
     args.apStartDistance = std::max(m_inputs.volumetricsHandoffWorldUnits, 0.0f);
 
@@ -1394,7 +1394,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // The window is at least as wide on screen as at the default froxel size. In froxel widths alone it shrank
     // with smaller froxels, and the hand-over to the froxels showed as a ring close around the lamp.
     constexpr float kGlowWindowReferencePixels = 8.0f;
-    const float froxelPixels = static_cast<float>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+    const float froxelPixels = static_cast<float>(apGrid().sizePixels);
     args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f)
                                * std::max(kGlowWindowReferencePixels / froxelPixels, 1.0f);
     {
@@ -1455,6 +1455,9 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeRollTurbulence = std::clamp(m_settings.hazeRollTurbulence, 0.0f, 1.0f);
     args.hazeRollPatchiness = std::clamp(m_settings.hazeRollPatchiness, 0.0f, 1.0f);
     args.hazeRollWispGaps = std::clamp(m_settings.hazeRollWispGaps, 0.0f, 1.0f);
+    args.hazeRollThinFogSkip = m_settings.hazeRollSkipThinFog ? 1u : 0u;
+    // The sun's phase per pixel: only for a host that reads the near field through the helpers.
+    args.hazeSunLobe = hazeV3 && m_settings.hazeSunPhasePerPixel && m_inputs.hostReadsSunLobe ? 1u : 0u;
     args.hazeRollFeatureKm = hazeRollFeatureKm();
     args.hazeRollFadeStart = 0.8f * args.apFroxelRange;
     // In bank cells, wrapped to the noise's period: small enough for a float after any time (haze_roll.h).
@@ -2110,13 +2113,29 @@ Renderer::Impl::ApGrid Renderer::Impl::apGrid() const {
     width = m_inputs.camera.resolution.x;
     height = m_inputs.camera.resolution.y;
   }
-  const uint32_t size = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+  uint32_t size = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+  // A column cap keeps the froxels square: past it they grow on screen in both directions, so the grid keeps its
+  // angular cell size at any render resolution instead of growing with it.
+  const uint32_t maxColumns = static_cast<uint32_t>(std::max(m_settings.aerialPerspectiveFroxelMaxColumns, 0));
+  if (maxColumns > 0u && (width + size - 1u) / size > maxColumns) {
+    size = (width + maxColumns - 1u) / maxColumns;
+  }
   ApGrid grid;
+  grid.sizePixels = size;
   grid.x = std::max((width + size - 1u) / size, 1u);
   grid.y = std::max((height + size - 1u) / size, 1u);
   grid.z = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFroxelDepthSlices, 16, 256));
   // A NUMOS length (metres) into the host's units, where the grid lives.
   grid.range = std::max(m_settings.aerialPerspectiveFroxelRangeMeters, 1.0f) * 0.001f * hazeWorldUnitsPerKm();
+  // The slices are linear up to about d0 and logarithmic past it: depth(w) = d0 (e^(w ln(1 + range / d0)) - 1).
+  if (m_settings.aerialPerspectiveFroxelLinearDepthMeters > 0.0f) {
+    const float d0 = m_settings.aerialPerspectiveFroxelLinearDepthMeters * 0.001f * hazeWorldUnitsPerKm();
+    grid.linearDepth = std::clamp(d0, grid.range * 1e-5f, grid.range * 0.5f);
+    grid.logScale = std::log(1.0f + grid.range / grid.linearDepth);
+  } else {
+    grid.linearDepth = grid.range / kApFroxelLinearDepthFraction;
+    grid.logScale = std::log(1.0f + kApFroxelLinearDepthFraction);
+  }
   return grid;
 }
 
@@ -2381,7 +2400,14 @@ void Renderer::Impl::buildHazeVolumes(PassRecorder& rec) {
   m_hazeVolumeCount = static_cast<uint32_t>(packed.size());
 }
 
-void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid) {
+bool Renderer::Impl::apPackedVisibility(const AtmosphereArgs& args) {
+  // kApDebugViewSurfaceClamp (9) and kApDebugViewSurfaceGuard (10) in lib/aerial_perspective.slangh.
+  return args.apHazeMode != 0u && args.apDebugView != 9u && args.apDebugView != 10u;
+}
+
+// legacyVolumes: the lighting pass writes the lighting pair (legacy, and v3 under debug views 9 and 10), and legacy's
+// integration and host light injection may run. Otherwise those four volumes are released (apPackedVisibility).
+void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid, bool legacyVolumes) {
   if (!m_apFarScatter.isValid()) {
     replaceTexture(rec, m_apFarScatter, createTexture(rec, "Atmosphere AP Far Scatter", TextureType::Tex3D,
       Format::RGBA16Float, kApFarSizeX, kApFarSizeY, kApFarSlices, 1));
@@ -2396,24 +2422,63 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
     }
   }
 
-  const Texture& near = m_apNearScatter;
-  if (near.isValid() && near.desc.width == grid.x && near.desc.height == grid.y && near.desc.depth == grid.z) {
+  if (!m_apVolumeStandIn.isValid()) {
+    replaceTexture(rec, m_apVolumeStandIn, createTexture(rec, "Atmosphere AP Volume Stand-in", TextureType::Tex3D,
+      Format::RGBA16Float, 1, 1, 1, 1));
+    replaceTexture(rec, m_apLightingOutputStandIn, createTexture(rec, "Atmosphere AP Lighting Output Stand-in",
+      TextureType::Tex3D, Format::RGBA16Float, 1, 1, 1, 1));
+  }
+
+  auto sized = [&](const Texture& t) {
+    return t.isValid() && t.desc.width == grid.x && t.desc.height == grid.y && t.desc.depth == grid.z;
+  };
+  if (!sized(m_apFroxelAux[0])) {
+    // Any resize invalidates the history; the old images stay alive while a command list uses them. The legacy
+    // volumes go too and come back below at the new size if they are wanted.
+    for (uint32_t i = 0; i < 2; ++i) {
+      // RGBA16F, not RGBA8: an 8-bit visibility blended toward 0 never got there (4.2, "Formats").
+      replaceTexture(rec, m_apFroxelAux[i], createTexture(rec,
+        i == 0 ? "Atmosphere AP Froxel Aux 0" : "Atmosphere AP Froxel Aux 1", TextureType::Tex3D,
+        Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+    }
+    replaceTexture(rec, m_apNearScatter, Texture {});
+    for (Texture& t : m_apFroxelLighting) {
+      replaceTexture(rec, t, Texture {});
+    }
+    replaceTexture(rec, m_apLightInjection, Texture {});
+    resizeShared(rec, grid);
+    m_apHistoryValid = false;
+  }
+  if (!legacyVolumes) {
+    if (m_apNearScatter.isValid()) {
+      // Haze v3 left debug views 9 and 10, or legacy: the history key's change resets the history.
+      replaceTexture(rec, m_apNearScatter, Texture {});
+      for (Texture& t : m_apFroxelLighting) {
+        replaceTexture(rec, t, Texture {});
+      }
+      replaceTexture(rec, m_apLightInjection, Texture {});
+    }
     return;
   }
-  // Any resize invalidates the history; the old images stay alive while a command list uses them.
+  if (m_apNearScatter.isValid()) {
+    return;
+  }
   replaceTexture(rec, m_apNearScatter, createTexture(rec, "Atmosphere AP Near Scatter", TextureType::Tex3D,
     Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
   for (uint32_t i = 0; i < 2; ++i) {
     replaceTexture(rec, m_apFroxelLighting[i], createTexture(rec,
       i == 0 ? "Atmosphere AP Froxel Lighting 0" : "Atmosphere AP Froxel Lighting 1", TextureType::Tex3D,
       Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
-    // RGBA16F, not RGBA8: an 8-bit visibility blended toward 0 never got there (4.2, "Formats").
-    replaceTexture(rec, m_apFroxelAux[i], createTexture(rec,
-      i == 0 ? "Atmosphere AP Froxel Aux 0" : "Atmosphere AP Froxel Aux 1", TextureType::Tex3D,
-      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
   }
   replaceTexture(rec, m_apLightInjection, createTexture(rec, "Atmosphere AP Light Injection", TextureType::Tex3D,
     Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+  const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+  rec.gpu().clearTexture(m_apLightInjection.handle, zero);
+  m_apHistoryValid = false;
+}
+
+// The per-column volumes of the grid (tile depth pair, hidden depth), on a resize.
+void Renderer::Impl::resizeShared(PassRecorder& rec, const ApGrid& grid) {
   // RG32F (the deepest and the nearest surface of each column's tile): kApNoSurface (1e30) does not fit a half.
   for (uint32_t i = 0; i < 2; ++i) {
     replaceTexture(rec, m_apTileDepth[i], createTexture(rec,
@@ -2428,9 +2493,6 @@ void Renderer::Impl::ensureAerialPerspectiveResources(PassRecorder& rec, const A
     const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     rec.gpu().clearTexture(m_apHiddenDepth.handle, zero);
   }
-  const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-  rec.gpu().clearTexture(m_apLightInjection.handle, zero);
-  m_apHistoryValid = false;
 }
 
 // One [Haze] line with the v3 haze's medium and its local lights: when the haze mode, the interior state, the
@@ -2469,7 +2531,6 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   GpuZone zone(rec.gpu(), "Atmosphere Aerial Perspective");
 
   const ApGrid grid = apGrid();
-  ensureAerialPerspectiveResources(rec, grid);
 
   // The gather sets the light count the args publish; everything below reads it. The cloud args
   // put the key light (the sun, or the moon at night) in the sun slot.
@@ -2477,11 +2538,14 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   buildHazeVolumes(rec);
   AtmosphereArgs args = getCloudArgs();
   logHazeState(args);
+  const bool packed = apPackedVisibility(args);
+  ensureAerialPerspectiveResources(rec, grid, !packed);
 
   // History is only meaningful for the same grid over consecutive frames.
   const ApHistoryKey key { grid.x, grid.y, grid.z, args.apFroxelRange, args.apWorldUnitsPerKm, args.apSceneShadow,
                           args.apHazeMode != 0u ? 1u : 0u,
-                          args.apHazeMode != 0u && args.hazeSealed == 0u && m_inputs.opaqueTlas != 0 ? 1u : 0u };
+                          args.apHazeMode != 0u && args.hazeSealed == 0u && m_inputs.opaqueTlas != 0 ? 1u : 0u,
+                          packed ? 1u : 0u };
   const bool historyUsable = m_apHistoryValid && !m_inputs.cameraCut
     && m_apLastFrame + 1u == m_inputs.frameIndex && std::memcmp(&key, &m_apHistoryKey, sizeof(key)) == 0;
   args.apHistoryReset = historyUsable ? 0u : 1u;
@@ -2586,6 +2650,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   m_hazeFarSunValid = false;
   m_hazeLocalShadowValid = false;
   m_hazeSkyShadowValid = false;
+  m_hazeSkyUpsample = false;
   if (!m_apNearPending) {
     return;
   }
@@ -2607,6 +2672,22 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   const bool hazeV3LocalShadow = hazeV3 && m_apNearArgs.apLocalLightShadows != 0u
     && m_apNearArgs.apLocalLightCount != 0u && m_inputs.opaqueTlas != 0;
   AtmosphereArgs nearArgs = m_apNearArgs;
+  // Sky visibility on its own cell grid (WP4 4b, off by default): the lighting pass leaves aux R alone and the
+  // froxel filter fills it from the cells. Switching between the two resets the froxel history, whose R is stale
+  // under the cells.
+  ApGrid skyCells {};
+  const bool skyOnCells = hazeV3SkyShadow && hazeSkyGrid(m_apNearGrid, skyCells);
+  if (skyOnCells != m_hazeSkyCellsLast) {
+    nearArgs.apHistoryReset = 1u;
+  }
+  m_hazeSkyCellsLast = skyOnCells;
+  if (!skyOnCells && m_hazeSkyVis[0].isValid()) {
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeSkyVis[i], Texture {});
+      replaceTexture(rec, m_hazeSkyTileDepth[i], Texture {});
+    }
+    m_hazeSkyHistoryValid = false;
+  }
   if (hazeV3) {
     if (!hazeV3LocalShadow) {
       nearArgs.apLocalLightCount = 0u;
@@ -2616,6 +2697,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   }
   const AtmosphereArgs& args = nearArgs;
   const ApGrid grid = m_apNearGrid;
+  const bool packed = apPackedVisibility(args);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
 
@@ -2636,10 +2718,18 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   // The host's linear view Z is at the render resolution. Without it the 1x1 stand-in is read.
   const uint32_t hazeWidth = linearViewZ != 0 ? std::max(m_inputs.renderWidth, 1u) : 1u;
   const uint32_t hazeHeight = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
+  const bool sunMapWanted = hazeSunMapWanted(args, m_apNearGrid, hazeV3SunShadow);
+  if (!sunMapWanted && (m_hazeSunMap[0].isValid() || m_hazeSunMapStats.isValid())) {
+    releaseHazeSunMap(rec);
+  }
   if (hazeV3 && !hazeV3SunShadow && !hazeV3LocalShadow) {
     dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, false, false, false);
     return;
   }
+
+  // ---- sun shadow map (hazeSunShadowMap, off by default): one phase of the map being built ----
+  // The tile depth below is independent of it; the barrier after the tile depth covers both for the lighting pass.
+  const bool sunMapRead = sunMapWanted && dispatchHazeSunMap(rec, args, m_apNearGrid);
 
   // ---- tile depth: the deepest surface of every column's screen tile ----
   // Paired with the lighting history: the spare one keeps the previous frame's.
@@ -2662,7 +2752,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   const uint32_t localFilterRadius = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveLocalLightFilterRadius, 0, 2));
   const bool localFilter = localFilterRadius > 0u && args.apLocalLightCount != 0u && args.apLocalLightShadows != 0u
     && m_inputs.opaqueTlas != 0;
-  const uint32_t skyFilterRadius = hazeV3SkyShadow
+  const uint32_t skyFilterRadius = hazeV3SkyShadow && !skyOnCells
     ? static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSkyFilterRadius, 0, 2)) : 0u;
   // The sun visibility's filter (v3 with Scene Shadows only). Not under debug views 9 and 10, which put the surface
   // clamp's share in aux A.
@@ -2694,12 +2784,13 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     }
     rec.bindBuffer(AP_LIGHTING_LIGHTS, m_apLightBuffer);
     rec.bindBuffer(AP_LIGHTING_CLUSTERS, m_apLightClusterBuffer);
-    rec.bindTexture(AP_LIGHTING_HISTORY, m_apFroxelLighting[m_apHistoryIndex]);
+    // The packed layout (v3) reads and writes no lighting volume; the stand-ins fill its bindings.
+    rec.bindTexture(AP_LIGHTING_HISTORY, packed ? m_apVolumeStandIn : m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(AP_LIGHTING_HISTORY_AUX, m_apFroxelAux[m_apHistoryIndex]);
     rec.bindSampler(AP_LIGHTING_SAMPLER, lutSampler);
-    rec.bindTexture(AP_LIGHTING_OUTPUT, m_apFroxelLighting[current]);
+    rec.bindTexture(AP_LIGHTING_OUTPUT, packed ? m_apLightingOutputStandIn : m_apFroxelLighting[current]);
     rec.bindTexture(AP_LIGHTING_OUTPUT_AUX, m_apFroxelAux[current]);
-    rec.bindTexture(AP_LIGHTING_INJECTION, m_apLightInjection);
+    rec.bindTexture(AP_LIGHTING_INJECTION, packed ? m_apVolumeStandIn : m_apLightInjection);
     rec.bindTexture(AP_LIGHTING_LINEAR_VIEW_Z, depth);
     rec.bindConstants(AP_LIGHTING_SURFACE_ARGS, surfaceArgs, sizeof(surfaceArgs));
     rec.bindTexture(AP_LIGHTING_TILE_DEPTH, m_apTileDepth[current]);
@@ -2712,6 +2803,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       float revealAge;
       uint32_t revealUncovered, holdMovedSamples, skipHidden;
       uint32_t hashedTurnPhase, sunOnly, skyWithSun, localVisibilityOnly;
+      uint32_t packedVisibility, pad13, pad14, pad15;
     } lightingArgs {};
     lightingArgs.skyEveryFrameWithoutSun = m_settings.aerialPerspectiveSkyEveryFrameWithoutSun ? 1u : 0u;
     lightingArgs.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
@@ -2724,12 +2816,23 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     lightingArgs.hashedTurnPhase = m_settings.aerialPerspectiveHashedTurnPhase ? 1u : 0u;
     // v3 takes the sun every frame, and the sky on its turns when traced. With hazeSunRaysEveryFrame off and the sky
     // traced, sun and sky alternate as in legacy (penumbra froxels still every frame).
-    lightingArgs.sunOnly = hazeV3 && !(hazeV3SkyShadow && !m_settings.hazeSunRaysEveryFrame) ? 1u : 0u;
-    lightingArgs.skyWithSun = hazeV3SkyShadow ? 1u : 0u;
+    // With the sky on its cells the lighting pass traces no sky: the sun every frame, aux R kept as it was.
+    lightingArgs.sunOnly = hazeV3 && !(hazeV3SkyShadow && !skyOnCells && !m_settings.hazeSunRaysEveryFrame) ? 1u : 0u;
+    lightingArgs.skyWithSun = hazeV3SkyShadow && !skyOnCells ? 1u : 0u;
     // v3 lights its froxels in the lit medium: of the local lights it reads only their visibility (aux B).
     lightingArgs.localVisibilityOnly = hazeV3 ? 1u : 0u;
+    // The sun's history in aux A and no lighting volume (apPackedVisibility).
+    lightingArgs.packedVisibility = packed ? 1u : 0u;
     rec.bindConstants(AP_LIGHTING_PARAMS, &lightingArgs, sizeof(lightingArgs));
-    rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
+    if (traced && sunMapRead) {
+      // The sun's visibility from the front sun shadow map where it covers the sample (the ray elsewhere).
+      rec.bindTexture(AP_LIGHTING_SUN_MAP, m_hazeSunMap[m_hazeSunMapFront]);
+      rec.bindConstants(AP_LIGHTING_SUN_MAP_ARGS, &m_hazeSunMapArgs[m_hazeSunMapFront], sizeof(HazeSunMapArgs));
+      rec.bindBuffer(AP_LIGHTING_SUN_MAP_STATS, m_hazeSunMapStats);
+      rec.setPass(PassId::aerial_perspective_froxel_lighting_traced_sunmap);
+    } else {
+      rec.setPass(traced ? PassId::aerial_perspective_froxel_lighting_traced : PassId::aerial_perspective_froxel_lighting);
+    }
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
   rec.barrier();
@@ -2743,7 +2846,10 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     m_apAuxOutputIndex = current;
     const uint32_t localRadius = hazeV3LocalShadow && localFilter ? localFilterRadius : 0u;
     m_hazeSunFiltered = false;
-    if (localRadius > 0u || skyFilterRadius > 0u || sunFilterRadius > 0u) {
+    if (skyOnCells) {
+      dispatchHazeSkyVisibility(rec, args, skyCells, depth, surfaceArgs);
+    }
+    if (localRadius > 0u || skyFilterRadius > 0u || sunFilterRadius > 0u || m_hazeSkyUpsample) {
       dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius, sunFilterRadius);
       rec.barrier();
       m_hazeSunFiltered = sunFilterRadius > 0u;
@@ -2812,20 +2918,29 @@ void Renderer::Impl::dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereA
   rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);
   rec.bindTexture(AP_FILTER_OUTPUT, m_apFroxelAux[current ^ 1u]);
   rec.bindTexture(AP_FILTER_TILE_DEPTH, m_apTileDepth[current]);
-  rec.setPass(PassId::aerial_perspective_froxel_filter);
+  if (m_hazeSkyUpsample) {
+    // Haze v3 with its sky on the cell grid (dispatchHazeSkyVisibility ran this frame): R from the cells.
+    rec.bindTexture(AP_FILTER_SKY_VISIBILITY, m_hazeSkyVis[m_hazeSkyIndex]);
+    rec.bindTexture(AP_FILTER_SKY_TILE_DEPTH, m_hazeSkyTileDepth[m_hazeSkyIndex]);
+    rec.setPass(PassId::aerial_perspective_froxel_filter_sky_upsample);
+  } else {
+    rec.setPass(PassId::aerial_perspective_froxel_filter);
+  }
   rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   m_apAuxOutputIndex = current ^ 1u;
 }
 
 void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height,
-                                           bool reference) {
+                                           bool reference, bool sunLobe) {
   const float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
   const Texture& lit = m_hazeLitMedium;
-  if (!(lit.isValid() && lit.desc.width == grid.x && lit.desc.height == grid.y && lit.desc.depth == grid.z)) {
+  // With the sun's lobes (args.hazeSunLobe) both volumes hold them in a second half: twice the slices.
+  const uint32_t depth = sunLobe ? 2u * grid.z : grid.z;
+  if (!(lit.isValid() && lit.desc.width == grid.x && lit.desc.height == grid.y && lit.desc.depth == depth)) {
     replaceTexture(rec, m_hazeLitMedium, createTexture(rec, "Haze v3 Lit Medium", TextureType::Tex3D,
-      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+      Format::RGBA16Float, grid.x, grid.y, depth, 1));
     replaceTexture(rec, m_hazeIntegrated, createTexture(rec, "Haze v3 Integrated", TextureType::Tex3D,
-      Format::RGBA16Float, grid.x, grid.y, grid.z, 1));
+      Format::RGBA16Float, grid.x, grid.y, depth, 1));
     // No other haze v3 volume: the sun-shadow, remainder-share and air-light volumes of the first prototype were
     // allocated and cleared here but no pass read them (about 37 MB at 1080p, 8 px, 96 slices), and are gone.
     if (!m_hazeShapingWhite.isValid()) {
@@ -2859,10 +2974,17 @@ void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid
 void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]) {
   const ApGrid grid = m_apNearGrid;
   const Texture& t = m_hazeFarSun;
+  bool created = false;
   if (!(t.isValid() && t.desc.width == grid.x && t.desc.height == grid.y)) {
     replaceTexture(rec, m_hazeFarSun, createTexture(rec, "Haze v3 Far Sun", TextureType::Tex3D,
       Format::RGBA16Float, grid.x, grid.y, HAZE_FAR_SUN_SAMPLES + 1u, 1));
+    created = true;
   }
+  // hazeFarSunInterval above 1: one phase of an interval x interval column pattern traces per frame, the rest keep
+  // last frame's values (haze_v3_far_sun_interval). Every column traces when the volume holds nothing usable.
+  const uint32_t interval = static_cast<uint32_t>(std::clamp(m_settings.hazeFarSunInterval, 1, 4));
+  const bool traceAll = created || m_apNearArgs.apHistoryReset != 0u || m_hazeFarSunLastFrame + 1u != m_apNearFrame;
+  m_hazeFarSunLastFrame = m_apNearFrame;
   GpuZone inner(rec.gpu(), "Haze v3 Far Sun");
   rec.bindConstants(HAZE_FAR_SUN_ATMOSPHERE_ARGS, &m_apNearArgs, sizeof(AtmosphereArgs));
   rec.bindConstants(HAZE_FAR_SUN_CAMERA, &m_inputs.camera, sizeof(Camera));
@@ -2870,10 +2992,328 @@ void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, cons
   rec.bindConstants(HAZE_FAR_SUN_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
   rec.bindAccelerationStructure(HAZE_FAR_SUN_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
   rec.bindTexture(HAZE_FAR_SUN_OUTPUT, m_hazeFarSun);
-  rec.setPass(PassId::haze_v3_far_sun);
+  if (interval > 1u) {
+    // HazeFarSunParams (haze_v3_far_sun.comp.slang).
+    const uint32_t params[4] = { interval, m_apNearFrame % (interval * interval), traceAll ? 1u : 0u, 0u };
+    rec.bindConstants(HAZE_FAR_SUN_PARAMS, params, sizeof(params));
+    rec.setPass(PassId::haze_v3_far_sun_interval);
+  } else {
+    rec.setPass(PassId::haze_v3_far_sun);
+  }
   rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, 1u);
   rec.barrier();
   m_hazeFarSunValid = true;
+}
+
+// Haze v3 sky visibility on its own cell grid (WP4 4b): cells max(froxel size, hazeSkyVisibilityCellPixels) pixels
+// wide over the render resolution, min(froxel slices, hazeSkyVisibilitySlices) slices (at least 16) over the same
+// slice distribution. False (today's sky on the froxel grid) while both options are 0.
+bool Renderer::Impl::hazeSkyGrid(const ApGrid& grid, ApGrid& cells) const {
+  const int cellOption = m_settings.hazeSkyVisibilityCellPixels;
+  const int sliceOption = m_settings.hazeSkyVisibilitySlices;
+  if (cellOption <= 0 && sliceOption <= 0) {
+    return false;
+  }
+  uint32_t width = m_inputs.renderWidth;
+  uint32_t height = m_inputs.renderHeight;
+  if (width == 0u || height == 0u) {
+    width = m_inputs.camera.resolution.x;
+    height = m_inputs.camera.resolution.y;
+  }
+  const int froxelSize = std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64);
+  const uint32_t size = static_cast<uint32_t>(std::clamp(std::max(froxelSize, cellOption), 2, 64));
+  cells = grid;
+  cells.x = std::min(std::max((width + size - 1u) / size, 1u), grid.x);
+  cells.y = std::min(std::max((height + size - 1u) / size, 1u), grid.y);
+  cells.z = sliceOption > 0 ? std::clamp(static_cast<uint32_t>(sliceOption), std::min(16u, grid.z), grid.z) : grid.z;
+  return true;
+}
+
+// The sky part of the froxel lighting pass on the cell grid: the tile depth over the cells' screen tiles, then
+// haze_v3_sky_visibility with its own history pair. The pass reads AtmosphereArgs with the cell grid in place of
+// the froxel grid, so every froxel helper works on cells. The froxel filter then upsamples it into aux R.
+void Renderer::Impl::dispatchHazeSkyVisibility(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& cells,
+                                               GpuHandle depth, const float surfaceArgs[4]) {
+  bool reset = !m_hazeSkyHistoryValid || m_hazeSkyLastFrame + 1u != m_apNearFrame || args.apHistoryReset != 0u;
+  const Texture& t = m_hazeSkyVis[0];
+  if (!(t.isValid() && t.desc.width == cells.x && t.desc.height == cells.y && t.desc.depth == cells.z)) {
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeSkyVis[i], createTexture(rec, i == 0 ? "Haze v3 Sky Visibility 0" : "Haze v3 Sky Visibility 1",
+        TextureType::Tex3D, Format::RG16Float, cells.x, cells.y, cells.z, 1));
+      // RG32F: kApNoSurface (1e30) does not fit a half.
+      replaceTexture(rec, m_hazeSkyTileDepth[i], createTexture(rec,
+        i == 0 ? "Haze v3 Sky Tile Depth 0" : "Haze v3 Sky Tile Depth 1", TextureType::Tex2D, Format::RG32Float,
+        cells.x, cells.y, 1, 1));
+    }
+    reset = true;
+  }
+  AtmosphereArgs cellArgs = args;
+  cellArgs.apFroxelSizeX = cells.x;
+  cellArgs.apFroxelSizeY = cells.y;
+  cellArgs.apFroxelSlices = cells.z;
+  cellArgs.apHistoryReset = reset ? 1u : 0u;
+  const uint32_t current = m_hazeSkyIndex ^ 1u;
+  GpuZone zone(rec.gpu(), "Haze v3 Sky Visibility");
+  {
+    rec.bindConstants(AP_TILE_DEPTH_ATMOSPHERE_ARGS, &cellArgs, sizeof(AtmosphereArgs));
+    rec.bindConstants(AP_TILE_DEPTH_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
+    rec.bindTexture(AP_TILE_DEPTH_LINEAR_VIEW_Z, depth);
+    rec.bindTexture(AP_TILE_DEPTH_OUTPUT, m_hazeSkyTileDepth[current]);
+    rec.setPass(PassId::aerial_perspective_tile_depth);
+    rec.dispatch((cells.x + 7u) / 8u, (cells.y + 7u) / 8u, 1u);
+  }
+  rec.barrier();
+  // HazeSkyVisibilityParams (haze_v3_sky_visibility.comp.slang).
+  struct {
+    uint32_t penumbraEveryFrame;
+    float disagreementWeight, edgeMargin, revealAge;
+    uint32_t revealUncovered, holdMovedSamples, skipHidden, hashedTurnPhase;
+  } params {};
+  params.penumbraEveryFrame = m_settings.aerialPerspectivePenumbraEveryFrame ? 1u : 0u;
+  params.disagreementWeight = std::clamp(m_settings.aerialPerspectiveDisagreementWeight, 0.0f, 1.0f);
+  params.edgeMargin = std::clamp(m_settings.aerialPerspectiveEdgeHistoryMargin, 0.0f, 0.5f);
+  params.revealAge = float(std::clamp(m_settings.aerialPerspectiveRevealHistoryFrames, 0, 255));
+  params.revealUncovered = m_settings.aerialPerspectiveFastReveal ? 1u : 0u;
+  params.holdMovedSamples = m_settings.aerialPerspectiveSilhouetteFix ? 1u : 0u;
+  params.skipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
+  params.hashedTurnPhase = m_settings.aerialPerspectiveHashedTurnPhase ? 1u : 0u;
+  rec.bindConstants(HAZE_SKY_VIS_ATMOSPHERE_ARGS, &cellArgs, sizeof(AtmosphereArgs));
+  rec.bindConstants(HAZE_SKY_VIS_CAMERA, &m_inputs.camera, sizeof(Camera));
+  rec.bindAccelerationStructure(HAZE_SKY_VIS_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
+  rec.bindTexture(HAZE_SKY_VIS_HISTORY, m_hazeSkyVis[m_hazeSkyIndex]);
+  rec.bindSampler(HAZE_SKY_VIS_SAMPLER, sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge));
+  rec.bindTexture(HAZE_SKY_VIS_OUTPUT, m_hazeSkyVis[current]);
+  rec.bindTexture(HAZE_SKY_VIS_LINEAR_VIEW_Z, depth);
+  rec.bindConstants(HAZE_SKY_VIS_SURFACE_ARGS, surfaceArgs, sizeof(float) * 4u);
+  rec.bindTexture(HAZE_SKY_VIS_TILE_DEPTH, m_hazeSkyTileDepth[current]);
+  rec.bindTexture(HAZE_SKY_VIS_HISTORY_TILE_DEPTH, m_hazeSkyTileDepth[m_hazeSkyIndex]);
+  rec.bindConstants(HAZE_SKY_VIS_PARAMS, &params, sizeof(params));
+  rec.setPass(PassId::haze_v3_sky_visibility);
+  rec.dispatch((cells.x + 7u) / 8u, (cells.y + 7u) / 8u, cells.z);
+  rec.barrier();
+  m_hazeSkyIndex = current;
+  m_hazeSkyHistoryValid = true;
+  m_hazeSkyLastFrame = m_apNearFrame;
+  m_hazeSkyUpsample = true;
+}
+
+// Haze v3 sun shadow map (WP4 4a, rtx.atmosphere.hazeSunShadowMap; lib/haze_v3_sun_map.h). Mode 1 always, 2 for
+// grids of kHazeSunMapAutoFroxels or more, 3 (compare) always; only with Scene Shadows and a TLAS.
+namespace {
+  constexpr uint64_t kHazeSunMapAutoFroxels = 2000000u;
+  constexpr uint32_t kHazeSunMapCascades = 4u;
+  // Cascade half-widths as shares of the froxels' farthest distance (outermost: plus the camera's travel).
+  constexpr float kHazeSunMapRadius[kHazeSunMapCascades] = { 1.0f / 64.0f, 1.0f / 16.0f, 1.0f / 4.0f, 1.05f };
+  // The front map stops being read once the sun has moved this far from the direction it was traced for, and a
+  // build in progress restarts.
+  constexpr float kHazeSunMapMaxSunDegrees = 0.25f;
+  constexpr uint32_t kHazeSunMapStatsLogFrames = 60u;
+  vec3 toShaderVec3(const Vector3& v) { return vec3(v.x, v.y, v.z); }
+  Vector3 fromShaderVec3(const vec3& v) { return Vector3(v.x, v.y, v.z); }
+}
+
+bool Renderer::Impl::hazeSunMapWanted(const AtmosphereArgs& args, const ApGrid& grid, bool sunShadow) const {
+  const int mode = m_settings.hazeSunShadowMap;
+  if (mode <= 0 || !sunShadow || m_inputs.opaqueTlas == 0 || args.apHazeMode == 0u) {
+    return false;
+  }
+  if (mode == 2) {
+    return uint64_t(grid.x) * grid.y * grid.z >= kHazeSunMapAutoFroxels;
+  }
+  return true;
+}
+
+void Renderer::Impl::releaseHazeSunMap(PassRecorder& rec) {
+  for (uint32_t i = 0; i < 2; ++i) {
+    replaceTexture(rec, m_hazeSunMap[i], Texture {});
+  }
+  replaceBuffer(rec, m_hazeSunMapStats, Buffer {});
+  for (uint32_t i = 0; i < 3; ++i) {
+    replaceBuffer(rec, m_hazeSunMapStatsReadback[i], Buffer {});
+    m_hazeSunMapStatsPending[i] = false;
+  }
+  m_hazeSunMapFrontValid = false;
+  m_hazeSunMapPhase = 0u;
+  m_hazeSunMapStatsSumFrames = 0u;
+  std::fill(std::begin(m_hazeSunMapStatsSum), std::end(m_hazeSunMapStatsSum), uint64_t(0));
+}
+
+// Compare mode: takes in the counters of earlier frames that came back, logs their sum every
+// kHazeSunMapStatsLogFrames frames, then copies last frame's counters out and clears them for this frame.
+void Renderer::Impl::readHazeSunMapStats(PassRecorder& rec) {
+  for (uint32_t i = 0; i < 3; ++i) {
+    uint32_t counts[HAZE_SUN_MAP_STATS_COUNT];
+    if (m_hazeSunMapStatsPending[i] && rec.gpu().readBuffer(m_hazeSunMapStatsReadback[i].handle, counts, sizeof(counts))) {
+      m_hazeSunMapStatsPending[i] = false;
+      for (uint32_t k = 0; k < HAZE_SUN_MAP_STATS_COUNT; ++k) {
+        m_hazeSunMapStatsSum[k] += counts[k];
+      }
+      ++m_hazeSunMapStatsSumFrames;
+    }
+  }
+  if (m_hazeSunMapStatsSumFrames >= kHazeSunMapStatsLogFrames) {
+    const uint64_t* s = m_hazeSunMapStatsSum;
+    const double covered = double(std::max<uint64_t>(s[0], 1u));
+    const double samples = double(std::max<uint64_t>(s[6], 1u));
+    logInfo(format("[Haze sun map] compare frames=", m_hazeSunMapStatsSumFrames, " samples=", s[6],
+                   " covered=", 100.0 * double(s[0]) / samples, "% rays=", s[1],
+                   " disagree=", 100.0 * double(s[2]) / covered, "% leak=", 100.0 * double(s[3]) / covered,
+                   "% dark=", 100.0 * double(s[4]) / covered, "% leakAllLit=", 100.0 * double(s[7]) / covered,
+                   "% darkAllShadowed=", 100.0 * double(s[8]) / covered, "% meanAbs=", double(s[5]) / 256.0 / covered,
+                   " builds=", m_hazeSunMapBuilds));
+    m_hazeSunMapStatsSumFrames = 0u;
+    std::fill(std::begin(m_hazeSunMapStatsSum), std::end(m_hazeSunMapStatsSum), uint64_t(0));
+  }
+  if (m_settings.hazeSunShadowMap == 3) {
+    for (uint32_t i = 0; i < 3; ++i) {
+      if (!m_hazeSunMapStatsPending[i]) {
+        rec.gpu().copyBuffer(m_hazeSunMapStatsReadback[i].handle, 0, m_hazeSunMapStats.handle, 0,
+                             sizeof(uint32_t) * HAZE_SUN_MAP_STATS_COUNT);
+        m_hazeSunMapStatsPending[i] = true;
+        break;
+      }
+    }
+  }
+  const uint32_t zero[HAZE_SUN_MAP_STATS_COUNT] = {};
+  rec.gpu().updateBuffer(m_hazeSunMapStats.handle, 0, sizeof(zero), zero);
+}
+
+// The map pass: one interleave phase of the map being built (the back map) per frame, from the split ray pair of
+// haze_v3_sun_map. A build freezes the sun direction, the plane's axes and the cascade centres (camera-centred,
+// ahead by the camera's travel, snapped to whole texels so the texels stay on world lines while the sun is still)
+// and takes hazeSunShadowMapFrames frames; then it becomes the front map the lighting pass reads, and the next
+// build starts. No map is read until one is complete, after a camera cut, a history reset or a frame gap, or once
+// the sun moved kHazeSunMapMaxSunDegrees from the front map's: the froxels trace their rays meanwhile.
+bool Renderer::Impl::dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid) {
+  const int resolutionOption = m_settings.hazeSunShadowMapResolution;
+  const uint32_t n = resolutionOption >= 1536 ? 2048u : resolutionOption >= 768 ? 1024u : 512u;
+  const int framesOption = std::clamp(m_settings.hazeSunShadowMapFrames, 1, 16);
+  const uint32_t frames = framesOption >= 16 ? 16u : framesOption >= 8 ? 8u : framesOption >= 4 ? 4u
+                        : framesOption >= 2 ? 2u : 1u;
+  // Interleave: frames = gx x gy.
+  const uint32_t gx = frames >= 4u ? 4u : frames;
+  const uint32_t gy = frames / gx;
+  bool restart = false;
+  const Texture& t = m_hazeSunMap[0];
+  if (!(t.isValid() && t.desc.width == n)) {
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeSunMap[i], createTexture(rec, i == 0 ? "Haze v3 Sun Map 0" : "Haze v3 Sun Map 1",
+        TextureType::Tex2DArray, Format::R32Float, n, n, kHazeSunMapCascades, 1));
+    }
+    m_hazeSunMapFrontValid = false;
+    restart = true;
+  }
+  if (!m_hazeSunMapStats.isValid()) {
+    const size_t bytes = sizeof(uint32_t) * HAZE_SUN_MAP_STATS_COUNT;
+    replaceBuffer(rec, m_hazeSunMapStats, createBuffer(rec, "Haze v3 Sun Map Stats", BufferUsage::Structured, bytes));
+    for (Buffer& readback : m_hazeSunMapStatsReadback) {
+      replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Sun Map Stats Readback", BufferUsage::Readback, bytes));
+    }
+  }
+  readHazeSunMapStats(rec);
+
+  const bool zUp = args.isZUp != 0u;
+  const bool flip = args.flipUpAxis != 0u;
+  const Vector3 sunYUp = normalize(Vector3(args.sunDirection.x, args.sunDirection.y, args.sunDirection.z));
+  const Vector3 cam = m_apCameraPosition;
+  const bool gap = m_inputs.cameraCut || m_hazeSunMapLastFrame + 1u != m_apNearFrame || args.apHistoryReset != 0u;
+  const Vector3 velocity = gap ? Vector3(0.0f, 0.0f, 0.0f) : cam - m_hazeSunMapLastCamera;
+  m_hazeSunMapLastCamera = cam;
+  m_hazeSunMapLastFrame = m_apNearFrame;
+  // The lighting pass's own test: a sun below it traces nothing and is unshadowed.
+  if (!(sunYUp.y > -0.1f)) {
+    m_hazeSunMapFrontValid = false;
+    m_hazeSunMapPhase = 0u;
+    return false;
+  }
+  if (gap) {
+    m_hazeSunMapFrontValid = false;
+    restart = true;
+  }
+  Vector3 sun = flip ? Vector3(sunYUp.x, -sunYUp.y, sunYUp.z) : sunYUp;
+  sun = zUp ? Vector3(sun.x, sun.z, sun.y) : sun;
+  const float cosLimit = std::cos(kHazeSunMapMaxSunDegrees * 3.14159265f / 180.0f);
+  const uint32_t back = m_hazeSunMapFront ^ 1u;
+  const HazeSunMapArgs& front = m_hazeSunMapArgs[m_hazeSunMapFront];
+  if (m_hazeSunMapFrontValid && dot(sun, fromShaderVec3(front.sunDirection)) < cosLimit) {
+    m_hazeSunMapFrontValid = false;
+  }
+  if (m_hazeSunMapPhase != 0u
+      && (m_hazeSunMapFrames != frames || dot(sun, fromShaderVec3(m_hazeSunMapArgs[back].sunDirection)) < cosLimit)) {
+    restart = true;
+  }
+  if (restart) {
+    m_hazeSunMapPhase = 0u;
+  }
+
+  HazeSunMapArgs& b = m_hazeSunMapArgs[back];
+  if (m_hazeSunMapPhase == 0u) {
+    // The froxels' farthest distance: the range is a forward distance, and the frustum's corners reach further.
+    float corner = 1.0f;
+    const Vector2 corners[] = {
+      Vector2(-1.0f, -1.0f), Vector2(1.0f, -1.0f), Vector2(1.0f, 1.0f), Vector2(-1.0f, 1.0f)
+    };
+    for (const Vector2& c : corners) {
+      const Vector4 view = mulColumnMajor(m_inputs.projectionToView, Vector4(c.x, c.y, 1.0f, 1.0f));
+      const Vector3 v(view.x, view.y, view.z);
+      if (std::fabs(v.z) > 1e-6f) {
+        corner = std::max(corner, length(v) / std::fabs(v.z));
+      }
+    }
+    corner = std::min(corner, 4.0f);
+    const float reach = grid.range * corner;
+    // Where the camera can get to before this map is replaced (built over `frames`, then read for as many).
+    const float travel = length(velocity) * float(2u * frames);
+    const Vector3 target = cam + velocity * (1.5f * float(frames));
+    const Vector3 axis = zUp ? Vector3(0.0f, 0.0f, 1.0f) : Vector3(0.0f, 1.0f, 0.0f);
+    const Vector3 reference = std::fabs(dot(axis, sun)) > 0.99f ? Vector3(1.0f, 0.0f, 0.0f) : axis;
+    const Vector3 u = normalize(cross(reference, sun));
+    const Vector3 v = cross(sun, u);
+    b = HazeSunMapArgs {};
+    b.sunDirection = toShaderVec3(sun);
+    b.planeOffset = 1.05f * reach + travel;
+    b.basisU = toShaderVec3(u);
+    b.depthRange = 2.2f * reach + 2.0f * travel;
+    b.basisV = toShaderVec3(v);
+    b.resolution = float(n);
+    b.anchor = toShaderVec3(cam);
+    b.cascadeCount = float(kHazeSunMapCascades);
+    const double anchorU = double(cam.x) * u.x + double(cam.y) * u.y + double(cam.z) * u.z;
+    const double anchorV = double(cam.x) * v.x + double(cam.y) * v.y + double(cam.z) * v.z;
+    const double targetU = double(target.x) * u.x + double(target.y) * u.y + double(target.z) * u.z;
+    const double targetV = double(target.x) * v.x + double(target.y) * v.y + double(target.z) * v.z;
+    for (uint32_t c = 0; c < kHazeSunMapCascades; ++c) {
+      const double radius = double(kHazeSunMapRadius[c]) * reach + (c + 1u == kHazeSunMapCascades ? travel : 0.0f);
+      const double texel = 2.0 * radius / double(n);
+      const double cu = std::round(targetU / texel) * texel;
+      const double cv = std::round(targetV / texel) * texel;
+      b.cascade[c] = vec4(float(cu - anchorU), float(cv - anchorV), float(texel), float(1.0 / texel));
+    }
+    m_hazeSunMapFrames = frames;
+  }
+  const uint32_t phase = m_hazeSunMapPhase;
+  b.build = uvec4 { phase % gx, phase / gx, gx, gy };
+  b.flags = uvec4 { 0u, 0u, 0u, 0u };
+  {
+    GpuZone zone(rec.gpu(), "Haze v3 Sun Map");
+    rec.bindConstants(HAZE_SUN_MAP_ARGS, &b, sizeof(HazeSunMapArgs));
+    rec.bindAccelerationStructure(HAZE_SUN_MAP_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
+    rec.bindTexture(HAZE_SUN_MAP_OUTPUT, m_hazeSunMap[back]);
+    rec.setPass(PassId::haze_v3_sun_map);
+    rec.dispatch((n / gx + 7u) / 8u, (n / gy + 7u) / 8u, kHazeSunMapCascades);
+  }
+  if (++m_hazeSunMapPhase >= frames) {
+    m_hazeSunMapPhase = 0u;
+    m_hazeSunMapFront = back;
+    m_hazeSunMapFrontValid = true;
+    ++m_hazeSunMapBuilds;
+  }
+  HazeSunMapArgs& f = m_hazeSunMapArgs[m_hazeSunMapFront];
+  const int mode = m_settings.hazeSunShadowMap;
+  f.flags = uvec4 { m_hazeSunMapFrontValid ? 1u : 0u, mode == 3 ? 3u : 1u,
+                    uint32_t(std::clamp(m_settings.hazeSunShadowMapSamples, 1, 4)), mode == 3 ? 1u : 0u };
+  f.limits = vec4(std::max(m_settings.hazeSunShadowMapRayMeters, 0.0f) * 0.001f * hazeWorldUnitsPerKm(), 0.0f, 0.0f, 0.0f);
+  return m_hazeSunMapFrontValid;
 }
 
 // Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
@@ -2892,9 +3332,11 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   const ApGrid grid = m_apNearGrid;
   const bool reference = args.apHazeMode == 2u;
   // The lit medium skips the froxels past the hidden depth, which dispatchPostDepth wrote this frame when the
-  // setting is on, and the integration carries the last visible slice past them.
-  args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels ? 1u : 0u;
-  ensureHazeV3Resources(rec, grid, width, height, reference);
+  // setting is on, and the integration carries the last visible slice past them. A frame that traces neither the
+  // sun's nor the local lights' visibility returns before the hidden depth pass, so its hidden depth is stale
+  // (or 0 from creation, which would skip every slice but the first): no skip then.
+  args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels && (sunShadow || localShadow) ? 1u : 0u;
+  ensureHazeV3Resources(rec, grid, width, height, reference, args.hazeSunLobe != 0u);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
@@ -2922,8 +3364,10 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_LIT_SHAPING_ATLAS, hazeShapingAtlas());
     rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
     rec.bindBuffer(HAZE_LIT_VOLUMES, m_hazeVolumeBuffer);
+    // A: this frame's sun visibility, filtered or as traced. Aux A holds the same value as the lighting volume's
+    // A (the lighting pass writes both from one float), and the packed layout has only aux.
     rec.bindTexture(HAZE_LIT_SUN_VISIBILITY, m_hazeSunFiltered ? m_apFroxelAux[m_apAuxOutputIndex]
-                                                               : m_apFroxelLighting[m_apHistoryIndex]);
+      : apPackedVisibility(args) ? m_apFroxelAux[m_apHistoryIndex] : m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(HAZE_LIT_LOCAL_VISIBILITY, m_apFroxelAux[m_apAuxOutputIndex]);
     rec.bindTexture(HAZE_LIT_HIDDEN_DEPTH, m_apHiddenDepth);
     rec.setPass(PassId::haze_v3_lit_medium);
@@ -5069,6 +5513,8 @@ void Renderer::Impl::publishOutputs() {
   o.hazeVolumes = hazeV3 && m_hazeVolumeBuffer.isValid() ? m_hazeVolumeBuffer.handle : 0;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
+  // 0 under haze v3's packed layout, which has no lighting volume and takes no host injection (the sun's
+  // visibility is aux A, as it always was).
   o.apFroxelLighting = m_apFroxelLighting[m_apHistoryIndex].handle;
   o.apFroxelAux = m_apFroxelAux[m_apAuxOutputIndex].handle;
   o.apLightInjection = m_apLightInjection.handle;

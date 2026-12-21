@@ -27,6 +27,7 @@ STRUCTS = {
     'GroundProbeArgs': 'ground_probe.comp.spv',
     'GenerateMipmapArgs': 'generate_mipmap.comp.spv',
     'HazeFogVolume': 'haze_v3_lit_medium.comp.spv',
+    'HazeSunMapArgs': 'haze_v3_sun_map.comp.spv',
 }
 
 
@@ -90,6 +91,7 @@ def generate(spirv_dir):
            '#include "numos/lib/atmosphere_args.h"',
            '#include "numos/lib/aerial_perspective_light.h"',
            '#include "numos/lib/haze_v3_volume.h"',
+           '#include "numos/lib/haze_v3_sun_map.h"',
            '#include "numos/lib/cloud_nvdf.h"',
            '#include "numos/util/camera.h"',
            '#include "numos/lib/generate_mipmap.h"',

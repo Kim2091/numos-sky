@@ -176,7 +176,11 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   if (args.hazeSkyShadow != 0u) {
     sky = hazeScaleSky(sky, saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)));
   }
-  vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
+  // With the sun's phase per pixel (args.hazeSunLobe) the sun's Mie and fog lobes go into the second half
+  // without their phase (hazeSunLobeSource), and this half holds the rest.
+  const bool sunLobe = args.hazeSunLobe != 0u;
+  vec3 source = sunLobe ? hazeSourceWithoutSunLobe(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args)
+                        : hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
 
   // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.
   if (args.apLocalLightCount != 0u) {
@@ -221,4 +225,13 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   }
   // Alpha: the extinction the closed form (the mean profile) does not hold.
   litMediumOutput[froxel] = vec4(encoded, isfinite(excess) ? excess : 0.0f);
+  if (sunLobe) {
+    // The lobes' light, encoded as the source, and its Mie part's grey in A, encoded alike.
+    const vec4 lobe = hazeSunLobeSource(m, sun, hazeSunFogTau(m, args), args);
+    vec4 lobeEncoded = vec4(hazeEncodeSource(lobe.rgb, m), lobe.a / max(hazeGrey(m.extinction), kHazeSigmaFloorPerKm));
+    if (!all(isfinite(lobeEncoded))) {
+      lobeEncoded = vec4(0.0f);
+    }
+    litMediumOutput[uint3(froxel.xy, froxel.z + args.apFroxelSlices)] = lobeEncoded;
+  }
 }

@@ -39,6 +39,11 @@
 #define AP_LIGHTING_TILE_DEPTH           14
 #define AP_LIGHTING_HISTORY_TILE_DEPTH   15
 #define AP_LIGHTING_HIDDEN_DEPTH         16
+// aerial_perspective_froxel_lighting_traced_sunmap only (rtx.atmosphere.hazeSunShadowMap): the front sun shadow map,
+// its HazeSunMapArgs, and the compare mode's counters (HAZE_SUN_MAP_STATS_COUNT uints).
+#define AP_LIGHTING_SUN_MAP              17
+#define AP_LIGHTING_SUN_MAP_ARGS         18
+#define AP_LIGHTING_SUN_MAP_STATS        19
 
 // aerial_perspective_froxel_integrate: front-to-back integration of every froxel column.
 #define AP_INTEGRATE_ATMOSPHERE_ARGS     0
@@ -69,3 +74,8 @@
 #define AP_FILTER_OUTPUT                 2
 #define AP_FILTER_ATMOSPHERE_ARGS        3
 #define AP_FILTER_TILE_DEPTH             4
+// aerial_perspective_froxel_filter_sky_upsample only (haze v3, rtx.atmosphere.hazeSkyVisibilityCellPixels or
+// hazeSkyVisibilitySlices): R is the coarse sky visibility (haze_v3_sky_visibility) upsampled, leaving out cell
+// columns whose deepest surface lies in front of the froxel.
+#define AP_FILTER_SKY_VISIBILITY         5
+#define AP_FILTER_SKY_TILE_DEPTH         6

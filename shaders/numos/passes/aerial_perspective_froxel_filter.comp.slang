@@ -1,6 +1,11 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
+//!variant aerial_perspective_froxel_filter.comp
+//!variant aerial_perspective_froxel_filter_sky_upsample.comp
+//!>       AP_FILTER_SKY_UPSAMPLE
+//!end-variants
+
 // Aerial perspective near field, filter (docs/aerial-perspective-v2.md, section 4.2).
 //
 // One thread per froxel. Copies this frame's aux volume into the spare one with the sky visibility (R)
@@ -22,6 +27,12 @@
 // Under haze v3 the sun visibility (A) can be averaged too (rtx.atmosphere.aerialPerspectiveSunFilterRadius,
 // off by default): with large froxels a shaft's edge is a 0/1 step per froxel, which shows as stair steps along
 // a diagonal shaft. The lit medium then reads A from this copy. The tent softens the shafts.
+//
+// AP_FILTER_SKY_UPSAMPLE (haze v3 with its sky visibility on the coarse cell grid of haze_v3_sky_visibility): R
+// comes from that grid instead, read trilinearly at the froxel's centre, leaving out the cell columns whose
+// deepest surface lies in front of the froxel (the one-sided rule of hazeColumnTaps): such a cell at this depth
+// took its sample in front of a nearer surface, in other air. The host passes skyRadius 0, and runs this variant
+// every frame the cells were traced, also when nothing else is filtered.
 
 #include "numos/lib/aerial_perspective.slangh"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -53,6 +64,50 @@ ConstantBuffer<AtmosphereArgs> atmosphereArgs;
 layout(binding = AP_FILTER_TILE_DEPTH)
 Texture2D<float2> tileDepth;
 
+#if defined(AP_FILTER_SKY_UPSAMPLE)
+// RG16F cells: R sky visibility, G age.
+layout(binding = AP_FILTER_SKY_VISIBILITY)
+Texture3D<float2> skyVisibility;
+
+// The deepest (R) and nearest (G) surface of each cell column's screen tile.
+layout(binding = AP_FILTER_SKY_TILE_DEPTH)
+Texture2D<float2> skyTileDepth;
+
+float apFilterSkyUpsample(uint3 froxel, ApFilterArgs a) {
+  uint cx, cy, cz;
+  skyVisibility.GetDimensions(cx, cy, cz);
+  const vec3 cells = vec3(max(cx, 1u), max(cy, 1u), max(cz, 1u));
+  const vec3 uvw = (vec3(froxel) + 0.5f) / vec3(max(a.gridX, 1u), max(a.gridY, 1u), max(a.gridZ, 1u));
+  const vec3 g = clamp(uvw * cells - 0.5f, vec3(0.0f), cells - 1.0f);
+  const vec3 base = clamp(floor(g), vec3(0.0f), max(cells - 2.0f, vec3(0.0f)));
+  const vec3 f = saturate(g - base);
+  const float forward = apFroxelSliceToDepth(uvw.z, atmosphereArgs);
+  float kept = 0.0f;
+  float keptWeight = 0.0f;
+  float all = 0.0f;
+  float allWeight = 0.0f;
+  for (uint k = 0u; k < 4u; ++k) {
+    const vec2 offset = vec2(float(k & 1u), float(k >> 1u));
+    const int2 column = int2(min(base.xy + offset, cells.xy - 1.0f));
+    const vec2 bilinear = lerp(1.0f - f.xy, f.xy, offset);
+    const bool front = a.edgeAware != 0u && skyTileDepth.Load(int3(column, 0)).x < forward;
+    for (uint z = 0u; z < 2u; ++z) {
+      const int slice = int(min(base.z + float(z), cells.z - 1.0f));
+      const float w = bilinear.x * bilinear.y * (z == 0u ? 1.0f - f.z : f.z);
+      const float v = skyVisibility.Load(int4(column, slice, 0)).x;
+      all += w * v;
+      allWeight += w;
+      if (!front) {
+        kept += w * v;
+        keptWeight += w;
+      }
+    }
+  }
+  // Every column in front (a froxel no pixel sees past a nearer surface): the plain trilinear read.
+  return keptWeight > 1e-6f ? kept / keptWeight : all / max(allWeight, 1e-6f);
+}
+#endif
+
 static const int kApLocalFilterMaxRadius = 2;
 static const int kApFilterSide = 2 * kApLocalFilterMaxRadius + 1;
 
@@ -69,6 +124,9 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const int sunRadius = int(min(a.sunRadius, uint(kApLocalFilterMaxRadius)));
   const int radius = max(max(localRadius, skyRadius), sunRadius);
   if (radius == 0) {
+#if defined(AP_FILTER_SKY_UPSAMPLE)
+    center.r = apFilterSkyUpsample(froxel, a);
+#endif
     auxOutput[froxel] = center;
     return;
   }
@@ -121,5 +179,8 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   center.r = weightSum.x > 0.0f ? sum.x / weightSum.x : center.r;
   center.b = weightSum.y > 0.0f ? sum.y / weightSum.y : center.b;
   center.a = weightSum.z > 0.0f ? sum.z / weightSum.z : center.a;
+#if defined(AP_FILTER_SKY_UPSAMPLE)
+  center.r = apFilterSkyUpsample(froxel, a);
+#endif
   auxOutput[froxel] = center;
 }

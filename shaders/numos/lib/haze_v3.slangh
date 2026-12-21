@@ -233,6 +233,14 @@ static const float kHazeRollWispPersistence = 0.65f;
 static const float kHazeRollWispDrift[3] = { 8.0f, 24.0f, 40.0f };
 
 float hazeRollWisps(vec3 q, float footprint, AtmosphereArgs args) {
+  // The finest octave is a quarter cell, fading from half its wavelength on (its neighbors in depth average out).
+  // Where it is gone the wisps are faded out whole: the result is fade x (bounded noise) = 0, so the three octaves
+  // are not evaluated. The caller adds fade x turbulence x this to 1, which is 1 for +0 and -0 alike, so the skip
+  // changes no bit. With 4 px froxels that is about a third of the slices, with 8 px nearly half.
+  const float fade = hazeOctaveKeep(0.5f, footprint);
+  if (!(fade > 0.0f)) {
+    return 0.0f;
+  }
   const vec3 wind = hazeRollWind(args);
   float n = 0.0f;
   float slope = 0.0f;  // the noise's steepest change per cell
@@ -246,8 +254,6 @@ float hazeRollWisps(vec3 q, float footprint, AtmosphereArgs args) {
     amplitude *= kHazeRollWispPersistence;
     frequency *= 2.0f;
   }
-  // The finest octave is a quarter cell, fading from half its wavelength on (its neighbors in depth average out).
-  const float fade = hazeOctaveKeep(0.5f, footprint);
   const float gaps = saturate(args.hazeRollWispGaps);
   if (!(gaps > 0.0f)) {
     return fade * n;
@@ -303,9 +309,14 @@ float hazeRollFactor(vec3 worldPos, float fogAltitudeKm, float footprintWorld, f
   if (!(fade > 0.0f)) {
     return 1.0f;
   }
+  const float footprint = numosWorldToAirKm(max(footprintWorld, 0.0f), args) / max(args.hazeRollFeatureKm, 1e-6f);
+  // Without banks, and with the wisps faded out at this footprint (hazeRollWisps returns 0), b and w below are
+  // both exactly 1.
+  if (!(args.hazeRollPatchiness > 0.0f) && !(hazeOctaveKeep(0.5f, footprint) > 0.0f)) {
+    return 1.0f;
+  }
   // World-anchored: the absolute position, in feature cells.
   const vec3 q = hazeRollCells(worldPos, args);
-  const float footprint = numosWorldToAirKm(max(footprintWorld, 0.0f), args) / max(args.hazeRollFeatureKm, 1e-6f);
   float b = 1.0f;
   if (args.hazeRollPatchiness > 0.0f) {
     b = hazeRollBankFactor(hazeRollBankShape(q, footprint, args), fade * args.hazeRollPatchiness,
@@ -325,6 +336,9 @@ float hazeRollFactor(vec3 worldPos, float fogAltitudeKm, float footprintWorld, f
 // pieces to keep the finest octave (a quarter feature; two pieces per wavelength are the limit, hazeOctaveKeep),
 // at most kHazeRollDepthTaps; past that the pieces grow and the octaves fade out one by one.
 static const uint kHazeRollDepthTaps = 6u;
+// hazeRollThinFogSkip: a slice whose mean fog is below this share of the medium's extinction (a half float's step)
+// takes the even fog.
+static const float kHazeRollThinFogShare = 1.0f / 2048.0f;
 
 float hazeRollFroxelFactor(vec3 rayVector, float zNear, float zFar, float widthWorld, AtmosphereArgs args) {
   if (!(args.hazeRollTurbulence > 0.0f || args.hazeRollPatchiness > 0.0f) || !(args.hazeRollFeatureKm > 0.0f)
@@ -335,8 +349,26 @@ float hazeRollFroxelFactor(vec3 rayVector, float zNear, float zFar, float widthW
   const float pieceWorld = max(numosAirKmToWorld(args.hazeRollFeatureKm, args) / 16.0f, 1e-6f);
   const uint taps = uint(clamp(ceil(depthWorld / pieceWorld), 1.0f, float(kHazeRollDepthTaps)));
   const float footprint = max(widthWorld, depthWorld / float(taps));
+  // Every tap's factor is exactly 1 without banks and with the wisps faded out at this footprint (hazeRollFactor),
+  // so the taps skip the medium and the noise and add 1 each: the same sum and the same division, bit for bit.
+  // The test keeps a margin of 0.1 % past the fade's end (footprint 0.25 features), so it holds whatever rounding
+  // the two places compile to.
+  const float footprintCells = numosWorldToAirKm(max(footprint, 0.0f), args) / max(args.hazeRollFeatureKm, 1e-6f);
+  bool flat = !(args.hazeRollPatchiness > 0.0f) && footprintCells >= 0.25025f;
+  // Optional (hazeRollThinFogSkip, not bit-identical): a froxel whose mean fog is below a half float's step (2^-11)
+  // of the medium's whole extinction takes the even fog. The factor moves the fog's density by at most its mean,
+  // and with it its share of the slice's source and optical depth, which the lit medium stores per unit of the
+  // whole extinction in 16 bits.
+  if (!flat && args.hazeRollThinFogSkip != 0u) {
+    const HazeMedium mid = hazeMedium(args.cameraPosition + rayVector * (0.5f * (zNear + zFar)), args);
+    flat = hazeFogExtinctionAt(mid.fogAltitudeKm, args) < kHazeRollThinFogShare * hazeGrey(mid.extinction);
+  }
   float sum = 0.0f;
   for (uint i = 0u; i < taps; ++i) {
+    if (flat) {
+      sum += 1.0f;
+      continue;
+    }
     const float z = lerp(zNear, zFar, (float(i) + 0.5f) / float(taps));
     const vec3 worldPos = args.cameraPosition + rayVector * z;
     sum += hazeRollFactor(worldPos, hazeMedium(worldPos, args).fogAltitudeKm, footprint, z, args);
@@ -1214,6 +1246,107 @@ vec3 hazeEncodeSource(vec3 source, HazeMedium m) {
 }
 
 // ============================================================================
+// The sun's phase per pixel (rtx.atmosphere.hazeSunPhasePerPixel, args.hazeSunLobe)
+// ============================================================================
+// The lit medium takes one view direction per froxel column, its centre ray. The sun's single-scattering lobes
+// (the air's Mie lobe and the fog's droplet lobe) are sharp toward the sun, so near the sun the halo stepped
+// from column to column: froxel-sized squares in a ring. With args.hazeSunLobe the lit medium and the integrated
+// volume are twice as deep. Slices [0, n) hold everything but those two lobes, as before. Slices [n, 2n) hold
+// the two lobes' light without their phase (hazeSunLobeSource), integrated with the same optical depths, and the
+// lookup multiplies it by the phase of the pixel's own ray (hazeSunLobePhase).
+// Exact for each lobe on its own; for a mix of both, exact where both carry light of the same colour (the
+// Mie lobe's grey share is kept in A). A holds the Mie share and not the fog's: in fog the Mie lobe carries a few
+// 1e-4 of the light, below a half float's step next to 1 (2^-11), yet at the sun its phase (anisotropy 0.97) is
+// about 17000 times the fog's, so a fog share rounded in 16 bits brightened the halo's core by 6 % in the viewer.
+// The small Mie share keeps its full relative precision. Rayleigh, the local volumes' lobe, the fog's higher
+// scattering orders and its diffused light keep the froxel's direction: their phase is broad.
+
+// The sun's first-order Mie and fog light at a point without the phase: rgb the sum, a the Mie lobe's grey part.
+// Matches hazeSource: the Mie lobe takes the beam through the fog column, the fog's lobe the beam through the
+// delta-scaled column with Fog Diffusion and its first scattering order without.
+vec4 hazeSunLobeSource(HazeMedium m, HazeSun sun, float sunFogTau, AtmosphereArgs args) {
+  const float sunT = exp(-sunFogTau);
+  float fogBeam = sunT;
+  if (hazeFogDiffuses(args)) {
+    const HazeFogLayer l = hazeFogLayerAt(m.fogAltitudeKm, args);
+    fogBeam = exp(-min(l.scale * sunFogTau, 80.0f));
+  }
+  const vec3 mie = sun.beam * (m.mieScattering * sunT);
+  return vec4(mie + sun.beam * (m.fogScattering * fogBeam), hazeGrey(mie));
+}
+
+// The fog's scattering orders above the first (hazeFogOctaves without its first term).
+float hazeFogOctavesAbove(float c, float tauLight, float gScale0, AtmosphereArgs args) {
+  float sum = 0.0f;
+  const uint orders = min(args.hazeFogOctaves, 4u);
+  if (orders > 1u && tauLight > 0.0f) {
+    const float weight = 1.0f - exp(-tauLight);
+    float a = 1.0f;
+    float b = 1.0f;
+    float g = gScale0;
+    for (uint n = 1u; n < orders; ++n) {
+      a *= args.hazeOctaveScatter;
+      b *= args.hazeOctaveExtinction;
+      g *= args.hazeOctaveAnisotropy;
+      sum += weight * a * hazeFogPhase(c, g, args) * exp(-b * tauLight);
+    }
+  }
+  return sum;
+}
+
+// hazeSource without the two lobes of hazeSunLobeSource.
+vec3 hazeSourceWithoutSunLobe(HazeMedium m, vec3 viewDirYUp, HazeSun sun, float sunFogTau, HazeSkyLight skyAbove,
+                              AtmosphereArgs args) {
+  const HazeSkyLight sky = hazeAddGroundLight(skyAbove, m, sun.diffuse, args);
+  const vec3 sunDir = normalize(args.sunDirection);
+  const float c = dot(viewDirYUp, sunDir);
+  const vec3 scattering = m.rayleighScattering + m.mieScattering + m.fogScattering + m.volumeScattering;
+  const float sunT = exp(-sunFogTau);
+  const bool diffuses = hazeFogDiffuses(args);
+  const float fogBeam = diffuses ? 0.0f : hazeFogOctavesAbove(c, sunFogTau, 1.0f, args);
+  const float fogDiffuse = diffuses
+    ? hazeFogDiffusionGain(m.fogAltitudeKm, args) * hazeSunDiffuse(m.fogAltitudeKm, viewDirYUp.y, args) : 0.0f;
+  return sun.beam * (sunT * (m.rayleighScattering * rayleighPhase(c) + m.volumeScattering * hgPhase(c, m.volumeAnisotropy))
+                     + m.fogScattering * fogBeam)
+       + sun.diffuse * (m.fogScattering * fogDiffuse)
+       + hazeSkyIsotropic(m, sky, args) * (scattering - m.fogScattering)
+       + hazeFogSkyIn(m, viewDirYUp.y, sky, args) * m.fogScattering
+       + m.ambientSource
+       + m.emission;
+}
+
+// The phase that turns the lobes' light into radiance toward a view at cos(angle) c from the sun, with
+// mieShare the Mie lobe's grey share of that light.
+float hazeSunLobePhase(float c, float mieShare, AtmosphereArgs args) {
+  return lerp(hazeFogPhase(c, 1.0f, args), hgPhase(c, args.mieAnisotropy), saturate(mieShare));
+}
+
+// The integrated volume's z for a near-field slice coordinate z in [0, 1]: the first half while it holds the
+// lobes too. Every read of FrameOutputs::apNearScatter under v3 goes through it.
+float hazeIntegratedZ(float z, AtmosphereArgs args) {
+  return args.hazeSunLobe != 0u ? 0.5f * z : z;
+}
+
+float hazeIntegratedLobeZ(float z) {
+  return 0.5f * z + 0.5f;
+}
+
+// One trilinear read of the integrated volume at near-field slice coordinate z (in [0, 1], as a plain read of
+// a v3 apNearScatter): cumulative in-scatter in rgb with the sun's lobes at the phase of a view along dirYUp,
+// the optical-depth residual in a. For hosts that read the near field at one slice (the Remix runtime's
+// raster particles) instead of through hazeNearLookup.
+vec4 hazeIntegratedRead(Texture3D<float4> integrated, SamplerState volumeSampler, AtmosphereArgs args, vec2 screenUv,
+                        float z, vec3 dirYUp) {
+  vec4 v = integrated.SampleLevel(volumeSampler, vec3(screenUv, hazeIntegratedZ(z, args)), 0);
+  if (args.hazeSunLobe != 0u) {
+    const vec4 lobe = max(integrated.SampleLevel(volumeSampler, vec3(screenUv, hazeIntegratedLobeZ(z)), 0), vec4(0.0f));
+    const float mieShare = lobe.a / max(hazeGrey(lobe.rgb), 1e-20f);
+    v.rgb += lobe.rgb * hazeSunLobePhase(dot(dirYUp, normalize(args.sunDirection)), mieShare, args);
+  }
+  return v;
+}
+
+// ============================================================================
 // Integration helpers
 // ============================================================================
 
@@ -1418,8 +1551,9 @@ HazeNear hazeNearLookupWith<D : IHazeColumnDepth>(D columnDepth, Texture3D<float
 
   // Pass trueForward (before Z dither) to the bilateral column test so Z dither never creates fake overshoot on flat surfaces.
   const HazeColumnTaps taps = hazeColumnTaps(columnDepth, args, screenUv, pixel, trueForward);
-  const vec4 next = hazeColumnFetch(integrated, volumeSampler, taps, (k + 0.5f) / n);
-  const vec4 prev = k > 0.0f ? hazeColumnFetch(integrated, volumeSampler, taps, (k - 0.5f) / n) : vec4(0.0f);
+  const vec4 next = hazeColumnFetch(integrated, volumeSampler, taps, hazeIntegratedZ((k + 0.5f) / n, args));
+  const vec4 prev = k > 0.0f ? hazeColumnFetch(integrated, volumeSampler, taps, hazeIntegratedZ((k - 0.5f) / n, args))
+                             : vec4(0.0f);
 
   // Never below 0: the bilinear read across a gap's edge can mix a column's residual into a neighbor whose
   // mean profile is smaller, and exp(-tau) above 1 brightened the scene behind the gap.
@@ -1432,11 +1566,14 @@ HazeNear hazeNearLookupWith<D : IHazeColumnDepth>(D columnDepth, Texture3D<float
                         vec3(f));
   r.inScatter = max(lerp(prev.rgb, next.rgb, saturate(w)), vec3(0.0f));
   const float own = smoothstep(0.25f, 0.75f, f);
+  vec4 lobeExtend = vec4(0.0f);  // the partial-slice extension below, for the sun's lobes (args.hazeSunLobe)
+  float lobeTrust = 0.0f;
   if (k > 0.0f && own < 1.0f) {
     // Slice k - 1 added prev - before, through the transmittance to its front and its opacity. Over the
     // partial slice [zPrev, point] the same source adds that times the transmittance across slice k - 1 and
     // the partial slice's opacity over slice k - 1's.
-    const vec4 before = k > 1.0f ? hazeColumnFetch(integrated, volumeSampler, taps, (k - 1.5f) / n) : vec4(0.0f);
+    const vec4 before = k > 1.0f ? hazeColumnFetch(integrated, volumeSampler, taps, hazeIntegratedZ((k - 1.5f) / n, args))
+                                 : vec4(0.0f);
     const float tBeforeKm = apFroxelSliceToDepth((k - 1.0f) / n, args) * kmPerForward;
     const vec3 tauBefore = clamp(k > 1.0f ? hazeTauMean(dirYUp, tBeforeKm, args) + before.a : vec3(0.0f), vec3(0.0f), tauPrev);
     const vec3 prevTau = tauPrev - tauBefore;
@@ -1453,6 +1590,28 @@ HazeNear hazeNearLookupWith<D : IHazeColumnDepth>(D columnDepth, Texture3D<float
     const float trust = saturate(limit / max(max(extend.x, max(extend.y, extend.z)), 1e-9f));
     const vec3 extended = prev.rgb + max(prev.rgb - before.rgb, vec3(0.0f)) * min(extend, vec3(limit));
     r.inScatter = max(lerp(r.inScatter, extended, trust * (1.0f - own)), vec3(0.0f));
+    if (args.hazeSunLobe != 0u) {
+      lobeExtend = vec4(extend, limit);
+      lobeTrust = trust * (1.0f - own);
+    }
+  }
+  if (args.hazeSunLobe != 0u) {
+    // The sun's lobes (hazeSunLobeSource), read and interpolated as the rest, times the pixel's own phase.
+    const vec4 lobeNext = hazeColumnFetch(integrated, volumeSampler, taps, hazeIntegratedLobeZ((k + 0.5f) / n));
+    const vec4 lobePrev = k > 0.0f ? hazeColumnFetch(integrated, volumeSampler, taps, hazeIntegratedLobeZ((k - 0.5f) / n))
+                                   : vec4(0.0f);
+    const vec3 ws = saturate(w);
+    vec4 lobe = max(lerp(lobePrev, lobeNext, vec4(ws, hazeGrey(ws))), vec4(0.0f));
+    if (lobeTrust > 0.0f) {
+      const vec4 lobeBefore = k > 1.0f
+        ? hazeColumnFetch(integrated, volumeSampler, taps, hazeIntegratedLobeZ((k - 1.5f) / n)) : vec4(0.0f);
+      const vec3 e = min(lobeExtend.xyz, vec3(lobeExtend.w));
+      const vec4 extended = lobePrev + max(lobePrev - lobeBefore, vec4(0.0f)) * vec4(e, hazeGrey(e));
+      lobe = max(lerp(lobe, extended, lobeTrust), vec4(0.0f));
+    }
+    const float c = dot(dirYUp, normalize(args.sunDirection));
+    const float mieShare = lobe.a / max(hazeGrey(lobe.rgb), 1e-20f);
+    r.inScatter += lobe.rgb * hazeSunLobePhase(c, mieShare, args);
   }
   r.transmittance = exp(-tau);
   return r;
