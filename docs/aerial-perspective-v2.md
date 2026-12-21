@@ -504,7 +504,16 @@ One participating medium, evaluated identically by both volumes:
       the sky light several times too bright, and a thin fog (FO4 Clear, 15 m) the diffusion gain 15 % off. `hazeFogLightTableCheck` (a test)
       compares the readers with the full model at 32768 points around the camera every frame (along rays, as
       fog source per extinction, far fog, segments and ground-level fog) and logs the largest relative error
-      per kind in `[Haze fog light table] check` lines. Measurements: WP2_RESULTS.
+      per kind in `[Haze fog light table] check` lines. Measured in the viewer (2026-12-21): the table's lit
+      fog and fog source stay within 0.48 % of the full model for Clear, Haze, Fog, rolling fog, Rad Storm and
+      Glowing Sea, sun -5 to 60 degrees, camera -50 m to 2 km; ground-level fog within 0.02 %; far fog and
+      segments within 0.15 % wherever the full model itself is sound (see the column note below); pictures
+      with the option off and on differ by at most 0.1 % per pixel. At 1080p on an RTX 5080 the table pass takes
+      0.02 ms, the lit medium drops from 5.7-5.9 ms to 1.8-2.3 ms (grid 4/256) and from 1.6-1.75 ms to
+      0.53-0.60 ms (grid 6/160), and the far fog in the composite from 1.4-1.8 ms to 0.94 ms in fog.
+      Known limit of the full model, not of the table: `apExponentialColumn` overflows for a straight-down
+      column from more than about 87 fog scale heights above the ground (2 km in Fog, 1.3 km in FO4 Clear),
+      so far fog and segments from such heights are wrong with the table on or off.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
