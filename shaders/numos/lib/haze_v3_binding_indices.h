@@ -36,6 +36,14 @@
 // repeating sampler, _roll variants only.
 #define HAZE_LIT_ROLL_NOISE              21
 #define HAZE_LIT_ROLL_NOISE_SAMPLER      22
+// _interval variants only (rtx.atmosphere.hazeLitMediumInterval): the phase and reuse switches, last frame's lit
+// medium and its flags (RGBA8: R the sun visibility and G the sky visibility each froxel was lit with, A 1 where it
+// was lit at its slice's centre), their sampler, and this frame's flags.
+#define HAZE_LIT_INTERVAL_PARAMS         23
+#define HAZE_LIT_PREVIOUS                24
+#define HAZE_LIT_PREVIOUS_FLAGS          25
+#define HAZE_LIT_PREVIOUS_SAMPLER        26
+#define HAZE_LIT_FLAGS_OUTPUT            27
 
 // haze_v3_far_sun: the sun's visibility of the air past the froxel range, per froxel column.
 #define HAZE_FAR_SUN_ATMOSPHERE_ARGS         0
