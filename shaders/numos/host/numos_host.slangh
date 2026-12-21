@@ -30,6 +30,13 @@
 //   Texture2D<float4>        NightSkyStarlightLow;  // ::nightSkyStarlightLow
 //   Texture2D<float4>        NightSkyMoon;          // ::nightSkyMoon
 //
+// The v3 haze's fog light table (rtx.atmosphere.hazeFogLightTable) reads one more, declared with
+// `#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE` (needs ATMOSPHERE_AVAILABLE; without it the far fog, the fog along the
+// ground level and numosHazeSegment take the full fog light model, as with the setting off):
+//
+//   Texture2D<float4>    AtmosphereFogLightTable;             // FrameOutputs::hazeFogLightTable (any texture while 0:
+//                                                             // args.hazeFogLightTable is 0 then and nothing reads it)
+//
 // plus the frame's AtmosphereArgs (FrameOutputs::args) as a constant buffer, passed to every
 // helper as `args`. The composite helpers below take their resources as parameters instead.
 //
@@ -90,6 +97,31 @@
 #include "numos/lib/aerial_perspective_lights.slangh"
 #include "numos/lib/haze_v3.slangh"
 #include "numos/lib/haze_v3_lights.slangh"
+
+// The fog light table the v3 haze helpers below read when the host binds it. Without the binding they call the
+// table-free functions (hazeFarFog, hazeGroundLevelFogFar, hazeSegment), which compile exactly as before the table.
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+HazeFogLightTableTexture numosHazeFogLightTable()
+{
+  HazeFogLightTableTexture t;
+  t.table = AtmosphereFogLightTable;
+  return t;
+}
+#endif
+
+// True when the v3 haze helpers below (numosHazeSegment, numosHazeFarFog, numosHazeSkyFog) read the fog light
+// table this frame: the host bound it (ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE) and NUMOS built it
+// (args.hazeFogLightTable != 0, set by rtx.atmosphere.hazeFogLightTable). A host with a cheap/full switch for haze
+// on secondary rays (the runtime's rtx.skyProvider.indirectHaze mode 1) can keep the full haze when this is true,
+// since the table makes it cheap; a uniform branch on a constant.
+bool numosHazeFogLightTableActive(AtmosphereArgs args)
+{
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+  return hazeV3Active(args) && args.hazeFogLightTable != 0.0f && args.hazeTestMedium == kHazeTestOff;
+#else
+  return false;
+#endif
+}
 
 // ============================================================================
 // Aerial perspective (docs/aerial-perspective-v2.md)
@@ -735,9 +767,16 @@ vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereAr
                      Texture3D<float4> apFarTransmittance, SamplerState apSampler, float sceneSun, out float fogT)
 {
 #ifdef ATMOSPHERE_AVAILABLE
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+  return hazeFarFogWith(numosHazeFogLightTable(), dirYUp, startWorld, endWorld, args, AtmosphereTransmittanceLut,
+                        AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler,
+                        AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, apFarScatter, apFarTransmittance, apSampler,
+                        sceneSun, fogT);
+#else
   return hazeFarFog(dirYUp, startWorld, endWorld, args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut,
                     AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler,
                     apFarScatter, apFarTransmittance, apSampler, sceneSun, fogT);
+#endif
 #else
   fogT = exp(-min(hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args), 80.0f));
   return vec3(0.0f);
@@ -781,9 +820,15 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
                             apSampler, t);
       float levelT = exp(-min(apFogExtinctionAt(0.0f, args) * kHazeInfiniteKm, 80.0f));
 #ifdef ATMOSPHERE_AVAILABLE
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+      fog += t * hazeGroundLevelFogFarWith(numosHazeFogLightTable(), dirYUp, groundKm, args, AtmosphereTransmittanceLut,
+                                           AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler,
+                                           apFarScatter, apFarTransmittance, apSampler, levelT);
+#else
       fog += t * hazeGroundLevelFogFar(dirYUp, groundKm, args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut,
                                        AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler, apFarScatter,
                                        apFarTransmittance, apSampler, levelT);
+#endif
 #endif
       t *= levelT;
     }
@@ -855,9 +900,15 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
   const vec3 originRel = numosWorldToAirKmYUp(originWorld - args.cameraPosition, args);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
   const float lengthKm = min(numosWorldToAirKm(min(lengthWorld, 3.0e38f), args), kHazeInfiniteKm);
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+  return hazeSegmentWith(numosHazeFogLightTable(), originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir,
+                         args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
+                         AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
+#else
   return hazeSegment(originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir, args,
                      AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
                      AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
+#endif
 #else
   return vec3(0.0f);
 #endif
@@ -876,7 +927,9 @@ float numosHazeLightTransmittance(vec3 worldPos, vec3 dirToLightWorld, Atmospher
     return 1.0f;
   }
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirToLightWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
-  return hazeFogTransmittanceOut(hazeMedium(worldPos, args).fogAltitudeKm, dirYUp, args);
+  // The point's fog height alone (hazeMediumAtRel's fogAltitudeKm), not the whole medium.
+  const float fogAltitudeKm = args.apCameraAltitudeKm + numosWorldToAirKmYUp(worldPos - args.cameraPosition, args).y;
+  return hazeFogTransmittanceOut(fogAltitudeKm, dirYUp, args);
 }
 
 // The scene's visibility of the sun (x) and the sky (y) at a surface pixel's froxel: the air in front of the

@@ -476,6 +476,44 @@ One participating medium, evaluated identically by both volumes:
       texels lit (an occluder no texel's ray met: poles, rails thinner than a texel) 0.0001 % of samples.
       Picture against the rays: mean difference 0.025 % (fog) and 0.005 % (haze), about the change of sky
       filter radius 1 -> 2, the same with `hazeSunPhasePerPixel` on or off.
+    * `hazeFogLightTable` (off by default): the fog light table. The sky and diffusion part of the fog's light
+      (`hazeSkyLightAt`'s rings and hemispheres, `hazeAddGroundLight`, the two-stream responses
+      `hazeSkyDiffuseResponse`, `hazeSunDiffuse`'s mean and first moment, `hazeFogDiffusionGain`,
+      `hazeGroundBounce`) depends only on the fog columns above and below a point, the frame's constants and the
+      rolling banks' column scale. `haze_v3_fog_light_table` (zone "Haze v3 Fog Light Table", at the end of
+      `computeLuts`, after the cloud sky LUT) writes it once a frame into an RGBA32F texture
+      (lib/haze_v3_fog_light_table.h): 383 columns, 128 above the ground level at Chebyshev nodes of the column
+      fraction p = exp(-h/H) and 256 below it even in log(1 + tau / 0.01) of the optical depth down to 8 (deeper
+      points take the full model), 6 rows per layer (sky up and its lobe, cloud-lit sky up and the ground lobe,
+      sky down with the ground keep and 2 E2 of the down column, the top and ground responses as mean and g x
+      first moment before the clamp, sun-diffuse moments, gain and bounce), 1 layer for even fog and 193 for
+      rolling fog (column scales 2^-3 to 2^3 on a log grid; outside
+      it the reader takes the full model), plus a header row (the flux tops, the ground flux, and
+      `hazeGroundLevelFog`'s 16-azimuth mean phases). The cloud share and deck keep at the point's altitude,
+      the sun's transmittance, cloud shadow, `hazeSunFogTau`, the visibilities and the phase functions stay
+      analytic and enter at read time. `hazeSource` / `hazeFogSourcePerExtinction` read it behind a uniform
+      branch (`args.hazeFogLightTable`, the layer count; 0 off) through an `IHazeFogLightTable` generic, in the
+      lit medium, the far fog, the ground-level fog and `hazeSegmentToEnd`; a shader without the host binding
+      (`ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE`) gets `HazeNoFogLightTable` and the full model. No table (and
+      the full model everywhere) in legacy haze, the test media, with the far field off, under a host sky
+      override and when the fog's base is over 10 scale heights above the ground. Memory: 383 x 7 x 16 bytes
+      (43 KB) for even fog, 383 x 1159 x 16 (7.1 MB) for rolling fog.
+      What falls steeply with the column is stored smooth and finished at the read: the sky light from above and
+      below over exp(-tau) of its own column, the diffused light from the top over exp(-lambda tau) (the
+      two-stream's eigenvalue), the ground's bounce as its log. Linear in the column, thick rolling banks read
+      the sky light several times too bright, and a thin fog (FO4 Clear, 15 m) the diffusion gain 15 % off. `hazeFogLightTableCheck` (a test)
+      compares the readers with the full model at 32768 points around the camera every frame (along rays, as
+      fog source per extinction, far fog, segments and ground-level fog) and logs the largest relative error
+      per kind in `[Haze fog light table] check` lines. Measured in the viewer (2026-12-21): the table's lit
+      fog and fog source stay within 0.48 % of the full model for Clear, Haze, Fog, rolling fog, Rad Storm and
+      Glowing Sea, sun -5 to 60 degrees, camera -50 m to 2 km; ground-level fog within 0.02 %; far fog and
+      segments within 0.15 % wherever the full model itself is sound (see the column note below); pictures
+      with the option off and on differ by at most 0.1 % per pixel. At 1080p on an RTX 5080 the table pass takes
+      0.02 ms, the lit medium drops from 5.7-5.9 ms to 1.8-2.3 ms (grid 4/256) and from 1.6-1.75 ms to
+      0.53-0.60 ms (grid 6/160), and the far fog in the composite from 1.4-1.8 ms to 0.94 ms in fog.
+      Known limit of the full model, not of the table: `apExponentialColumn` overflows for a straight-down
+      column from more than about 87 fog scale heights above the ground (2 km in Fog, 1.3 km in FO4 Clear),
+      so far fog and segments from such heights are wrong with the table on or off.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
@@ -742,6 +780,10 @@ map covering ~100 km) would drop in here unchanged.
   This is what makes the air a participating medium for secondary rays; Remix currently gives
   those rays extinction only.
 * `numosAirMedium(worldPos)`: sigma_s / sigma_t at a point, for hosts with their own integrator.
+* `numosHazeFogLightTableActive(args)`: true when the v3 haze helpers (`numosHazeSegment`, `numosHazeFarFog`,
+  `numosHazeSkyFog`) read the fog light table this frame (the host bound `AtmosphereFogLightTable` and defined
+  `ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE`, and `hazeFogLightTable` is on). A host that thins the haze on secondary
+  rays to save time (the runtime's `rtx.skyProvider.indirectHaze` mode 1) can keep it full then.
 
 ### 4.8 Cloud march integration point
 

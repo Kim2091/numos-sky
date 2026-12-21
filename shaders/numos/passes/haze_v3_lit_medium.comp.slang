@@ -1,6 +1,11 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
+//!variant haze_v3_lit_medium.comp
+//!variant haze_v3_lit_medium_table.comp
+//!>       HAZE_FOG_LIGHT_TABLE
+//!end-variants
+
 // Haze v3, lit medium: per froxel, medium() and its light, every frame and without history.
 // It lights the medium with the sun, the isotropic sky light and the local lights of the froxel's
 // cluster, each integrated in closed form over the froxel's view segment (lib/haze_v3_lights.slangh).
@@ -95,6 +100,14 @@ Texture3D<float4> localVisibility;
 layout(binding = HAZE_LIT_HIDDEN_DEPTH)
 Texture2D<float> hiddenDepth;
 
+#ifdef HAZE_FOG_LIGHT_TABLE
+// The fog light table (haze_v3_fog_light_table): the sky and diffusion part of the fog's light per fog height, read
+// instead of the full model while args.hazeFogLightTable is set (rtx.atmosphere.hazeFogLightTable). Only the
+// haze_v3_lit_medium_table variant has it; the plain one compiles exactly as before the table.
+layout(binding = HAZE_LIT_FOG_LIGHT_TABLE)
+Texture2D<float4> fogLightTable;
+#endif
+
 // The local volumes' mean over the froxel's depth along the centre ray, up to the surface when it lies inside.
 // One sample at the slice's middle flipped the whole slice between inside and outside a volume in one frame
 // whenever a volume's edge crossed that middle, and walking carries the slices through the edges: a volume's
@@ -169,6 +182,32 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     sun.beam *= visible;
     sun.diffuse *= visible;
   }
+#ifdef HAZE_FOG_LIGHT_TABLE
+  // With the sun's phase per pixel (args.hazeSunLobe) the sun's Mie and fog lobes go into the second half
+  // without their phase (hazeSunLobeSource), and this half holds the rest.
+  const bool sunLobe = args.hazeSunLobe != 0u;
+  vec3 source;
+  // The fog's sky and diffusion light from the table (rtx.atmosphere.hazeFogLightTable), where it holds this
+  // froxel's rolling-fog column scale; otherwise the full model, as in the plain variant below.
+  HazeFogLight tabled;
+  HazeFogLightTableTexture table;
+  table.table = fogLightTable;
+  if (hazeFogLightTableOn(table, args)
+      && hazeFogLightFromTable(table, m, sun.diffuse,
+                               args.hazeSkyShadow != 0u
+                                 ? saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)) : 1.0f,
+                               s_hazeLayerColumnScale, args, tabled)) {
+    source = sunLobe ? hazeSourceWithoutSunLobeFrom(m, dirYUp, sun, hazeSunFogTau(m, args), tabled, args)
+                     : hazeSourceFrom(m, dirYUp, sun, hazeSunFogTau(m, args), tabled, args);
+  } else {
+    HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
+    if (args.hazeSkyShadow != 0u) {
+      sky = hazeScaleSky(sky, saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)));
+    }
+    source = sunLobe ? hazeSourceWithoutSunLobe(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args)
+                     : hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
+  }
+#else
   HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
   // Sky shadow (Scene Shadows): roofs, walls and canopies take the sky light, and the light the fog has
   // diffused from it, as the legacy near field does. Without it a room filled with the sky-lit fog of the
@@ -181,6 +220,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const bool sunLobe = args.hazeSunLobe != 0u;
   vec3 source = sunLobe ? hazeSourceWithoutSunLobe(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args)
                         : hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
+#endif
 
   // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.
   if (args.apLocalLightCount != 0u) {

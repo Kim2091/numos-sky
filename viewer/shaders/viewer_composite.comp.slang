@@ -1,6 +1,11 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
+//!variant viewer_composite.comp
+//!variant viewer_composite_table.comp
+//!>       VIEWER_FOG_LIGHT_TABLE_ON
+//!end-variants
+
 // NUMOS viewer composite: what a host's lighting + composite would do with NUMOS outputs, reduced to
 // a flat ground plane. Exercises the whole host shader API (numos_host.slangh):
 //   sky miss       -> evalSkyRadiance (primary, cloudless)
@@ -24,6 +29,12 @@ layout(binding = VIEWER_NIGHT_SKY_STARS)         StructuredBuffer<float4> NightS
 layout(binding = VIEWER_NIGHT_SKY_MILKY_WAY)     StructuredBuffer<uint> NightSkyMilkyWay;
 layout(binding = VIEWER_NIGHT_SKY_STARLIGHT_LOW) Texture2D<float4> NightSkyStarlightLow;
 layout(binding = VIEWER_NIGHT_SKY_MOON)          Texture2D<float4> NightSkyMoon;
+// The fog light table (rtx.atmosphere.hazeFogLightTable) in the _table variant, which the viewer runs while NUMOS
+// publishes one; the plain variant compiles as before the table.
+#ifdef VIEWER_FOG_LIGHT_TABLE_ON
+layout(binding = VIEWER_FOG_LIGHT_TABLE)         Texture2D<float4> AtmosphereFogLightTable;
+#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE
+#endif
 #define ATMOSPHERE_AVAILABLE
 #define ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE
 #define NIGHT_SKY_AVAILABLE
