@@ -4,6 +4,11 @@
 //!variant haze_v3_lit_medium.comp
 //!variant haze_v3_lit_medium_table.comp
 //!>       HAZE_FOG_LIGHT_TABLE
+//!variant haze_v3_lit_medium_roll.comp
+//!>       HAZE_ROLL_NOISE_TEXTURE
+//!variant haze_v3_lit_medium_table_roll.comp
+//!>       HAZE_FOG_LIGHT_TABLE
+//!>       HAZE_ROLL_NOISE_TEXTURE
 //!end-variants
 
 // Haze v3, lit medium: per froxel, medium() and its light, every frame and without history.
@@ -22,8 +27,19 @@
 //   * the surface lies in front of the froxel: the sample stays at its true position, where it stands
 //     for the air the tile's other pixels see.
 
-#include "numos/lib/haze_v3_lights.slangh"
 #include "numos/lib/haze_v3_binding_indices.h"
+#ifdef HAZE_ROLL_NOISE_TEXTURE
+// The rolling fog's noise volume (rtx.atmosphere.hazeRollNoiseTexture; lib/haze_v3_roll_noise.h) and its linear,
+// repeating sampler, read instead of the hashed noise. Only the _roll variants have it; the others compile exactly as
+// before the volume.
+layout(binding = HAZE_LIT_ROLL_NOISE)
+Texture3D<float> hazeRollNoiseVolume;
+layout(binding = HAZE_LIT_ROLL_NOISE_SAMPLER)
+SamplerState hazeRollNoiseSampler;
+#define HAZE_ROLL_NOISE_VOLUME hazeRollNoiseVolume
+#define HAZE_ROLL_NOISE_SAMPLER hazeRollNoiseSampler
+#endif
+#include "numos/lib/haze_v3_lights.slangh"
 
 layout(binding = HAZE_LIT_ATMOSPHERE_ARGS)
 ConstantBuffer<AtmosphereArgs> atmosphereArgs;

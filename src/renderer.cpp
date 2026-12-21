@@ -2724,6 +2724,9 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   // The host's linear view Z is at the render resolution. Without it the 1x1 stand-in is read.
   const uint32_t hazeWidth = linearViewZ != 0 ? std::max(m_inputs.renderWidth, 1u) : 1u;
   const uint32_t hazeHeight = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
+  if (!hazeV3 && m_hazeRollNoise.isValid()) {
+    releaseHazeRollNoise(rec);
+  }
   const bool sunMapWanted = hazeSunMapWanted(args, m_apNearGrid, hazeV3SunShadow);
   if (!sunMapWanted && (m_hazeSunMap[0].isValid() || m_hazeSunMapStats.isValid())) {
     releaseHazeSunMap(rec);
@@ -3338,6 +3341,40 @@ uint32_t Renderer::Impl::hazeFogLightTableLayers(const AtmosphereArgs& args) con
   return args.hazeRollPatchiness > 0.0f && args.hazeRollFeatureKm > 0.0f ? HAZE_FLT_LAYERS_ROLLING : 1u;
 }
 
+// Haze v3 rolling fog noise volume (rtx.atmosphere.hazeRollNoiseTexture; lib/haze_v3_roll_noise.h): created and baked
+// once when the setting turns on, released when it turns off (or the haze leaves v3). The bake reads nothing, so the
+// volume never changes while it lives; the wind only moves the lookup. True when the lit medium reads it this frame.
+bool Renderer::Impl::ensureHazeRollNoise(PassRecorder& rec, bool wanted) {
+  if (!wanted) {
+    if (m_hazeRollNoise.isValid()) {
+      releaseHazeRollNoise(rec);
+    }
+    return false;
+  }
+  if (!m_hazeRollNoise.isValid()) {
+    replaceTexture(rec, m_hazeRollNoise, createTexture(rec, "Haze v3 Rolling Fog Noise", TextureType::Tex3D,
+      Format::R16Float, HAZE_ROLL_NOISE_SIZE, HAZE_ROLL_NOISE_SIZE, HAZE_ROLL_NOISE_SIZE, 1));
+    rec.barrier();
+    {
+      GpuZone zone(rec.gpu(), "Haze v3 Rolling Fog Noise Bake");
+      rec.bindTexture(HAZE_ROLL_NOISE_BAKE_OUTPUT, m_hazeRollNoise);
+      rec.setPass(PassId::haze_v3_roll_noise_bake);
+      const uint32_t groups = (HAZE_ROLL_NOISE_SIZE + 7u) / 8u;
+      rec.dispatch(groups, groups, groups);
+    }
+    ++m_hazeRollNoiseBakes;
+    rec.barrier();
+  }
+  m_hazeRollNoiseFrame = m_inputs.frameIndex;
+  m_hazeRollNoiseUsed = true;
+  return true;
+}
+
+void Renderer::Impl::releaseHazeRollNoise(PassRecorder& rec) {
+  replaceTexture(rec, m_hazeRollNoise, Texture {});
+  m_hazeRollNoiseUsed = false;
+}
+
 void Renderer::Impl::releaseHazeFogLightTable(PassRecorder& rec) {
   replaceTexture(rec, m_hazeFogLightTable, Texture {});
   replaceBuffer(rec, m_hazeFltCheckStats, Buffer {});
@@ -3469,6 +3506,8 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   // (or 0 from creation, which would skip every slice but the first): no skip then.
   args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels && (sunShadow || localShadow) ? 1u : 0u;
   ensureHazeV3Resources(rec, grid, width, height, reference, args.hazeSunLobe != 0u);
+  // The rolling fog's noise volume (hazeRollNoiseTexture), read by the lit medium's _roll variants.
+  const bool rollNoise = ensureHazeRollNoise(rec, m_settings.hazeRollNoiseTexture);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
@@ -3508,7 +3547,14 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     if (m_hazeFogLightTableValid) {
       rec.bindTexture(HAZE_LIT_FOG_LIGHT_TABLE, m_hazeFogLightTable);
     }
-    rec.setPass(m_hazeFogLightTableValid ? PassId::haze_v3_lit_medium_table : PassId::haze_v3_lit_medium);
+    // The rolling fog's noise volume, read by the _roll variants instead of the hashed noise; the others have no
+    // volume code and compile exactly as before it.
+    if (rollNoise) {
+      rec.bindTexture(HAZE_LIT_ROLL_NOISE, m_hazeRollNoise);
+      rec.bindSampler(HAZE_LIT_ROLL_NOISE_SAMPLER, cloudSampler);
+    }
+    rec.setPass(m_hazeFogLightTableValid ? (rollNoise ? PassId::haze_v3_lit_medium_table_roll : PassId::haze_v3_lit_medium_table)
+                                         : (rollNoise ? PassId::haze_v3_lit_medium_roll : PassId::haze_v3_lit_medium));
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
   rec.barrier();
@@ -5653,6 +5699,11 @@ void Renderer::Impl::publishOutputs() {
   const bool fogLightTable = hazeV3 && m_hazeFogLightTableValid && m_hazeFogLightTable.isValid();
   o.hazeFogLightTable = fogLightTable ? m_hazeFogLightTable.handle : 0;
   o.args.hazeFogLightTable = fogLightTable ? m_apNearArgs.hazeFogLightTable : 0.0f;
+  // The rolling fog's noise volume where this frame's lit medium read it; the args say so (hazeRollNoise 1, 0 without).
+  const bool rollNoise = hazeV3 && m_hazeRollNoiseUsed && m_hazeRollNoiseFrame == m_inputs.frameIndex
+                         && m_hazeRollNoise.isValid();
+  o.hazeRollNoise = rollNoise ? m_hazeRollNoise.handle : 0;
+  o.args.hazeRollNoise = rollNoise ? 1.0f : 0.0f;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   // 0 under haze v3's packed layout, which has no lighting volume and takes no host injection (the sun's

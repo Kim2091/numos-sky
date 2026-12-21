@@ -19,6 +19,7 @@
 #include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/haze_v3_fog_light_table.h"
+#include "numos/lib/haze_v3_roll_noise.h"
 
 static const uint kHazeModeLegacy = 0u;
 static const uint kHazeModeV3 = 1u;
@@ -183,6 +184,56 @@ float hazeNoise3(vec3 p) {
   return 1.4f * lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
 }
 
+// The same noise with a shorter period (a power of two up to HAZE_ROLL_PERIOD_CELLS): what the rolling fog's noise
+// volume holds (haze_v3_roll_noise_bake, lib/haze_v3_roll_noise.h). hazeNoise3 stays as it was, so the passes that do
+// not read the volume compile exactly as before.
+float hazeNoise3Period(vec3 p, uint period) {
+  const vec3 f = floor(p);
+  const int3 i = int3(f);
+  const vec3 x = p - f;
+  const vec3 u = x * x * x * (x * (x * 6.0f - 15.0f) + 10.0f);
+  float v[8];
+  [unroll]
+  for (uint k = 0u; k < 8u; ++k) {
+    const int3 o = int3(int(k & 1u), int((k >> 1u) & 1u), int((k >> 2u) & 1u));
+    // hazeHash3 on the cell wrapped to the period: the lattice's own wrap (to HAZE_ROLL_PERIOD_CELLS) then keeps it.
+    const int3 c = (i + o) & int3(int(period) - 1);
+    v[k] = dot(hazeGradient(c), x - vec3(o));
+  }
+  const float x00 = lerp(v[0], v[1], u.x);
+  const float x10 = lerp(v[2], v[3], u.x);
+  const float x01 = lerp(v[4], v[5], u.x);
+  const float x11 = lerp(v[6], v[7], u.x);
+  return 1.4f * lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z);
+}
+
+// The rolling fog's noise (the banks' and the wisps' octaves) goes through HAZE_ROLL_NOISE3(p):
+//   * by default it is hazeNoise3, the hashed noise (every pass and host shader that does not read the volume,
+//     unchanged);
+//   * HAZE_ROLL_NOISE_TEXTURE (the _roll pass variants, which the host runs while rtx.atmosphere.hazeRollNoiseTexture
+//     is on): one trilinear read of the baked volume, HAZE_ROLL_NOISE_VOLUME with the wrapping sampler
+//     HAZE_ROLL_NOISE_SAMPLER (names the pass defines);
+//   * HAZE_ROLL_NOISE_SELECT (numos_host.slangh with the volume bound): the volume while args.hazeRollNoise is set,
+//     the hashed noise otherwise.
+// The volume's noise is the hashed noise's pattern with a shorter period (lib/haze_v3_roll_noise.h), so the two do
+// not match point for point: a shader that draws the same fog as the lit medium reads the volume too.
+#if defined(HAZE_ROLL_NOISE_TEXTURE) || defined(HAZE_ROLL_NOISE_SELECT)
+float hazeRollNoiseFetch(vec3 p) {
+  // The volume's texel i is the lattice point i / texels per cell; a texel's centre is (i + 0.5) / size. frac keeps the
+  // coordinate small (the lattice coordinates grow with the world position and the wind), and the sampler wraps
+  // between the last texel and the first.
+  const vec3 uvw = frac(p * (1.0f / float(HAZE_ROLL_NOISE_PERIOD_CELLS))) + vec3(0.5f / float(HAZE_ROLL_NOISE_SIZE));
+  return HAZE_ROLL_NOISE_VOLUME.SampleLevel(HAZE_ROLL_NOISE_SAMPLER, uvw, 0.0f);
+}
+#endif
+#if defined(HAZE_ROLL_NOISE_TEXTURE)
+#define HAZE_ROLL_NOISE3(p) hazeRollNoiseFetch(p)
+#elif defined(HAZE_ROLL_NOISE_SELECT)
+#define HAZE_ROLL_NOISE3(p) (args.hazeRollNoise != 0.0f ? hazeRollNoiseFetch(p) : hazeNoise3(p))
+#else
+#define HAZE_ROLL_NOISE3(p) hazeNoise3(p)
+#endif
+
 // An octave of wavelength lambda is kept whole when it spans 4 footprints and dropped below 2: the
 // noise is band-limited to what the footprint resolves, so it needs no temporal filter, and each
 // octave has zero mean, so dropping one keeps the mean.
@@ -210,8 +261,8 @@ vec3 hazeRollWind(AtmosphereArgs args) {
 // of clear sky from the horizon to the top of the picture.
 float hazeRollBank(vec3 q, float footprint, AtmosphereArgs args) {
   const vec3 c = q * 0.125f - hazeRollWind(args);
-  return (hazeOctaveKeep(8.0f, footprint) * hazeNoise3(c + vec3(0.0f, 17.31f, 0.0f))
-          + 0.5f * hazeOctaveKeep(4.0f, footprint) * hazeNoise3(2.0f * c + vec3(0.0f, 41.7f, 0.0f))) * (1.0f / 1.5f);
+  return (hazeOctaveKeep(8.0f, footprint) * HAZE_ROLL_NOISE3(c + vec3(0.0f, 17.31f, 0.0f))
+          + 0.5f * hazeOctaveKeep(4.0f, footprint) * HAZE_ROLL_NOISE3(2.0f * c + vec3(0.0f, 41.7f, 0.0f))) * (1.0f / 1.5f);
 }
 
 // The rolling fog's wisps at q: the density's change at full turbulence, mean 0, in [-1, 1]. 3D noise of
@@ -250,7 +301,7 @@ float hazeRollWisps(vec3 q, float footprint, AtmosphereArgs args) {
   [unroll]
   for (uint o = 0u; o < 3u; ++o) {
     const float a = amplitude;
-    n += a * hazeNoise3(q * frequency - kHazeRollWispDrift[o] * wind + vec3(float(o) * 7.13f));
+    n += a * HAZE_ROLL_NOISE3(q * frequency - kHazeRollWispDrift[o] * wind + vec3(float(o) * 7.13f));
     slope += a * 2.5f * frequency;
     amplitude *= kHazeRollWispPersistence;
     frequency *= 2.0f;
