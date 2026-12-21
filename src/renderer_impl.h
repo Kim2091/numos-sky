@@ -294,6 +294,9 @@ struct Renderer::Impl {
   uint32_t cloudMarchStride() const;
   bool cloudQuarterMarchActive() const { return cloudMarchStride() >= 2u; }
   bool cloudSixteenthMarchActive() const { return cloudMarchStride() >= 4u; }
+  // The half march (cloudMarchRate 4, or Auto with cloudMarchHalfAuto): the cell schedule's three passes
+  // with 2x1 cells marched in a checkerboard. cloudMarchStride() is 1 while it runs.
+  bool cloudHalfMarchActive() const;
   // The quarter march in separate march, rebuild and fallback passes (cloudQuarterMarchSchedule 1 to
   // 3). The reference path tracer keeps the one-pass schedule.
   bool cloudQuarterSplitActive() const {
@@ -312,6 +315,7 @@ struct Renderer::Impl {
     Sixteenth,          // 4x4 cells, half-precision color and aux
     Quarter,            // 2x2 cells, half precision
     QuarterFull,        // 2x2 cells, full precision (the one-pass quarter march's groupshared values)
+    Half,               // 2x1 cells, full precision (the half march)
   };
   void ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout);
   void dispatchCloudSampleStatistics(PassRecorder& rec);

@@ -22,6 +22,16 @@
 //!> CLOUD_SCREEN_FALLBACK=1
 //!variant cloud_render_fallback_fast.comp
 //!> CLOUD_SCREEN_FALLBACK=1 CLOUD_SUN_BEER_MAP=1
+//!variant cloud_render_march_half.comp
+//!> CLOUD_SCREEN_MARCH_ONLY=1 CLOUD_FRESH_FULL_PRECISION=1 CLOUD_SCREEN_HALF=1
+//!variant cloud_render_march_half_fast.comp
+//!> CLOUD_SCREEN_MARCH_ONLY=1 CLOUD_FRESH_FULL_PRECISION=1 CLOUD_SCREEN_HALF=1 CLOUD_SUN_BEER_MAP=1
+//!variant cloud_render_rebuild_half.comp
+//!> CLOUD_SCREEN_REBUILD=1 CLOUD_FRESH_FULL_PRECISION=1 CLOUD_SCREEN_HALF=1
+//!variant cloud_render_fallback_half.comp
+//!> CLOUD_SCREEN_FALLBACK=1 CLOUD_SCREEN_HALF=1
+//!variant cloud_render_fallback_half_fast.comp
+//!> CLOUD_SCREEN_FALLBACK=1 CLOUD_SCREEN_HALF=1 CLOUD_SUN_BEER_MAP=1
 //!end-variants
 
 // Pass roles of the cell schedules (see main): the march pass, the rebuild pass, the fallback pass,
@@ -37,6 +47,11 @@
 #endif
 #ifndef CLOUD_FRESH_FULL_PRECISION
 #define CLOUD_FRESH_FULL_PRECISION 0
+#endif
+// The half march (cloudMarchRate 4): the cell schedule's three passes with 2x1 cells whose marched pixel
+// alternates every frame, so the frame's samples form a checkerboard (cloudHalfFreshPixel).
+#ifndef CLOUD_SCREEN_HALF
+#define CLOUD_SCREEN_HALF 0
 #endif
 
 // Cloud render pass (Nubis Cubed, Schneider 2023).
@@ -764,6 +779,18 @@ uint2 cloudSixteenthPhase(uint frameIdx) {
   return uint2(p & 3u, p >> 2u);
 }
 
+#if CLOUD_SCREEN_HALF
+// The half march's cells are 2x1 pixels. On frame f the cell at (x, y) marches its pixel
+// (2x + ((y + f) & 1), y): each frame's samples form a checkerboard, every pixel is marched every 2nd
+// frame (its own count is f >> 1), and the lattice is a square one of spacing sqrt 2 turned by 45
+// degrees, so a pixel not marched this frame has a marched pixel on each of its four edges.
+static const int2 kCloudHalfCell = int2(2, 1);
+static const float kCloudHalfSpacing = 1.41421356f;
+int2 cloudHalfFreshPixel(int2 cell, uint frameIdx) {
+  return int2(cell.x * 2 + int((uint(cell.y) + frameIdx) & 1u), cell.y);
+}
+#endif
+
 // Whether a neighbour's fresh sample (`freshColor`, `freshDepth`, its surface at freshDepth.z) can
 // stand in for a pixel whose surface is `tSurfaceKm`: the same surface (sky, or about the same
 // distance), or two surfaces the cloud cannot tell apart - both in front of where the neighbour
@@ -848,7 +875,15 @@ void cloudNeighbourhoodAdd(inout CloudNeighbourhood nb, vec4 v, vec4 d, float fl
     nb.ownLayer2 = layer2;
     nb.hasOwn = true;
   }
+#if CLOUD_SCREEN_HALF
+  // The checkerboard is a square lattice turned by 45 degrees: the tent runs along its axes (x + y,
+  // x - y), on which neighbouring samples lie 2 apart. A pixel not marched this frame takes its four
+  // edge neighbours a quarter each (the bilinear interpolation on that lattice); a marched pixel, its
+  // own march alone.
+  const vec2 tent = max(1.0f - abs(vec2(offset.x + offset.y, offset.x - offset.y)) * 0.5f, vec2(0.0f));
+#else
   const vec2 tent = max(1.0f - abs(offset) / spacing, vec2(0.0f));
+#endif
   const float wi = tent.x * tent.y;
   const float ww = exp(-dot(offset, offset) * (0.5f / (spacing * spacing)));
   nb.interp += wi * v;
@@ -991,10 +1026,19 @@ CloudResolved cloudResolvePixel(uint2 pixelCoord, uint2 outputDim, float tSurfac
 // 4x4. Every pixel of a cell gathers the same nine cells.
 static const int kCloudRebuildBlock = 2;
 static const int kCloudRebuildGroupPixels = CLOUD_GROUP_X * kCloudRebuildBlock;  // kCloudFallbackTilePixels
+#if CLOUD_SCREEN_HALF
+// The half march's 2x1 cells: 10x18 cells with the apron.
+static const int kCloudRebuildRegionX = kCloudRebuildGroupPixels / 2 + 2;
+static const int kCloudRebuildRegionY = kCloudRebuildGroupPixels + 2;
+groupshared vec4 gs_rebuildColor[kCloudRebuildRegionY][kCloudRebuildRegionX];
+groupshared vec4 gs_rebuildDepth[kCloudRebuildRegionY][kCloudRebuildRegionX];
+groupshared vec2 gs_rebuildAux[kCloudRebuildRegionY][kCloudRebuildRegionX];
+#else
 static const int kCloudRebuildRegion = kCloudRebuildGroupPixels / 2 + 2;
 groupshared vec4 gs_rebuildColor[kCloudRebuildRegion][kCloudRebuildRegion];
 groupshared vec4 gs_rebuildDepth[kCloudRebuildRegion][kCloudRebuildRegion];
 groupshared vec2 gs_rebuildAux[kCloudRebuildRegion][kCloudRebuildRegion];
+#endif
 groupshared uint gs_rebuildAnyMark;
 #endif
 
@@ -1003,6 +1047,16 @@ groupshared uint gs_rebuildAnyMark;
 // cell's pixel for this frame into the fresh-sample textures. It holds none of the rebuild's gather
 // and resolve, so nothing of theirs stays live across the march.
 void cloudCellMarchPass(uint3 dispatchId, uint2 outputDim, CloudShadeContext ctx, AtmosphereArgs args) {
+#if CLOUD_SCREEN_HALF
+  // A pixel's own marches are every 2nd frame.
+  const uint ownIndex = args.cloudRenderFrameIdx >> 1u;
+  const int2 cellsDim = (int2(outputDim) + kCloudHalfCell - 1) / kCloudHalfCell;
+  const int2 cell = int2(dispatchId.xy);
+  if (any(cell >= cellsDim)) {
+    return;
+  }
+  const int2 freshPixel = cloudHalfFreshPixel(cell, args.cloudRenderFrameIdx);
+#else
   const bool sixteenth = (args.cloudScreenInterleave & 0x80000u) != 0u;
   const int cellSize = sixteenth ? 4 : 2;
   const int2 phase = int2(sixteenth ? cloudSixteenthPhase(args.cloudRenderFrameIdx)
@@ -1015,6 +1069,7 @@ void cloudCellMarchPass(uint3 dispatchId, uint2 outputDim, CloudShadeContext ctx
     return;
   }
   const int2 freshPixel = cell * cellSize + phase;
+#endif
   CloudPixelResult fresh;
   fresh.color = vec4(0.0f, 0.0f, 0.0f, 1.0f);
   fresh.depth = vec4(-1.0f, 0.0f, kNoSurfaceKm, -1.0f);  // w < 0: no sample
@@ -1072,7 +1127,11 @@ void cloudFallbackPass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, A
   if (!marked) {
     return;
   }
+#if CLOUD_SCREEN_HALF
+  const float spacing = kCloudHalfSpacing;
+#else
   const int cellSize = (args.cloudScreenInterleave & 0x80000u) != 0u ? 4 : 2;
+#endif
   const uint lensSlot = cloudLensSlotAtPixel(pixelCoord);
   const CloudViewRay centerRay = cloudViewRay(pixelCoord, outputDim, vec2(0.0f), lensSlot, args);
   const float tSurfaceKm = cloudSurfaceDistanceKm(pixelCoord, centerRay, args);
@@ -1083,10 +1142,17 @@ void cloudFallbackPass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, A
   const vec3 viewDirYUp = worldToAtmosphereYUp(cloudRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0);
   const CloudPixelResult marched = marchCloudPixel(pixelCoord, viewDirYUp, tSurfaceKm, marchIndex, ctx, args);
   CloudNeighbourhood nb = cloudNeighbourhoodEmpty();
+#if CLOUD_SCREEN_HALF
+  cloudNeighbourhoodAdd(nb, marched.color, marched.depth, g_cloudFlashAccum, g_cloudLayer2Share, vec2(0.0f),
+                        spacing);
+  const CloudResolved r = cloudResolvePixel(pixelCoord, outputDim, tSurfaceKm, nb, spacing,
+                                            marched.depth.w, centerRay, args);
+#else
   cloudNeighbourhoodAdd(nb, marched.color, marched.depth, g_cloudFlashAccum, g_cloudLayer2Share, vec2(0.0f),
                         float(cellSize));
   const CloudResolved r = cloudResolvePixel(pixelCoord, outputDim, tSurfaceKm, nb, float(cellSize),
                                             marched.depth.w, centerRay, args);
+#endif
   cloudRenderOutput[pixelCoord] = r.color;
   cloudDepthOutput[pixelCoord] = r.depth;
   cloudStateOutput[pixelCoord] = r.state;
@@ -1123,7 +1189,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
     // the cell's first pixel would leave the rest of the image stale.
     const bool quarterCells = period == 1u && (args.cloudScreenInterleave & 0x40000u) != 0u;
     const uint clearSize = (args.cloudScreenInterleave & 0x80000u) != 0u ? 4u : 2u;
+#if CLOUD_SCREEN_HALF && CLOUD_SCREEN_MARCH_ONLY
+    const uint2 clearCell = uint2(kCloudHalfCell);  // the half march's march pass: one lane per 2x1 cell
+#else
     const uint2 clearCell = quarterCells ? uint2(clearSize, clearSize) : cellDim;
+#endif
     for (uint sub = 0u; sub < clearCell.x * clearCell.y; ++sub) {
       const uint2 pixelCoord = dispatchId.xy * clearCell + uint2(sub % clearCell.x, sub / clearCell.x);
       if (any(pixelCoord >= outputDim)) {
@@ -1200,7 +1270,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
                                       : cloudQuarterPhase(args.cloudRenderFrameIdx));
     // A pixel's own marches are its cell's every 4th (16th) frame: this is the pixel's own count.
     const uint ownIndex = fullRate ? args.cloudRenderFrameIdx : args.cloudRenderFrameIdx >> (sixteenth ? 4u : 2u);
+#if CLOUD_SCREEN_HALF
+    const int2 cellsDim = (int2(outputDim) + kCloudHalfCell - 1) / kCloudHalfCell;
+#else
     const int2 cellsDim = (int2(outputDim) + int2(cellSize - 1)) / cellSize;
+#endif
     const int2 tileShift = int2((args.cloudRenderFrameIdx * 5u) % uint(CLOUD_GROUP_X),
                                 (args.cloudRenderFrameIdx * 3u) % uint(CLOUD_GROUP_Y));
     // This lane's cell (its pixel at full rate).
@@ -1220,6 +1294,15 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
 #if CLOUD_SCREEN_REBUILD
     // The group's cells and their apron into groupshared memory. A cell outside the image keeps no
     // value: the gather tests the bounds before it reads.
+#if CLOUD_SCREEN_HALF
+    const int2 regionOrigin = (int2(dispatchId.xy) - int2(groupThreadId.xy)) * kCloudRebuildBlock / kCloudHalfCell - 1;
+    if (all(groupThreadId.xy == uint2(0u))) {
+      gs_rebuildAnyMark = 0u;
+    }
+    for (int i = int(groupThreadId.y * CLOUD_GROUP_X + groupThreadId.x); i < kCloudRebuildRegionX * kCloudRebuildRegionY;
+         i += CLOUD_GROUP_X * CLOUD_GROUP_Y) {
+      const int2 r = int2(i % kCloudRebuildRegionX, i / kCloudRebuildRegionX);
+#else
     const int2 regionOrigin = (int2(dispatchId.xy) - int2(groupThreadId.xy)) * kCloudRebuildBlock / cellSize - 1;
     const int regionSize = kCloudRebuildGroupPixels / cellSize + 2;
     if (all(groupThreadId.xy == uint2(0u))) {
@@ -1228,6 +1311,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
     for (int i = int(groupThreadId.y * CLOUD_GROUP_X + groupThreadId.x); i < regionSize * regionSize;
          i += CLOUD_GROUP_X * CLOUD_GROUP_Y) {
       const int2 r = int2(i % regionSize, i / regionSize);
+#endif
       const int2 c = regionOrigin + r;
       if (all(c >= int2(0)) && all(c < cellsDim)) {
         gs_rebuildColor[r.y][r.x] = cloudFreshColor[uint2(c)];
@@ -1261,7 +1345,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
       const uint2 pixelCoord = uint2(q);
       const uint lensSlot = cloudLensSlotAtPixel(pixelCoord);
       // The march cell this pixel belongs to (a rebuild lane's 2x2 pixels share one).
+#if CLOUD_SCREEN_HALF
+      const int2 qCell = q / kCloudHalfCell;
+#else
       const int2 qCell = cellRebuild ? q / cellSize : cell;
+#endif
       // The fresh march, and at full rate the resolve, see the pixel through its jittered ray; the
       // cell schedules resolve every pixel of a cell through its centre.
       float tSurfaceKm = freshSurfaceKm;
@@ -1328,15 +1416,26 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
               continue;
             }
             // A sample seen through another lens, or through none, shows another part of the sky.
+#if CLOUD_SCREEN_HALF
+            const int2 samplePixel = cloudHalfFreshPixel(c, args.cloudRenderFrameIdx);
+            if (cloudLens.lensMask != 0u && cloudLensSlotAtPixel(uint2(samplePixel)) != lensSlot) {
+              continue;
+            }
+#else
             if (cloudLens.lensMask != 0u && cloudLensSlotAtPixel(uint2(c * cellSize + phase)) != lensSlot) {
               continue;
             }
+#endif
 #if CLOUD_SCREEN_REBUILD
             a = gs_rebuildAux[c.y - regionOrigin.y][c.x - regionOrigin.x];
 #else
             a = vec2(gs_cloudFreshFlash[g.y][g.x], gs_cloudFreshLayer2[g.y][g.x]);
 #endif
+#if CLOUD_SCREEN_HALF
+            cloudNeighbourhoodAdd(nb, v, d, a.x, a.y, vec2(samplePixel - q), kCloudHalfSpacing);
+#else
             cloudNeighbourhoodAdd(nb, v, d, a.x, a.y, vec2(c * cellSize + phase - q), float(cellSize));
+#endif
           }
         }
         // A pixel no fresh sample sees (a silhouette) is marched itself.
@@ -1407,6 +1506,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
           continue;
         }
       }
+#if CLOUD_SCREEN_HALF
+      // The rebuild pass never marches (a marked pixel went to the fallback pass above).
+      CloudResolved r = cloudResolvePixel(pixelCoord, outputDim, tSurfaceKm, nb, kCloudHalfSpacing,
+                                          marchSamples, centerRay, args);
+#else
       if (march) {
         cloudNeighbourhoodAdd(nb, marched.color, marched.depth, g_cloudFlashAccum, g_cloudLayer2Share, vec2(0.0f),
                               float(cellSize));
@@ -1414,6 +1518,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
       }
       CloudResolved r = cloudResolvePixel(pixelCoord, outputDim, tSurfaceKm, nb, float(cellSize),
                                           marchSamples, centerRay, args);
+#endif
       // The empty-pixel skip's flag for the next frame: an empty pixel with an empty fresh
       // neighbourhood.
       if (emptySkip && freshEmpty && r.depth.x < 0.0f && r.color.a >= kCloudEmptyTransmittance

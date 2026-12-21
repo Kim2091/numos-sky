@@ -108,11 +108,12 @@ The march's view and light jitter (`fastJitter`) take the same own sample count.
 
 ## Choosing the march rate (2026-10-11)
 
-`rtx.atmosphere.cloudMarchRate`: 0 Auto (default), 1 Full, 2 Quarter, 3 Sixteenth. It replaces the
+`rtx.atmosphere.cloudMarchRate`: 0 Auto (default), 1 Full, 2 Quarter, 3 Sixteenth, 4 Half (below). It replaces the
 `cloudQuarterMarch` / `cloudSixteenthMarch` switches. An explicit old switch migrates once to the fixed rate it
 asked for (`cloudSixteenthMarch = True` -> 3, `cloudQuarterMarch = True / False` -> 2 / 1; a lone
 `cloudSixteenthMarch = False` asked for nothing and leaves Auto). The performance preset no longer forces the
-sixteenth march. `FrameOutputs::cloudMarchStride` reports the stride in use (1, 2, 4).
+sixteenth march. `FrameOutputs::cloudMarchStride` reports the stride in use (1, 2, 4); while the half march runs it
+reports 1 and `FrameOutputs::cloudMarchHalf` is true.
 
 In-game evidence after the filter rewrite: the quarter march is fine at native and DLSS Quality, noisy and "not
 worth using" at Balanced and below, and the full-rate layer scales cleanly even at Ultra Performance. Auto
@@ -163,6 +164,26 @@ rays (render pixels / k^2) exceed the budget takes the next sparser stride, past
 magnification tests, so the cost stops growing with the render resolution. At 2560x1600 a budget of
 0.6M turns the quarter march into the sixteenth, which smears cloud edges in fast flight; that is
 why it is off by default.
+
+**Half march** (2026-12-21, `cloudMarchRate` 4; Auto takes it only with `rtx.atmosphere.cloudMarchHalfAuto`,
+default off). Every frame marches every other pixel in a checkerboard, so each pixel gets its own march every 2nd
+frame. It sits between the full rate and the quarter march for the case Auto gives the full rate today because the
+quarter march fails the magnification tests (DLSS Balanced and Performance). With `cloudMarchHalfAuto` on and Auto's
+stride still 1 after all of the above, Auto takes the half march when the two tests hold with k^2 = 2 (k = sqrt 2):
+motion `F / 2 >= 4` (F = 10 at the default weight), magnification `sqrt 2 * s <= 3` (s <= 2.12) and
+`renderHeight / sqrt 2 >= 360` (at least 510 lines). Not inside a cloud layer while moving (the full-rate rule below
+wins), not with an explicit rate, not when the ray budget already moved the stride. Results with the switch on:
+
+| Output | Mode | s | Choice |
+|---|---|---|---|
+| any >= 720 lines | native / DLAA, DLSS Quality | 1-1.5 | quarter (unchanged) |
+| any | Balanced | 1.72 | half |
+| any | Performance | 2 | half |
+| any | Ultra Performance | 3 | full (sqrt 2 * 3 > 3) |
+| 510-719 lines | native | 1 | half |
+
+Off (the default), Auto's choice is exactly the old one. The half march only adds passes: every existing pass is
+compiled from the same code (`CLOUD_SCREEN_HALF` 0), byte-identical SPIR-V.
 
 **Inside a cloud layer.** While the camera is inside either layer's slab and moving (at least 1 cm
 a frame, as the cloud anchor's speed average sees it), and for 60 frames after, Auto marches at full
@@ -226,6 +247,17 @@ kernel that rebuilds every pixel:
     gathers across tiles like schedule 1;
   - 3, diagnostic: schedule 1's cross-tile gather with schedule 2's full-precision textures, to tell
     the two differences between 1 and 2 apart.
+- **Half march** (`cloudMarchRate` 4), the split exact schedule's three passes with 2x1 cells and full-precision
+  fresh textures (`cloud_render_march_half`, `cloud_render_rebuild_half`, `cloud_render_fallback_half`, `_fast`
+  variants for the march and fallback; `CLOUD_SCREEN_HALF`). On frame f the cell at (x, y) marches pixel
+  (2x + ((y + f) & 1), y): a checkerboard that flips every frame. The samples of a frame form a square lattice of
+  spacing sqrt 2 turned by 45 degrees; the reconstruction is the same tent interpolation along that lattice's axes
+  (x + y, x - y), so a pixel not marched this frame takes its four edge neighbours a quarter each (each through
+  `cloudSameSurface`, as before), and a marched pixel its own march. The wide fill's sigma and the moving cap's
+  samples a frame use the lattice's spacing sqrt 2 (cell area 2: 0.625 samples a frame). A pixel's own count is
+  `frame >> 1`; its sub-pixel offsets (R2) and blue-noise slices walk that count, and its rays use the unjittered
+  camera, so the 2-frame phase cannot alias with the host's Halton jitter (the cause of the old stairs). The
+  rebuild gathers across tiles (there is no one-pass half schedule to match).
 - **Full rate** marches every pixel in one pass.
 
 The fallback pass gives bit-identical output to a march inside the rebuild. The `_fast` variants of

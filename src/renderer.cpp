@@ -1264,11 +1264,12 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // bit 24 the march's early exit, bit 25 the lighting LOD by distance (both also read by the
     // reflection dome bake), bit 26 the smoothed lag-cap gradient, bit 27 the stable in-cloud
     // reprojection depth, bit 28 the soft history reset after a weather jump, bit 29 the cross-tile
-    // gather of short-history pixels in the exact split quarter march.
+    // gather of short-history pixels in the exact split quarter march. The half march sets bits 18 and 21
+    // (a cell schedule in separate passes); its passes know their 2x1 cells from their variant.
     args.cloudScreenInterleave = (m_cloudTemporalHistoryValid ? (1u << 17u) : 0u)
-      | (cloudQuarterMarchActive() ? (1u << 18u) : 0u)
+      | (cloudQuarterMarchActive() || cloudHalfMarchActive() ? (1u << 18u) : 0u)
       | (cloudSixteenthMarchActive() ? (1u << 19u) : 0u)
-      | (cloudQuarterSplitActive() ? (1u << 21u) : 0u)
+      | (cloudQuarterSplitActive() || cloudHalfMarchActive() ? (1u << 21u) : 0u)
       | (cloudQuarterSplitValidation() ? (1u << 23u) : 0u)
       | (m_settings.cloudEmptyPixelSkip ? (1u << 22u) : 0u)
       | (m_settings.cloudMarchEarlyExit ? (1u << 24u) : 0u)
@@ -4429,10 +4430,11 @@ void Renderer::Impl::ensureCloudRenderRT(PassRecorder& rec, uint32_t width, uint
 }
 
 void Renderer::Impl::ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout) {
-  const bool fullPrecision = layout == CloudFreshLayout::QuarterFull;
+  const bool fullPrecision = layout == CloudFreshLayout::QuarterFull || layout == CloudFreshLayout::Half;
   const uint32_t cell = layout == CloudFreshLayout::Sixteenth ? 4u : 2u;
+  const uint32_t cellH = layout == CloudFreshLayout::Half ? 1u : cell;  // the half march's cells are 2x1
   const uint32_t cellsW = (m_cloudRenderExtentWidth + cell - 1u) / cell;
-  const uint32_t cellsH = (m_cloudRenderExtentHeight + cell - 1u) / cell;
+  const uint32_t cellsH = (m_cloudRenderExtentHeight + cellH - 1u) / cellH;
   if (m_cloudFreshColor.isValid() && m_cloudFreshLayout == layout
       && m_cloudFreshColor.desc.width == cellsW && m_cloudFreshColor.desc.height == cellsH) {
     return;
@@ -5181,6 +5183,7 @@ uint32_t Renderer::Impl::cloudMarchStride() const {
   case 1: return 1u;
   case 2: return 2u;
   case 3: return 4u;
+  case 4: return 1u;  // the half march (cloudHalfMarchActive)
   default: break;
   }
   // Inside a cloud layer and moving, every pixel's cloud is volumetric and the history is short
@@ -5223,6 +5226,43 @@ uint32_t Renderer::Impl::cloudMarchStride() const {
     }
   }
   return stride;
+}
+
+// The half march (cloudMarchRate 4): every pixel's own march every 2nd frame, the frame's samples a
+// checkerboard. Auto takes it only with cloudMarchHalfAuto, where it would march at full rate because the
+// quarter march fails the magnification tests (or the motion test at a short history weight), and the
+// half march passes the same tests with k^2 = 2 (k = sqrt 2 per axis):
+//  * motion: F / 2 >= 4 (F = 1 / (1 - cloudTemporalHistoryWeight); 10 at the default 0.95);
+//  * magnification: sqrt 2 * s <= 3 (s <= 2.12: Balanced 1.72 and Performance 2 pass, Ultra Performance 3
+//    does not) and renderHeight / sqrt 2 >= 360 (at least 510 render lines).
+// Inside a cloud layer while moving Auto keeps the full rate (cloudFullRateInsideCloud), and the ray budget
+// has already made its choice (a stride still 1 after it means the full-rate rays fit the budget).
+bool Renderer::Impl::cloudHalfMarchActive() const {
+  if (m_settings.cloudTemporalHistoryWeight <= 0.0f || m_settings.cloudProfilingMode != 0) {
+    return false;
+  }
+  if (m_settings.cloudMarchRate == 4) {
+    return true;
+  }
+  if (m_settings.cloudMarchRate != 0 || !m_settings.cloudMarchHalfAuto || cloudMarchStride() != 1u) {
+    return false;
+  }
+  if (m_settings.cloudFullRateInsideCloud && m_cloudInsideMovingFrames > 0u) {
+    return false;
+  }
+  constexpr float kFastSamples = 4.0f;          // as in cloudMarchStride
+  constexpr float kMaxUpscale = 3.0f;
+  constexpr float kMinEquivalentLines = 360.0f;
+  constexpr float kHalfStride = 1.41421356f;    // k for a march of every 2nd pixel (k^2 = 2)
+  const float renderHeight = float(m_inputs.renderHeight);
+  if (!(renderHeight > 0.0f)) {
+    return false;
+  }
+  const float outputHeight = m_inputs.outputHeight > 0u ? float(m_inputs.outputHeight) : renderHeight;
+  const float upscale = std::max(outputHeight / renderHeight, 1.0f);
+  const float movingFrames = 1.0f / std::max(1.0f - std::min(m_settings.cloudTemporalHistoryWeight, 0.98f), 1e-3f);
+  return movingFrames / (kHalfStride * kHalfStride) >= kFastSamples && kHalfStride * upscale <= kMaxUpscale
+      && renderHeight / kHalfStride >= kMinEquivalentLines;
 }
 
 namespace {
@@ -5278,8 +5318,11 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   std::swap(m_cloudStateRT, m_cloudStatePrevious);
   const bool splitQuarter = cloudQuarterSplitActive();
   const bool fullPrecision = cloudQuarterSplitFullPrecision();
+  const bool half = cloudHalfMarchActive();
   // The full-rate pass only declares the fresh textures, so it keeps whatever layout they have.
-  if (cloudSixteenthMarchActive() || splitQuarter || !m_cloudFreshColor.isValid()) {
+  if (half) {
+    ensureCloudFreshTextures(rec, CloudFreshLayout::Half);
+  } else if (cloudSixteenthMarchActive() || splitQuarter || !m_cloudFreshColor.isValid()) {
     ensureCloudFreshTextures(rec, !splitQuarter ? CloudFreshLayout::Sixteenth
                                 : (fullPrecision ? CloudFreshLayout::QuarterFull : CloudFreshLayout::Quarter));
   }
@@ -5354,6 +5397,8 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   if (reference) {
     // Reference path tracer (cloud_reference.slangh): ground truth for tuning the march.
     rec.setPass(PassId::cloud_render_reference);
+  } else if (half) {
+    rec.setPass(fast ? PassId::cloud_render_march_half_fast : PassId::cloud_render_march_half);
   } else if (fullPrecision) {
     rec.setPass(fast ? PassId::cloud_render_march_full_fast : PassId::cloud_render_march_full);
   } else if (cloudSixteenthMarchActive() || splitQuarter) {
@@ -5366,15 +5411,17 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   const uint32_t groupHeight = 8u;
   const uint32_t width = m_cloudRenderExtentWidth;
   const uint32_t height = m_cloudRenderExtentHeight;
-  if (cloudSixteenthMarchActive() || splitQuarter) {
+  if (cloudSixteenthMarchActive() || splitQuarter || half) {
     // Cell march in three dispatches: the march pass (one lane per cell) into the fresh buffers, the
     // rebuild pass (one lane per pixel, no march) from them, and the fallback pass (one lane per
     // pixel), which marches the pixels the rebuild marked. The sixteenth march always runs this way:
     // at 4x4 a group's own cells are too few for the one-pass schedule (its tiles show as 32 px
     // blocks). The quarter march runs this way with cloudQuarterMarchSchedule 1 to 3.
-    const uint32_t cell = splitQuarter ? 2u : 4u;
+    // The half march's cells are 2x1 pixels, marched in a checkerboard.
+    const uint32_t cell = splitQuarter || half ? 2u : 4u;
+    const uint32_t cellH = half ? 1u : cell;
     const uint32_t cellsW = (width + cell - 1u) / cell;
-    const uint32_t cellsH = (height + cell - 1u) / cell;
+    const uint32_t cellsH = (height + cellH - 1u) / cellH;
     // Each pass has its own GPU zone, so the timings show the rebuild apart from the marches.
     {
       GpuZone marchZone(rec.gpu(), "Cloud Cell March");
@@ -5382,7 +5429,8 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
     }
     rec.barrier();
     if (!reference) {
-      rec.setPass(fullPrecision ? PassId::cloud_render_rebuild_full : PassId::cloud_render_rebuild);
+      rec.setPass(half ? PassId::cloud_render_rebuild_half
+                  : (fullPrecision ? PassId::cloud_render_rebuild_full : PassId::cloud_render_rebuild));
     }
     {
       // A rebuild lane resolves 2x2 pixels; the reference pass keeps one lane per pixel.
@@ -5393,7 +5441,8 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
     }
     if (!reference) {
       rec.barrier();
-      rec.setPass(fast ? PassId::cloud_render_fallback_fast : PassId::cloud_render_fallback);
+      rec.setPass(half ? (fast ? PassId::cloud_render_fallback_half_fast : PassId::cloud_render_fallback_half)
+                       : (fast ? PassId::cloud_render_fallback_fast : PassId::cloud_render_fallback));
       GpuZone fallbackZone(rec.gpu(), "Cloud Fallback");
       rec.dispatch((width + groupWidth - 1u) / groupWidth, (height + groupHeight - 1u) / groupHeight, 1);
     }
@@ -5834,6 +5883,7 @@ void Renderer::Impl::publishOutputs() {
   o.moonDiscGain = m_nightGains.moonDisc;
   o.groundLevelMeasured = m_groundLevelMeasured;
   o.cloudMarchStride = cloudMarchStride();
+  o.cloudMarchHalf = cloudHalfMarchActive();
   o.apLights = m_apLightBuffer.handle;
   o.apLightClusters = m_apLightClusterBuffer.handle;
   o.cloudNvdfSdf = m_cloudNvdfSdf[m_cloudNvdfSdfFront].handle;
