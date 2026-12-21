@@ -367,6 +367,8 @@ struct Renderer::Impl {
   // Far-field LUT: sky-view parameterization x distance, out to 400 km (see aerial_perspective_far).
   static constexpr uint32_t kApFarSizeX = 128;
   static constexpr uint32_t kApFarSizeY = 64;
+  // aerialPerspectiveFarLutInterval: the row phase the far LUT rebuilt last (0 after a whole rebuild).
+  uint32_t m_apFarIntervalPhase = 0u;
   static constexpr uint32_t kApFarSlices = 48;
   static constexpr float kApFarRangeKm = 400.0f;
   static constexpr float kApFarLinearDepthKm = 0.5f;
@@ -458,6 +460,19 @@ struct Renderer::Impl {
   bool     m_hazeRollNoiseUsed = false;      // the lit medium read it on m_hazeRollNoiseFrame (FrameOutputs::hazeRollNoise)
   uint32_t m_hazeRollNoiseFrame = 0u;
   uint32_t m_hazeRollNoiseBakes = 0u;        // volumes baked (tests)
+  // hazeLitMediumInterval 2 (dispatchHazeV3): last frame's lit medium (swapped with m_hazeLitMedium every frame) and
+  // the flags pair (RGBA8, the froxel grid), allocated only while the option is on.
+  Texture  m_hazeLitPrevious;
+  Texture  m_hazeLitFlags[2];
+  uint32_t m_hazeLitFlagsIndex = 0u;          // the flags this frame writes; the other holds last frame's
+  bool     m_hazeLitIntervalValid = false;    // last frame's lit medium and flags hold a whole frame's light
+  bool     m_hazeLitLastReuse = false;        // last frame reused its odd slices (only its own slices are fresh)
+  uint32_t m_hazeLitLastPhase = 0u;
+  uint32_t m_hazeLitLastFrame = UINT32_MAX - 1u;
+  float    m_hazeLitLastSun = 0.0f;           // last frame's sun illuminance (grey) and lightning flash
+  float    m_hazeLitLastFlash = 0.0f;
+  float    m_hazeLitLastAltitudeKm = 0.0f;     // last frame's camera height above the fog's ground (km)
+  uint32_t m_hazeLitReuseFrames = 0u;         // frames that reused (tests)
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;

@@ -2625,6 +2625,13 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   const bool farIdle = m_apFarValid && m_apFarIdleFrames >= kApFarIdleFrames && !m_inputs.cameraCut;
   if (!farIdle || m_inputs.frameIndex - m_apFarUpdateFrame >= kApFarIdlePeriod) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Far LUT");
+    // aerialPerspectiveFarLutInterval above 1 (off at 1): one row of directions in `interval` is rebuilt per frame,
+    // in turn; the LUT is world-aligned around the camera, so a turn changes nothing in it and the rest keeps last
+    // frames' rows. The whole LUT is rebuilt while it holds nothing usable: first, after a cut, a history reset, a
+    // frame gap or an idle refresh.
+    const uint32_t farInterval = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFarLutInterval, 1, 4));
+    const bool farWhole = farInterval == 1u || !m_apFarValid || m_inputs.cameraCut || args.apHistoryReset != 0u
+      || farIdle || m_apFarUpdateFrame + 1u != m_inputs.frameIndex;
     m_apFarUpdateFrame = m_inputs.frameIndex;
     m_apFarValid = true;
     rec.bindConstants(AP_FAR_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
@@ -2635,8 +2642,18 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
     rec.bindSampler(AP_FAR_CLOUD_SAMPLER, cloudSampler);
     rec.bindTexture(AP_FAR_SCATTER_OUTPUT, m_apFarScatter);
     rec.bindTexture(AP_FAR_TRANSMITTANCE_OUTPUT, m_apFarTransmittance);
-    rec.setPass(PassId::aerial_perspective_far);
-    rec.dispatch(kApFarSizeX, kApFarSizeY, 1u);  // one group per direction (parallel slice scan)
+    if (farWhole) {
+      m_apFarIntervalPhase = 0u;
+      rec.setPass(PassId::aerial_perspective_far);
+      rec.dispatch(kApFarSizeX, kApFarSizeY, 1u);  // one group per direction (parallel slice scan)
+    } else {
+      m_apFarIntervalPhase = (m_apFarIntervalPhase + 1u) % farInterval;
+      // ApFarIntervalParams (aerial_perspective_far.comp.slang).
+      const uint32_t params[4] = { farInterval, m_apFarIntervalPhase, 0u, 0u };
+      rec.bindConstants(AP_FAR_INTERVAL_PARAMS, params, sizeof(params));
+      rec.setPass(PassId::aerial_perspective_far_interval);
+      rec.dispatch(kApFarSizeX, (kApFarSizeY - m_apFarIntervalPhase + farInterval - 1u) / farInterval, 1u);
+    }
   }
 
   // ---- light cull: every cluster's count is written whenever there are lights ----
@@ -2759,6 +2776,15 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   const uint32_t hazeHeight = linearViewZ != 0 ? std::max(m_inputs.renderHeight, 1u) : 1u;
   if (!hazeV3 && m_hazeRollNoise.isValid()) {
     releaseHazeRollNoise(rec);
+  }
+  // hazeLitMediumInterval's pair outside v3 (dispatchHazeV3 releases it when the option turns off).
+  if (!hazeV3 && (m_hazeLitPrevious.isValid() || m_hazeLitFlags[0].isValid())) {
+    replaceTexture(rec, m_hazeLitPrevious, Texture {});
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeLitFlags[i], Texture {});
+    }
+    m_hazeLitIntervalValid = false;
+    m_hazeLitLastReuse = false;
   }
   const bool sunMapWanted = hazeSunMapWanted(args, m_apNearGrid, hazeV3SunShadow);
   if (!sunMapWanted && (m_hazeSunMap[0].isValid() || m_hazeSunMapStats.isValid())) {
@@ -3571,6 +3597,62 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
 
+  // hazeLitMediumInterval 2 (off at 1; not in reference mode): every other slice, alternating per frame, may take last
+  // frame's lit medium (the _interval variants). The lit medium volume is a pair: this frame writes one and reads last
+  // frame's from the other, with each froxel's flags (the visibilities it was lit with, and whether it was lit at its
+  // slice's centre). Every froxel is lit on the first frame, after a gap, a history reset or a cut, and on a frame whose
+  // sun light jumped (a slider, a time skip) or that has or follows a lightning flash.
+  const bool litInterval = !reference && std::clamp(m_settings.hazeLitMediumInterval, 1, 2) == 2;
+  // HazeLitIntervalParams (haze_v3_lit_medium.comp.slang).
+  struct { uint32_t reuse, phase, prevStride, prevOffset; float tolerance, pad0, pad1, pad2; } litParams {};
+  if (litInterval) {
+    const TextureDesc d = m_hazeLitMedium.desc;
+    bool created = false;
+    if (!(m_hazeLitPrevious.isValid() && m_hazeLitPrevious.desc.width == d.width && m_hazeLitPrevious.desc.height == d.height
+          && m_hazeLitPrevious.desc.depth == d.depth)) {
+      replaceTexture(rec, m_hazeLitPrevious, createTexture(rec, "Haze v3 Lit Medium Previous", TextureType::Tex3D,
+        Format::RGBA16Float, d.width, d.height, d.depth, 1));
+      for (uint32_t i = 0; i < 2; ++i) {
+        replaceTexture(rec, m_hazeLitFlags[i], createTexture(rec, "Haze v3 Lit Medium Flags", TextureType::Tex3D,
+          Format::RGBA8Unorm, grid.x, grid.y, grid.z, 1));
+      }
+      created = true;
+    }
+    // Last frame's output is this frame's previous.
+    std::swap(m_hazeLitMedium, m_hazeLitPrevious);
+    m_hazeLitFlagsIndex ^= 1u;
+    const float sun = (args.sunIlluminance.x + args.sunIlluminance.y + args.sunIlluminance.z) * (1.0f / 3.0f);
+    const float flash = args.lightningFlashIntensity;
+    const bool sunSteady = std::fabs(sun - m_hazeLitLastSun) <= 0.01f * std::max(sun, m_hazeLitLastSun);
+    // The fog stands on the ground level: a step in the camera's height above it (Ground Level: Auto's first
+    // measurement, a new measured level, Haze Ground From Camera) moves the whole medium, which the reprojection
+    // does not follow. More than 0.5 m in a frame (30 m/s) lights every froxel.
+    const bool groundSteady = std::fabs(args.apCameraAltitudeKm - m_hazeLitLastAltitudeKm) <= 0.0005f;
+    const bool usable = !created && m_hazeLitIntervalValid && m_hazeLitLastFrame + 1u == m_apNearFrame
+      && args.apHistoryReset == 0u && !m_inputs.cameraCut && sunSteady && groundSteady && !(flash > 0.0f) && !(m_hazeLitLastFlash > 0.0f);
+    litParams.reuse = usable ? 1u : 0u;
+    litParams.phase = m_apNearFrame & 1u;
+    // Last frame lit the slices s with ((s + its phase) & 1) == 0 itself, or all of them.
+    litParams.prevStride = m_hazeLitLastReuse ? 2u : 1u;
+    litParams.prevOffset = m_hazeLitLastReuse ? m_hazeLitLastPhase : 0u;
+    litParams.tolerance = 1.0f / 64.0f;
+    m_hazeLitIntervalValid = true;
+    m_hazeLitLastReuse = usable;
+    m_hazeLitLastPhase = litParams.phase;
+    m_hazeLitLastFrame = m_apNearFrame;
+    m_hazeLitLastSun = sun;
+    m_hazeLitLastFlash = flash;
+    m_hazeLitLastAltitudeKm = args.apCameraAltitudeKm;
+    m_hazeLitReuseFrames += usable ? 1u : 0u;
+  } else if (m_hazeLitPrevious.isValid() || m_hazeLitFlags[0].isValid()) {
+    replaceTexture(rec, m_hazeLitPrevious, Texture {});
+    for (uint32_t i = 0; i < 2; ++i) {
+      replaceTexture(rec, m_hazeLitFlags[i], Texture {});
+    }
+    m_hazeLitIntervalValid = false;
+    m_hazeLitLastReuse = false;
+  }
+
   {
     GpuZone inner(rec.gpu(), "Haze v3 Lit Medium");
     AtmosphereArgs litArgs = args;
@@ -3612,8 +3694,19 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
       rec.bindTexture(HAZE_LIT_ROLL_NOISE, m_hazeRollNoise);
       rec.bindSampler(HAZE_LIT_ROLL_NOISE_SAMPLER, cloudSampler);
     }
-    rec.setPass(m_hazeFogLightTableValid ? (rollNoise ? PassId::haze_v3_lit_medium_table_roll : PassId::haze_v3_lit_medium_table)
-                                         : (rollNoise ? PassId::haze_v3_lit_medium_roll : PassId::haze_v3_lit_medium));
+    if (litInterval) {
+      rec.bindConstants(HAZE_LIT_INTERVAL_PARAMS, &litParams, sizeof(litParams));
+      rec.bindTexture(HAZE_LIT_PREVIOUS, m_hazeLitPrevious);
+      rec.bindTexture(HAZE_LIT_PREVIOUS_FLAGS, m_hazeLitFlags[m_hazeLitFlagsIndex ^ 1u]);
+      rec.bindSampler(HAZE_LIT_PREVIOUS_SAMPLER, lutSampler);
+      rec.bindTexture(HAZE_LIT_FLAGS_OUTPUT, m_hazeLitFlags[m_hazeLitFlagsIndex]);
+      rec.setPass(m_hazeFogLightTableValid
+        ? (rollNoise ? PassId::haze_v3_lit_medium_table_roll_interval : PassId::haze_v3_lit_medium_table_interval)
+        : (rollNoise ? PassId::haze_v3_lit_medium_roll_interval : PassId::haze_v3_lit_medium_interval));
+    } else {
+      rec.setPass(m_hazeFogLightTableValid ? (rollNoise ? PassId::haze_v3_lit_medium_table_roll : PassId::haze_v3_lit_medium_table)
+                                           : (rollNoise ? PassId::haze_v3_lit_medium_roll : PassId::haze_v3_lit_medium));
+    }
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
   rec.barrier();

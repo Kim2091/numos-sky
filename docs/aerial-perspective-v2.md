@@ -554,6 +554,34 @@ One participating medium, evaluated identically by both volumes:
       does not change; the bake takes 0.2 ms once. Of what is left, about 0.8 ms (4 / 256, town) is the three fetches
       and 0.35 ms the taps and the threshold (a probe with no noise at all). 128^3 R16F with a 16-cell period ran as
       fast; 256^3 R16F a little slower than R8.
+    * `hazeLitMediumInterval` (1 by default, 2 at most): every other slice of the lit medium reuses last
+      frame's result. The lit medium is half or more of the near field's cost at the planned FO4 options
+      (rolling fog taps, the fog light table, the sun term); a probe that skipped half its froxels by slice
+      parity saved 0.41-0.61 ms at 6 px / 160 and 1.5-2.0 ms at 4 / 256 (a checkerboard half saved nothing: both
+      halves still ran in every warp). At 2 the `_interval` variants of `haze_v3_lit_medium` compute the slices of
+      this frame's parity (z + frame) fresh and, for the others, reproject the froxel's centre into last frame's
+      grid (`apWorldToFroxelUvwUnbounded` with the previous matrices) and blend the two nearest slices that were
+      computed fresh last frame, so a reused value never comes from a reused one (no chained resampling). The
+      reused lit medium and lobe are brought into this frame's exposure (`radianceScaleHistoryRatio`); excess
+      extinction is not a radiance and is kept as is. A froxel computes fresh anyway when: the visible surface
+      moved into it this frame, it lies in a sun penumbra (scene visibility 0.05-0.95), its sun or sky visibility
+      differs from what last frame stored for that spot by more than 1/64, it is on the grid's edge, its cluster
+      holds local lights, its reprojection leaves the grid, or one of the two source slices was hidden or moved
+      last frame (a per-froxel RGBA8 flags volume, ping-ponged: sun and sky visibility, fresh flag). The whole
+      frame computes fresh after a history reset or camera cut, a skipped frame, a sun or moon colour change of
+      more than 1 %, a lightning flash this frame or last, or a step of more than 0.5 m in the camera's height
+      above the fog's ground (`apCameraAltitudeKm`: Ground Level: Auto's first measurement or a new level moves
+      the whole medium, which the reprojection does not follow; without this check the viewer showed a one-frame
+      flash, brighter than both the old and the new picture, when the first measurement arrived). Reference mode and the legacy haze never use it.
+      Memory: a second lit medium volume (last frame's, RGBA16F, twice the slices with the sun lobe) and two RGBA8
+      grid volumes: 147 + 74 MB at 6 px / 160 (1080p, 9.2 M froxels), 531 + 266 MB at 4 / 256. The wisps move with the wind, so a reused
+      slice lags them by one frame: the picture is not the same as at 1. At 1 the lit medium, its passes and
+      the picture are unchanged, byte for byte. Measured in the viewer at 1080p on an RTX 5080 (the planned FO4
+      options, still camera, median of 7 interleaved rounds, 2026-12-21), the lit medium 1 -> 2: town, Fog,
+      6 px / 160: 0.874 -> 0.744 ms; open view, Haze, 6 / 160: 1.258 -> 0.978 ms; town 4 / 256: 3.094 -> 2.495 ms;
+      open 4 / 256: 4.312 -> 3.295 ms. The integration and the froxel lighting do not change. That is less than
+      half the pass: a reused froxel still reads its visibility, reprojects and reads two to four texels, and
+      penumbra, edge and hidden-neighbour froxels compute fresh.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
@@ -742,6 +770,15 @@ frames without one (an interior, or a view at the ground) the LUT is rebuilt onl
 every frame again as soon as a count is non-zero. The view that next needs it therefore starts from a
 LUT at most 8 frames old, for the two or three frames the readback takes, which the far field's
 kilometer scales do not show.
+
+`aerialPerspectiveFarLutInterval` (1 by default, up to 4) spreads the rebuild over frames:
+`aerial_perspective_far_interval` rebuilds every n-th row of directions (latitude rows; one row phase per
+frame), the others keep last frame's values. The whole LUT is rebuilt when it holds nothing usable (new,
+history reset, camera cut, a frame without the pass, or the idle case above). The far field then follows a
+moving sun, camera altitude or cloud cover up to n - 1 frames late in the rows not rebuilt, which at its
+kilometer scales shows only while those change fast. At 1 the pass is today's `aerial_perspective_far`,
+byte for byte. The LUT costs 0.22 ms a frame at 1080p on an RTX 5080; at 2 0.12 ms, at 4 0.066 ms
+(viewer, median of 7 rounds, 2026-12-21).
 
 Height fog is not in this LUT. Its density is exponential in height, so optical depth along any
 ray has a closed form and its in-scatter, lit by the sun and Psi_ms at the fog base, is
