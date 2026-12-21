@@ -514,6 +514,35 @@ One participating medium, evaluated identically by both volumes:
       Known limit of the full model, not of the table: `apExponentialColumn` overflows for a straight-down
       column from more than about 87 fog scale heights above the ground (2 km in Fog, 1.3 km in FO4 Clear),
       so far fog and segments from such heights are wrong with the table on or off.
+    * `hazeRollNoiseTexture` (off by default): the rolling fog's noise from a baked volume. The banks' and wisps'
+      gradient noise (`hazeNoise3`, eight lattice hashes per octave) was 75-85 % of rolling fog's cost in the lit
+      medium: up to 6 depth taps x 3 octaves per froxel, ~238 M noise calls a frame at 4 px / 256 slices.
+      `haze_v3_roll_noise_bake` (zone "Haze v3 Rolling Fog Noise Bake") writes the same noise with a period of 32
+      lattice cells instead of 256 (`hazeNoise3Period`) once, when the setting turns on, into a 256^3 R8 volume
+      (lib/haze_v3_roll_noise.h: 8 texels per lattice cell, stored as n x 1.0266 / 2.6 + 0.5; 16 MiB), and the lit
+      medium's `_roll` / `_table_roll` variants read it with one trilinear fetch per octave (`HAZE_ROLL_NOISE3`,
+      `hazeRollNoiseFetch`; a linear repeating sampler). The wind only moves the lookup, so the volume never changes
+      while it lives; 32 divides the lattice's period, so the offset's wrap still never shows. The gain gives back
+      the 2.6 % of spread the trilinear read loses between texels, so the noise keeps the hashed one's mean and
+      spread (0.377) and the wisps the same share of gaps (49.7 %). Same octaves, taps, threshold, band limit and
+      fade. It is not the same pattern: the wisps look alike but are other wisps, and they repeat every 32 feature
+      sizes (192 m at 6 m). With 16 cells (96 m, 4 MiB) the repeat showed as a weak peak in the autocorrelation of
+      a far band of the town view; with 32 it does not stand out of the hashed noise's own. Facets: against the
+      same-period noise worked out exactly, the final picture differs by at most one 8-bit level (mean 0.05-0.12 %,
+      at most 0.8 % per pixel) near and far, still and walking; the froxels' depth taps and the integration along
+      the ray smooth the texels' kinks away. Not in reference mode (the reference march keeps the hashed noise, so
+      both draw the same wisps). The per-pixel lamp glow (`numosApplyHaze`) reads the volume where the host defines
+      `ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE` and binds `AtmosphereHazeRollNoise` (`FrameOutputs::hazeRollNoise`,
+      `args.hazeRollNoise` 1 while published); without it the glow keeps the hashed noise, which has the same look
+      but not the same wisps as the lit medium. Measured in the viewer at 1080p on an RTX 5080 (FO4's rolling fog:
+      turbulence 1, wisp gaps 1, 6 m, wind 1 m/s; the planned FO4 haze options; median of 9 interleaved rounds,
+      2026-12-21), the lit medium with rolling fog, hashed -> volume (no rolling fog):
+      town, Fog, 4 px / 256: 9.79 -> 7.65 ms (6.57); 6 px / 160: 2.83 -> 1.80 ms (1.73; the fastest runs 2.26 ->
+      1.79); open view, Haze, 4 / 256: 12.65 -> 10.47 ms (9.10); 6 / 160: 3.83 -> 3.03 ms (2.14). So the volume
+      takes away two thirds of rolling fog's cost at 4 / 256 (about 2.1 ms) and 0.5-1 ms at 6 / 160. The integration
+      does not change; the bake takes 0.2 ms once. Of what is left, about 0.8 ms (4 / 256, town) is the three fetches
+      and 0.35 ms the taps and the threshold (a probe with no noise at all). 128^3 R16F with a 16-cell period ran as
+      fast; 256^3 R16F a little slower than R8.
     **Logging.** `[Haze]` lines report the mode, the interior and sealed flags, the fog's extinction,
     the host and interior fog, and how many host lamps reach the haze (dark, out of view, reach range),
     whenever that state changes and every 600 frames indoors.
@@ -780,6 +809,10 @@ map covering ~100 km) would drop in here unchanged.
   This is what makes the air a participating medium for secondary rays; Remix currently gives
   those rays extinction only.
 * `numosAirMedium(worldPos)`: sigma_s / sigma_t at a point, for hosts with their own integrator.
+* Rolling fog noise volume (`hazeRollNoiseTexture`): a host that binds `FrameOutputs::hazeRollNoise` as
+  `Texture3D<float> AtmosphereHazeRollNoise` and defines `ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE` (with
+  `ATMOSPHERE_AVAILABLE` and the repeating `AtmosphereCloudNoise3DSampler`) gets the same wisps in the per-pixel lamp
+  glow as in the froxels while `args.hazeRollNoise` is 1; without the define the helpers compile exactly as before.
 * `numosHazeFogLightTableActive(args)`: true when the v3 haze helpers (`numosHazeSegment`, `numosHazeFarFog`,
   `numosHazeSkyFog`) read the fog light table this frame (the host bound `AtmosphereFogLightTable` and defined
   `ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE`, and `hazeFogLightTable` is on). A host that thins the haze on secondary
