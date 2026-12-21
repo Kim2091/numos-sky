@@ -1088,7 +1088,7 @@ static void testHazeFogLightTable() {
 }
 
 // The rolling fog's noise volume (hazeRollNoiseTexture). Off by default: no bake, the plain lit medium, nothing published.
-// On: the volume (R16F HAZE_ROLL_NOISE_SIZE^3) is created and baked once, before the first lit medium that reads it, and
+// On: the volume (R8 HAZE_ROLL_NOISE_SIZE^3) is created and baked once, before the first lit medium that reads it, and
 // never again while the setting stays on; every frame's lit medium is the _roll variant (_table_roll with the fog light
 // table) with the volume bound, and the frame publishes it with args.hazeRollNoise 1. Legacy haze or the setting off
 // again: released and nothing published; on once more: baked again. No leaks.
@@ -1145,7 +1145,7 @@ static void testHazeRollNoise() {
       const std::vector<TextureDesc> t = gpu.liveTextures("Haze v3 Rolling Fog Noise");
       CHECK(t.size() == (on ? 1u : 0u));
       if (t.size() == 1u) {
-        CHECK(t[0].type == TextureType::Tex3D && t[0].format == Format::R16Float);
+        CHECK(t[0].type == TextureType::Tex3D && t[0].format == Format::R8Unorm);
         CHECK(t[0].width == HAZE_ROLL_NOISE_SIZE && t[0].height == HAZE_ROLL_NOISE_SIZE && t[0].depth == HAZE_ROLL_NOISE_SIZE);
       }
     }

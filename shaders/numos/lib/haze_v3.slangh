@@ -223,7 +223,7 @@ float hazeRollNoiseFetch(vec3 p) {
   // coordinate small (the lattice coordinates grow with the world position and the wind), and the sampler wraps
   // between the last texel and the first.
   const vec3 uvw = frac(p * (1.0f / float(HAZE_ROLL_NOISE_PERIOD_CELLS))) + vec3(0.5f / float(HAZE_ROLL_NOISE_SIZE));
-  return HAZE_ROLL_NOISE_VOLUME.SampleLevel(HAZE_ROLL_NOISE_SAMPLER, uvw, 0.0f);
+  return (HAZE_ROLL_NOISE_VOLUME.SampleLevel(HAZE_ROLL_NOISE_SAMPLER, uvw, 0.0f) - 0.5f) * HAZE_ROLL_NOISE_RANGE;
 }
 #endif
 #if defined(HAZE_ROLL_NOISE_TEXTURE)

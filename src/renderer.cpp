@@ -3353,7 +3353,7 @@ bool Renderer::Impl::ensureHazeRollNoise(PassRecorder& rec, bool wanted) {
   }
   if (!m_hazeRollNoise.isValid()) {
     replaceTexture(rec, m_hazeRollNoise, createTexture(rec, "Haze v3 Rolling Fog Noise", TextureType::Tex3D,
-      Format::R16Float, HAZE_ROLL_NOISE_SIZE, HAZE_ROLL_NOISE_SIZE, HAZE_ROLL_NOISE_SIZE, 1));
+      Format::R8Unorm, HAZE_ROLL_NOISE_SIZE, HAZE_ROLL_NOISE_SIZE, HAZE_ROLL_NOISE_SIZE, 1));
     rec.barrier();
     {
       GpuZone zone(rec.gpu(), "Haze v3 Rolling Fog Noise Bake");

@@ -445,7 +445,7 @@ struct Renderer::Impl {
   uint32_t m_hazeFltCheckLast[HAZE_FLT_CHECK_COUNT] = {};
   uint32_t m_hazeFltCheckResults = 0u;      // check results read back (tests)
   // Haze v3 rolling fog noise volume (hazeRollNoiseTexture, ensureHazeRollNoise). Allocated only while the setting is on.
-  Texture  m_hazeRollNoise;                  // R16F HAZE_ROLL_NOISE_SIZE^3
+  Texture  m_hazeRollNoise;                  // R8 HAZE_ROLL_NOISE_SIZE^3 (lib/haze_v3_roll_noise.h)
   bool     m_hazeRollNoiseUsed = false;      // the lit medium read it on m_hazeRollNoiseFrame (FrameOutputs::hazeRollNoise)
   uint32_t m_hazeRollNoiseFrame = 0u;
   uint32_t m_hazeRollNoiseBakes = 0u;        // volumes baked (tests)
