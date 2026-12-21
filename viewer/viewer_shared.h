@@ -46,6 +46,7 @@ struct Options {
   float yaw = 135.0f, pitch = 8.0f, eyeHeight = 2.0f;
   float fovY = 70.0f;  // vertical field of view, degrees
   float flySpeed = 0.0f;  // m/s along the view direction (60 fps): a moving camera for temporal tests
+  float yawSpeed = 0.0f;  // degrees/s about the vertical axis (60 fps): a turning camera for temporal tests
   uint32_t width = 1280, height = 720, frames = 48;
   float exposure = 0.12f;
   uint32_t accumulate = 0;  // average the last n frames in linear light (still-camera denoise)
