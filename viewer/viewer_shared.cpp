@@ -88,6 +88,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--pitch") o.pitch = std::stof(next());
     else if (a == "--eye-height") o.eyeHeight = std::stof(next());
     else if (a == "--fly-speed") o.flySpeed = std::stof(next());
+    else if (a == "--yaw-speed") o.yawSpeed = std::stof(next());
     else if (a == "--fov-y") o.fovY = std::stof(next());
     else if (a == "--width") o.width = uint32_t(std::stoul(next()));
     else if (a == "--height") o.height = uint32_t(std::stoul(next()));

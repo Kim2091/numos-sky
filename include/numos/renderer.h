@@ -353,6 +353,9 @@ struct FrameOutputs {
   // The screen clouds' march stride this frame: 1 full rate, 2 quarter, 4 sixteenth (cloudMarchRate, or
   // its Auto choice).
   uint32_t cloudMarchStride = 1;
+  // The half march (cloudMarchRate 4, or Auto with cloudMarchHalfAuto): every other pixel in a
+  // checkerboard each frame. cloudMarchStride is 1 then.
+  bool cloudMarchHalf = false;
 };
 
 // The night sky's data (assets/nightsky/*.bin, built by tools/build_nightsky_assets.py). The host

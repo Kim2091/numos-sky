@@ -290,6 +290,26 @@ namespace {
     return (period & 0xFFu) | ((frameIdx % std::max(period, 1u)) << 8u);
   }
 
+  // The cloud screen pass's and the dome bake's clear-sky test (cloud_render / cloud_secondary_lut main), on the
+  // same args: true when the shader writes only its "no cloud" constants. Non-finite inputs never count as clear,
+  // so the CPU and the GPU cannot disagree on a NaN.
+  bool cloudArgsClearSky(const AtmosphereArgs& args) {
+    if (!std::isfinite(args.cloudEnabled) || !std::isfinite(args.cloudCoverageMean)
+        || !std::isfinite(args.cloudLayer2CoverageMean)) {
+      return false;
+    }
+    float effectiveCoverageMean = args.cloudCoverageMean;
+    if (args.cloudLayer2Enable != 0u) {
+      effectiveCoverageMean = std::max(effectiveCoverageMean, args.cloudLayer2CoverageMean);
+    }
+    return args.cloudEnabled < 0.5f || effectiveCoverageMean < 0.01f || args.cloudViewSamples == 0u;
+  }
+
+  // cirrusEvaluate's own early-out (lib/cloud_cirrus.slangh): no cirrus, so the dome's clear texels are constant.
+  bool cloudArgsNoCirrus(const AtmosphereArgs& args) {
+    return args.cloudCirrusEnable == 0u || args.cloudCirrusCoverageMean <= 0.0f || args.cloudCirrusOpticalDepth <= 0.0f;
+  }
+
   // The sky LUT bakes read the clouds only through the analytical multiscattering fit's ground
   // term (getTransmittanceToSun -> evalCloudGroundShadow), which the physical-LUT blend at
   // multiScatterPhysicalStrength >= 1 (the default) multiplies by zero. In that case the cloud
@@ -1244,11 +1264,12 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // bit 24 the march's early exit, bit 25 the lighting LOD by distance (both also read by the
     // reflection dome bake), bit 26 the smoothed lag-cap gradient, bit 27 the stable in-cloud
     // reprojection depth, bit 28 the soft history reset after a weather jump, bit 29 the cross-tile
-    // gather of short-history pixels in the exact split quarter march.
+    // gather of short-history pixels in the exact split quarter march. The half march sets bits 18 and 21
+    // (a cell schedule in separate passes); its passes know their 2x1 cells from their variant.
     args.cloudScreenInterleave = (m_cloudTemporalHistoryValid ? (1u << 17u) : 0u)
-      | (cloudQuarterMarchActive() ? (1u << 18u) : 0u)
+      | (cloudQuarterMarchActive() || cloudHalfMarchActive() ? (1u << 18u) : 0u)
       | (cloudSixteenthMarchActive() ? (1u << 19u) : 0u)
-      | (cloudQuarterSplitActive() ? (1u << 21u) : 0u)
+      | (cloudQuarterSplitActive() || cloudHalfMarchActive() ? (1u << 21u) : 0u)
       | (cloudQuarterSplitValidation() ? (1u << 23u) : 0u)
       | (m_settings.cloudEmptyPixelSkip ? (1u << 22u) : 0u)
       | (m_settings.cloudMarchEarlyExit ? (1u << 24u) : 0u)
@@ -1769,6 +1790,10 @@ void Renderer::Impl::createLutResources(PassRecorder& rec) {
   // a wide blur; the 6 levels (256 to 8) are filled with a Gaussian chain after each bake.
   replaceTexture(rec, m_cloudSecondaryLut, createTexture(rec, "Atmosphere Cloud Secondary LUT", TextureType::Tex2D,
     Format::RGBA16Float, kCloudSecondaryLutWidth, kCloudSecondaryLutHeight, 1, kCloudSecondaryLutMipLevels));
+  // New LUTs hold nothing the clear-sky skips may rely on.
+  m_cloudDomeClearRows = 0u;
+  m_cloudDomeClearFinal = false;
+  m_cloudSkyTFromClearDome = false;
 
   // Cloud placement map (512x512 RGBA8): R = cluster field, G = top-height jitter, B = base lift,
   // tiled at cloudNoiseTileKm. Baked at init and again when cloudCellSizeKm or cloudNoiseTileKm
@@ -1920,12 +1945,16 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     m_apNearPending = false;
   }
 
+  m_cloudDomeSkippedThisFrame = false;
   if (m_settings.cloudSecondaryLutEnable && m_cloudSecondaryLut.isValid()) {
     rec.barrier();
     dispatchCloudSecondaryLut(rec);
     m_cloudDomeHistoryValid = true;
   } else {
     m_cloudDomeHistoryValid = false;
+    // Not written now, but the clear-sky skip's row record restarts when it comes back.
+    m_cloudDomeClearRows = 0u;
+    m_cloudDomeClearFinal = false;
   }
 
   // Cloud sky-light LUT: a coarse, solid-angle-weighted reduction of the dome LUT above, so it runs
@@ -3764,6 +3793,15 @@ void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
 
   AtmosphereArgs args = getAtmosphereArgs();
 
+  // Clear-sky skip: its output is a function of the dome LUT's mip 0 and args.cloudSecondaryLutEnable alone. The
+  // dome bake skipped this frame (cloudSecondaryLutEnable on, mip 0 unchanged since it became the final clear dome)
+  // and this LUT was last built from that dome: it already holds what it would write.
+  if (m_cloudDomeSkippedThisFrame && m_cloudSkyTFromClearDome && args.cloudSecondaryLutEnable != 0u) {
+    return;
+  }
+  m_cloudSkyTFromClearDome = args.cloudSecondaryLutEnable != 0u && m_cloudDomeClearFinal
+                          && m_settings.cloudSecondaryLutEnable && m_cloudSecondaryLut.isValid();
+
   // Slot 0 args, 1 the RGBA16F output, 2-3 the dome LUT it reduces (mip 0) and a linear/clamp
   // sampler (sampleCloudDomeLut wraps azimuth itself).
   rec.bindConstants(0, &args, sizeof(AtmosphereArgs));
@@ -4383,6 +4421,8 @@ void Renderer::Impl::ensureCloudRenderRT(PassRecorder& rec, uint32_t width, uint
     Format::R32Uint, (width + 15u) / 16u, (height + 15u) / 16u, 1, 1));
 
   m_cloudTemporalHistoryValid = false;
+  m_cloudClearFrames = 0u;  // new targets hold no clear constants yet
+  m_cloudDenoisedClear = false;
   m_cloudRenderExtentWidth = width;
   m_cloudRenderExtentHeight = height;
   ensureCloudFreshTextures(rec, m_cloudFreshLayout);
@@ -4390,10 +4430,11 @@ void Renderer::Impl::ensureCloudRenderRT(PassRecorder& rec, uint32_t width, uint
 }
 
 void Renderer::Impl::ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout) {
-  const bool fullPrecision = layout == CloudFreshLayout::QuarterFull;
+  const bool fullPrecision = layout == CloudFreshLayout::QuarterFull || layout == CloudFreshLayout::Half;
   const uint32_t cell = layout == CloudFreshLayout::Sixteenth ? 4u : 2u;
+  const uint32_t cellH = layout == CloudFreshLayout::Half ? 1u : cell;  // the half march's cells are 2x1
   const uint32_t cellsW = (m_cloudRenderExtentWidth + cell - 1u) / cell;
-  const uint32_t cellsH = (m_cloudRenderExtentHeight + cell - 1u) / cell;
+  const uint32_t cellsH = (m_cloudRenderExtentHeight + cellH - 1u) / cellH;
   if (m_cloudFreshColor.isValid() && m_cloudFreshLayout == layout
       && m_cloudFreshColor.desc.width == cellsW && m_cloudFreshColor.desc.height == cellsH) {
     return;
@@ -4986,6 +5027,8 @@ void Renderer::Impl::dispatchPostDepth(IGpu& gpu, GpuHandle linearViewZ, float m
   if (!m_initialized || !m_settings.debugDispatchCloudRender || !m_cloudRenderRT.isValid()
       || (!m_cloudCompositeActive && !debugViewActive)) {
       m_cloudTemporalHistoryValid = false;
+    m_cloudClearFrames = 0u;
+    m_cloudClearSkipThisFrame = false;
     m_cloudDenoisedThisFrame = false;
     m_cloudCirrusThisFrame = false;
     if (m_initialized) {
@@ -5014,6 +5057,14 @@ void Renderer::Impl::dispatchCloudDenoise(PassRecorder& rec) {
     return;
   }
   GpuZone zone(rec.gpu(), "Atmosphere Cloud Denoise");
+  // Clear-sky skip: the screen pass dispatched nothing and its targets hold the clear constants; a denoise of
+  // those last wrote this output (a pure function of the two inputs), so it already holds what it would write.
+  if (m_cloudClearSkipThisFrame && m_cloudDenoisedClear) {
+    m_cloudDenoisedThisFrame = true;
+    return;
+  }
+  // Written from clear inputs: this frame's screen pass took the clear path (dispatched or skipped).
+  m_cloudDenoisedClear = m_cloudClearFrames > 0u;
   struct CloudDenoiseArgs {
     float params[4];
   };
@@ -5132,6 +5183,7 @@ uint32_t Renderer::Impl::cloudMarchStride() const {
   case 1: return 1u;
   case 2: return 2u;
   case 3: return 4u;
+  case 4: return 1u;  // the half march (cloudHalfMarchActive)
   default: break;
   }
   // Inside a cloud layer and moving, every pixel's cloud is volumetric and the history is short
@@ -5176,6 +5228,43 @@ uint32_t Renderer::Impl::cloudMarchStride() const {
   return stride;
 }
 
+// The half march (cloudMarchRate 4): every pixel's own march every 2nd frame, the frame's samples a
+// checkerboard. Auto takes it only with cloudMarchHalfAuto, where it would march at full rate because the
+// quarter march fails the magnification tests (or the motion test at a short history weight), and the
+// half march passes the same tests with k^2 = 2 (k = sqrt 2 per axis):
+//  * motion: F / 2 >= 4 (F = 1 / (1 - cloudTemporalHistoryWeight); 10 at the default 0.95);
+//  * magnification: sqrt 2 * s <= 3 (s <= 2.12: Balanced 1.72 and Performance 2 pass, Ultra Performance 3
+//    does not) and renderHeight / sqrt 2 >= 360 (at least 510 render lines).
+// Inside a cloud layer while moving Auto keeps the full rate (cloudFullRateInsideCloud), and the ray budget
+// has already made its choice (a stride still 1 after it means the full-rate rays fit the budget).
+bool Renderer::Impl::cloudHalfMarchActive() const {
+  if (m_settings.cloudTemporalHistoryWeight <= 0.0f || m_settings.cloudProfilingMode != 0) {
+    return false;
+  }
+  if (m_settings.cloudMarchRate == 4) {
+    return true;
+  }
+  if (m_settings.cloudMarchRate != 0 || !m_settings.cloudMarchHalfAuto || cloudMarchStride() != 1u) {
+    return false;
+  }
+  if (m_settings.cloudFullRateInsideCloud && m_cloudInsideMovingFrames > 0u) {
+    return false;
+  }
+  constexpr float kFastSamples = 4.0f;          // as in cloudMarchStride
+  constexpr float kMaxUpscale = 3.0f;
+  constexpr float kMinEquivalentLines = 360.0f;
+  constexpr float kHalfStride = 1.41421356f;    // k for a march of every 2nd pixel (k^2 = 2)
+  const float renderHeight = float(m_inputs.renderHeight);
+  if (!(renderHeight > 0.0f)) {
+    return false;
+  }
+  const float outputHeight = m_inputs.outputHeight > 0u ? float(m_inputs.outputHeight) : renderHeight;
+  const float upscale = std::max(outputHeight / renderHeight, 1.0f);
+  const float movingFrames = 1.0f / std::max(1.0f - std::min(m_settings.cloudTemporalHistoryWeight, 0.98f), 1e-3f);
+  return movingFrames / (kHalfStride * kHalfStride) >= kFastSamples && kHalfStride * upscale <= kMaxUpscale
+      && renderHeight / kHalfStride >= kMinEquivalentLines;
+}
+
 namespace {
 
 CloudLens toCloudLens(const LensGeometry& g) {
@@ -5215,6 +5304,7 @@ CloudLensArgs makeCloudLensArgs(const FrameInputs& inputs) {
 
 void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearViewZ) {
   GpuZone zone(rec.gpu(), "Atmosphere Cloud Render (Nubis Cubed)");
+  m_cloudClearSkipThisFrame = false;
 
   if (!m_cloudRenderRT.isValid()) {
     return;  // ensureCloudRenderRT hasn't allocated yet (first frame with zero extent)
@@ -5228,8 +5318,11 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   std::swap(m_cloudStateRT, m_cloudStatePrevious);
   const bool splitQuarter = cloudQuarterSplitActive();
   const bool fullPrecision = cloudQuarterSplitFullPrecision();
+  const bool half = cloudHalfMarchActive();
   // The full-rate pass only declares the fresh textures, so it keeps whatever layout they have.
-  if (cloudSixteenthMarchActive() || splitQuarter || !m_cloudFreshColor.isValid()) {
+  if (half) {
+    ensureCloudFreshTextures(rec, CloudFreshLayout::Half);
+  } else if (cloudSixteenthMarchActive() || splitQuarter || !m_cloudFreshColor.isValid()) {
     ensureCloudFreshTextures(rec, !splitQuarter ? CloudFreshLayout::Sixteenth
                                 : (fullPrecision ? CloudFreshLayout::QuarterFull : CloudFreshLayout::Quarter));
   }
@@ -5243,6 +5336,20 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   m_cloudProfileState.renderHeight  = m_cloudRenderExtentHeight;
   m_cloudProfileState.detailLod     = args.cloudDetailLodEnable;
   m_cloudProfileState.detailLodBias = args.cloudDetailLodBias;
+
+  // Clear-sky skip. With no cloud to draw every schedule's passes write the same constants to every texel of the
+  // colour, depth and state targets (the shader's clear path), so once both ping-pong copies hold them (two clear
+  // frames in a row on the same targets) another clear frame would rewrite identical texels: nothing is dispatched.
+  // The history bookkeeping below runs as if it had been, so the first cloudy frame is the same either way. The
+  // reference path tracer (profiling mode 9) always runs.
+  const bool clearPath = m_settings.cloudProfilingMode != 9 && cloudArgsClearSky(args);
+  m_cloudClearSkipThisFrame = clearPath && m_cloudClearFrames >= 2u;
+  m_cloudClearFrames = clearPath ? std::min(m_cloudClearFrames + 1u, 2u) : 0u;
+  if (m_cloudClearSkipThisFrame) {
+    m_cloudTemporalHistoryValid = true;
+    m_cloudLastRenderFrame = m_cloudRenderFrameIdx;
+    return;
+  }
 
   // Linear/repeat for the cloud volumes, matching the frac() tile wrap of the cloud math. It is
   // mip-capable so the detail-LOD taps can ask for explicit levels of the detail volume.
@@ -5290,6 +5397,8 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   if (reference) {
     // Reference path tracer (cloud_reference.slangh): ground truth for tuning the march.
     rec.setPass(PassId::cloud_render_reference);
+  } else if (half) {
+    rec.setPass(fast ? PassId::cloud_render_march_half_fast : PassId::cloud_render_march_half);
   } else if (fullPrecision) {
     rec.setPass(fast ? PassId::cloud_render_march_full_fast : PassId::cloud_render_march_full);
   } else if (cloudSixteenthMarchActive() || splitQuarter) {
@@ -5302,15 +5411,17 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   const uint32_t groupHeight = 8u;
   const uint32_t width = m_cloudRenderExtentWidth;
   const uint32_t height = m_cloudRenderExtentHeight;
-  if (cloudSixteenthMarchActive() || splitQuarter) {
+  if (cloudSixteenthMarchActive() || splitQuarter || half) {
     // Cell march in three dispatches: the march pass (one lane per cell) into the fresh buffers, the
     // rebuild pass (one lane per pixel, no march) from them, and the fallback pass (one lane per
     // pixel), which marches the pixels the rebuild marked. The sixteenth march always runs this way:
     // at 4x4 a group's own cells are too few for the one-pass schedule (its tiles show as 32 px
     // blocks). The quarter march runs this way with cloudQuarterMarchSchedule 1 to 3.
-    const uint32_t cell = splitQuarter ? 2u : 4u;
+    // The half march's cells are 2x1 pixels, marched in a checkerboard.
+    const uint32_t cell = splitQuarter || half ? 2u : 4u;
+    const uint32_t cellH = half ? 1u : cell;
     const uint32_t cellsW = (width + cell - 1u) / cell;
-    const uint32_t cellsH = (height + cell - 1u) / cell;
+    const uint32_t cellsH = (height + cellH - 1u) / cellH;
     // Each pass has its own GPU zone, so the timings show the rebuild apart from the marches.
     {
       GpuZone marchZone(rec.gpu(), "Cloud Cell March");
@@ -5318,7 +5429,8 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
     }
     rec.barrier();
     if (!reference) {
-      rec.setPass(fullPrecision ? PassId::cloud_render_rebuild_full : PassId::cloud_render_rebuild);
+      rec.setPass(half ? PassId::cloud_render_rebuild_half
+                  : (fullPrecision ? PassId::cloud_render_rebuild_full : PassId::cloud_render_rebuild));
     }
     {
       // A rebuild lane resolves 2x2 pixels; the reference pass keeps one lane per pixel.
@@ -5329,7 +5441,8 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
     }
     if (!reference) {
       rec.barrier();
-      rec.setPass(fast ? PassId::cloud_render_fallback_fast : PassId::cloud_render_fallback);
+      rec.setPass(half ? (fast ? PassId::cloud_render_fallback_half_fast : PassId::cloud_render_fallback_half)
+                       : (fast ? PassId::cloud_render_fallback_fast : PassId::cloud_render_fallback));
       GpuZone fallbackZone(rec.gpu(), "Cloud Fallback");
       rec.dispatch((width + groupWidth - 1u) / groupWidth, (height + groupHeight - 1u) / groupHeight, 1);
     }
@@ -5410,6 +5523,16 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
 
   AtmosphereArgs args = getCloudArgs();
 
+  // Clear-sky skip. With no cloud and no cirrus the bake writes the same constant to every texel of the rows it
+  // covers (its clear path, no blend). Once every row phase (mod 4: the periods 1, 2 and 4 divide it) has been
+  // written that way since the last other write, and the mip chain was built from that, the whole LUT holds what
+  // another clear frame would write: nothing is dispatched.
+  const bool domeClear = cloudArgsClearSky(args) && cloudArgsNoCirrus(args);
+  if (domeClear && m_cloudDomeClearFinal) {
+    m_cloudDomeSkippedThisFrame = true;
+    return;
+  }
+
   // Samplers as in dispatchCloudRender.
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::Repeat, SamplerDesc::kLodClampNone);
 
@@ -5449,6 +5572,16 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
     GpuZone innerZone(rec.gpu(), "Atmosphere Cloud Secondary LUT Mipmap");
     generateMipmapGaussian(rec, m_cloudSecondaryLut);
   }
+
+  // The rows this dispatch wrote, as phases mod 4 (row = period * y + phase).
+  const uint32_t phase = (args.cloudDomeInterleave >> 8u) & 0xFFu;
+  uint32_t rows = 0u;
+  for (uint32_t r = 0u; r < 4u; ++r) {
+    rows |= (r % period == phase) ? (1u << r) : 0u;
+  }
+  m_cloudDomeClearRows = domeClear ? (m_cloudDomeClearRows | rows) : 0u;
+  // The mip chain above was built from mip 0 as it now stands.
+  m_cloudDomeClearFinal = m_cloudDomeClearRows == 0xFu;
 }
 
 // Gaussian mip chain: each level from the previous one with the generate_mipmap pass (3x3
@@ -5750,6 +5883,7 @@ void Renderer::Impl::publishOutputs() {
   o.moonDiscGain = m_nightGains.moonDisc;
   o.groundLevelMeasured = m_groundLevelMeasured;
   o.cloudMarchStride = cloudMarchStride();
+  o.cloudMarchHalf = cloudHalfMarchActive();
   o.apLights = m_apLightBuffer.handle;
   o.apLightClusters = m_apLightClusterBuffer.handle;
   o.cloudNvdfSdf = m_cloudNvdfSdf[m_cloudNvdfSdfFront].handle;

@@ -53,7 +53,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 293 + 7 * kMaxMoons);
+  CHECK(infos.size() == 294 + 7 * kMaxMoons);  // + cloudMarchHalfAuto
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -313,7 +313,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 59);
+  CHECK(passCount() == 64);  // + the five half-march variants
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -2606,6 +2606,210 @@ static void testMarchRate() {
   CHECK(stride(mediumOff, 626, 1080) == 1);
 }
 
+// The clouds' clear-sky skip (docs/cloud-temporal-filter.md, "Clear sky"). With no cloud in the sky the screen
+// pass, its denoise, the dome bake and the cloud sky-light LUT would rewrite targets that already hold their clear
+// constants: from the third clear frame on (both screen ping-pong copies written clear), and once every dome row was
+// written clear with its mip chain built, none of them is dispatched. Any cloud brings every pass back on its first
+// frame; cirrus keeps the dome bake running; the published cloud render stays the denoised target throughout.
+static void testCloudClearSkip() {
+  auto count = [](const LifetimeGpu& gpu, size_t from, std::initializer_list<PassId> ids) {
+    uint32_t n = 0u;
+    for (PassId p : ids) {
+      n += uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+    }
+    return n;
+  };
+  const std::initializer_list<PassId> screen = {
+    PassId::cloud_render, PassId::cloud_render_fast, PassId::cloud_render_march, PassId::cloud_render_march_fast,
+    PassId::cloud_render_march_full, PassId::cloud_render_march_full_fast, PassId::cloud_render_rebuild,
+    PassId::cloud_render_rebuild_full, PassId::cloud_render_fallback, PassId::cloud_render_fallback_fast,
+    PassId::cloud_render_march_half, PassId::cloud_render_march_half_fast, PassId::cloud_render_rebuild_half,
+    PassId::cloud_render_fallback_half, PassId::cloud_render_fallback_half_fast };
+  for (int rate : { 0, 2, 3, 4 }) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.cloudMarchRate = rate;
+    s.cloudCoverageMean = 0.0f;
+    renderer.setSettings(s);
+    uint32_t frame = 1u;
+    struct Counts { uint32_t screen, denoise, dome, skyT; };
+    auto run = [&]() {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame++);
+      return Counts { count(gpu, before, screen), count(gpu, before, { PassId::cloud_denoise }),
+                      count(gpu, before, { PassId::cloud_secondary_lut }),
+                      count(gpu, before, { PassId::cloud_sky_transmittance_lut }) };
+    };
+    GpuHandle published = 0;
+    for (uint32_t k = 0; k < 8u; ++k) {
+      const Counts c = run();
+      // Screen pass and denoise: the first two clear frames only.
+      CHECK((c.screen != 0u) == (k < 2u));
+      CHECK(c.denoise == (k < 2u ? 1u : 0u));
+      // The dome bakes until every row phase was written clear (at most four frames), then stops; the sky-light
+      // LUT runs once more after it, then stops with it.
+      if (k >= 5u) {
+        CHECK(c.dome == 0u && c.skyT == 0u);
+      }
+      if (k == 0u) {
+        CHECK(c.dome == 1u && c.skyT == 1u);
+        published = renderer.outputs().cloudRender;
+      }
+      CHECK(renderer.outputs().cloudRender == published);
+    }
+    // Any cloud: everything on its first frame.
+    s.cloudCoverageMean = 0.5f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 3u; ++k) {
+      const Counts c = run();
+      CHECK(c.screen != 0u && c.denoise == 1u && c.dome == 1u && c.skyT == 1u);
+    }
+    // Clear again: the same sequence.
+    s.cloudCoverageMean = 0.0f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 8u; ++k) {
+      const Counts c = run();
+      CHECK((c.screen != 0u) == (k < 2u));
+      CHECK(c.denoise == (k < 2u ? 1u : 0u));
+      if (k == 0u) {
+        CHECK(c.dome == 1u && c.skyT == 1u);
+      }
+      if (k >= 5u) {
+        CHECK(c.dome == 0u && c.skyT == 0u);
+      }
+    }
+    // Cirrus: the dome is not constant, so it keeps baking; the screen pass (cirrus is composited apart) stays off.
+    s.cloudCirrusEnable = true;
+    s.cloudCirrusCoverageMean = 0.5f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 4u; ++k) {
+      const Counts c = run();
+      CHECK(c.screen == 0u && c.dome == 1u && c.skyT == 1u);
+    }
+    // A resize reallocates the screen targets: two clear frames run again.
+    s.cloudCirrusEnable = false;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 3u; ++k) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame++, 48, 24);
+      CHECK((count(gpu, before, screen) != 0u) == (k < 2u));
+    }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  }
+}
+
+// The half march (cloudMarchRate 4, docs/cloud-temporal-filter.md "Half march"): its own three passes with
+// 2x1-cell fresh textures, bits 18 and 21 set, the stride reported as 1 with cloudMarchHalf. Auto takes it
+// only with cloudMarchHalfAuto, where the quarter march fails the magnification tests and the half march
+// (k^2 = 2) passes them; off, Auto's choice is unchanged.
+static void testCloudHalfMarch() {
+  struct Choice { uint32_t stride; bool half; };
+  auto choose = [](Settings s, uint32_t renderHeight, uint32_t outputHeight) {
+    ProbeGpu gpu;
+    Renderer renderer;
+    s.unitsPerMeter = 1.0f;
+    renderer.setSettings(s);
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    FrameInputs in;
+    in.frameIndex = 1;
+    in.deltaSeconds = 1.0f / 60.0f;
+    in.cameraCut = true;
+    in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, renderHeight * 16 / 9, renderHeight, 0.1f, false);
+    in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+    in.cameraPositionGame = in.cameraPosition;
+    in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+    std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+    std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+    in.renderWidth = renderHeight * 16 / 9;
+    in.renderHeight = renderHeight;
+    in.outputWidth = outputHeight * 16 / 9;
+    in.outputHeight = outputHeight;
+    renderer.beginFrame(gpu, in);
+    renderer.dispatchPostDepth(gpu, 0, 1e9f);
+    return Choice { renderer.outputs().cloudMarchStride, renderer.outputs().cloudMarchHalf };
+  };
+  auto is = [](Choice c, uint32_t stride, bool half) { return c.stride == stride && c.half == half; };
+  Settings s;
+  // Off (the default): Auto exactly as before, never half.
+  CHECK(is(choose(s, 1080, 1080), 2, false));
+  CHECK(is(choose(s, 1253, 2160), 1, false));
+  CHECK(is(choose(s, 1080, 2160), 1, false));
+  CHECK(is(choose(s, 720, 2160), 1, false));
+  CHECK(is(choose(s, 600, 600), 1, false));
+  Settings autoHalf = s;
+  autoHalf.cloudMarchHalfAuto = true;
+  CHECK(is(choose(autoHalf, 1080, 1080), 2, false));  // the quarter march still wins where it passes
+  CHECK(is(choose(autoHalf, 720, 1080), 2, false));   // DLSS Quality at 1080p: quarter
+  CHECK(is(choose(autoHalf, 1253, 2160), 1, true));   // Balanced (1.72x): half
+  CHECK(is(choose(autoHalf, 1080, 2160), 1, true));   // Performance (2x): half
+  CHECK(is(choose(autoHalf, 720, 2160), 1, false));   // Ultra Performance (3x): sqrt 2 * 3 > 3, full
+  CHECK(is(choose(autoHalf, 600, 600), 1, true));     // native, 600 lines: 600 / sqrt 2 >= 360
+  CHECK(is(choose(autoHalf, 500, 500), 1, false));    // 500 / sqrt 2 < 360: full
+  Settings shortHistory = autoHalf;
+  shortHistory.cloudTemporalHistoryWeight = 0.85f;    // F = 6.7: F / 2 < 4, full
+  CHECK(is(choose(shortHistory, 1253, 2160), 1, false));
+  Settings fixedFull = autoHalf;
+  fixedFull.cloudMarchRate = 1;                       // an explicit rate is kept
+  CHECK(is(choose(fixedFull, 1253, 2160), 1, false));
+  Settings fixedHalf = s;
+  fixedHalf.cloudMarchRate = 4;
+  CHECK(is(choose(fixedHalf, 1080, 1080), 1, true));
+  CHECK(is(choose(fixedHalf, 720, 2160), 1, true));
+  Settings noFilter = fixedHalf;
+  noFilter.cloudTemporalHistoryWeight = 0.0f;         // no temporal filter, no sparse march
+  CHECK(is(choose(noFilter, 1080, 1080), 1, false));
+
+  // The passes, the fresh textures and the flags of a half-march frame.
+  for (bool fast : { false, true }) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings h;
+    h.cloudMarchRate = 4;
+    h.cloudCoverageMean = 0.5f;
+    h.cloudPerformancePreset = fast ? 1 : 0;
+    renderer.setSettings(h);
+    for (uint32_t frame = 1u; frame <= 3u; ++frame) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame, 63, 31);
+      auto n = [&](PassId p) { return std::count(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(p)); };
+      CHECK(n(fast ? PassId::cloud_render_march_half_fast : PassId::cloud_render_march_half) == 1);
+      CHECK(n(PassId::cloud_render_rebuild_half) == 1);
+      CHECK(n(fast ? PassId::cloud_render_fallback_half_fast : PassId::cloud_render_fallback_half) == 1);
+      CHECK(n(PassId::cloud_render) + n(PassId::cloud_render_fast) + n(PassId::cloud_render_march)
+            + n(PassId::cloud_render_march_full) + n(PassId::cloud_render_rebuild) + n(PassId::cloud_render_rebuild_full)
+            + n(PassId::cloud_render_fallback) + n(PassId::cloud_render_march_fast)
+            + n(PassId::cloud_render_march_full_fast) + n(PassId::cloud_render_fallback_fast) == 0);
+      CHECK(renderer.outputs().cloudMarchHalf && renderer.outputs().cloudMarchStride == 1u);
+    }
+    // One texel per 2x1 cell, full precision.
+    const std::vector<TextureDesc> fresh = gpu.liveTextures("Atmosphere Cloud Fresh Color");
+    CHECK(fresh.size() == 1u && fresh[0].width == 32u && fresh[0].height == 31u
+          && fresh[0].format == Format::RGBA32Float);
+    const std::vector<AtmosphereArgs> args = gpu.bound<AtmosphereArgs>(PassId::cloud_render_rebuild_half, 0);
+    CHECK(!args.empty());
+    if (!args.empty()) {
+      const uint32_t bits = args.back().cloudScreenInterleave;
+      CHECK((bits & (1u << 18u)) != 0u && (bits & (1u << 21u)) != 0u);
+      CHECK((bits & (1u << 19u)) == 0u && (bits & (1u << 23u)) == 0u);
+    }
+    // Back to Auto: the full-rate pass and the old layout handling, no leaks.
+    h.cloudMarchRate = 0;
+    renderer.setSettings(h);
+    const size_t before = gpu.passes.size();
+    runHazeFrame(gpu, renderer, depth, 4u, 63, 31);
+    CHECK(std::count(gpu.passes.begin() + before, gpu.passes.end(),
+                     uint32_t(fast ? PassId::cloud_render_fast : PassId::cloud_render)) == 1);
+    CHECK(!renderer.outputs().cloudMarchHalf);
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  }
+}
+
 // The exponential column and its inverse (lib/exponential_column.h, the shaders' own code) against a
 // double-precision reference over heights, scale heights, lengths and directions. The plain form
 // L e^(-h0/H) (1 - e^-a) / a gave 0, inf or NaN for a column straight down from more than about 87 scale
@@ -3203,6 +3407,8 @@ int main(int argc, char** argv) {
   testGroundReset();
   testGroundWorld(std::getenv("NUMOS_GROUND_REPORT") != nullptr);
   testMarchRate();
+  testCloudClearSkip();
+  testCloudHalfMarch();
   testExponentialColumn();
   testNightGain();
   testNightGains();

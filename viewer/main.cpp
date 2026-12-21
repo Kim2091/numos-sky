@@ -16,6 +16,7 @@
 //                [--seed NUMOS1-...] (the whole configuration from a seed; --set still applies over it)
 //                [--print-seed]      (print the seed of the configuration, weather and clocks at the end)
 //                [--sun-speed deg/s] (sun elevation changes by this much per second of 60 fps frames)
+//                [--fly-speed m/s] [--yaw-speed deg/s] (camera moves forward / turns per second of 60 fps frames)
 //                [--lens MAG[,RADIUS]] (a magnifier on the view axis, eyepiece radius in metres)
 //                [--interactive]     (window, free camera and settings UI; needs NUMOS_BUILD_VIEWER_UI)
 //                [--occluders]       (headless: a test scene in a TLAS, so the traced passes run; test_occluders.h)
@@ -249,6 +250,14 @@ int main(int argc, char** argv) try {
       const float d = opt.flySpeed * float(f) / 60.0f;
       return Vector3(eye0.x + forward.x * d, eye0.y + forward.y * d, eye0.z + forward.z * d);
     };
+    // --yaw-speed turns the view about the vertical axis each frame (degrees per second at 60 fps).
+    auto forwardAt = [&](uint32_t f) {
+      if (opt.yawSpeed == 0.0f) {
+        return forward;
+      }
+      const float y = (opt.yaw + opt.yawSpeed * float(f) / 60.0f) * kDegreesToRadians;
+      return Vector3(std::cos(pitch) * std::sin(y), std::sin(pitch), std::cos(pitch) * std::cos(y));
+    };
 
     GpuHandle depth = 0, output = 0, accum = 0;
 
@@ -332,8 +341,9 @@ int main(int argc, char** argv) try {
       }
 
       const Vector3 eye = eyeAt(frame);
-      const Mat4 view = lookTo(eye, forward, Vector3(0.0f, 1.0f, 0.0f));
-      const Mat4 prevView = lookTo(eyeAt(frame > 1 ? frame - 1 : frame), forward, Vector3(0.0f, 1.0f, 0.0f));
+      const Mat4 view = lookTo(eye, forwardAt(frame), Vector3(0.0f, 1.0f, 0.0f));
+      const Mat4 prevView = lookTo(eyeAt(frame > 1 ? frame - 1 : frame), forwardAt(frame > 1 ? frame - 1 : frame),
+                                   Vector3(0.0f, 1.0f, 0.0f));
       const Camera camera = makeCamera(view.m, proj.m, prevView.m, proj.m, 0.0f, 0.0f, opt.width, opt.height, 0.1f, false);
       Mat4 viewToWorld = Mat4::identity();
       std::memcpy(viewToWorld.m, &camera.viewToWorld, sizeof(viewToWorld.m));
@@ -348,7 +358,7 @@ int main(int argc, char** argv) try {
       in.camera = camera;
       in.cameraPosition = eye;
       in.cameraPositionGame = eye;
-      in.cameraForward = forward;
+      in.cameraForward = forwardAt(frame);
       std::memcpy(in.viewToWorld, viewToWorld.m, sizeof(in.viewToWorld));
       std::memcpy(in.projectionToView, projectionToView.m, sizeof(in.projectionToView));
       in.zUp = false;
