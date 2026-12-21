@@ -601,6 +601,8 @@ NUMOS_SETTING(float, cloudCirrusNoiseSeed, 1.0f, "rtx.atmosphere.cloudCirrusNois
   "Picks a different pattern of streaks. Changing it bakes a new map.")
 NUMOS_SETTING(float, cloudCirrusHaloStrength, 1.0f, "rtx.atmosphere.cloudCirrusHaloStrength", 0.0f, NUMOS_NO_MAX, 0,
   "The pale ring ice crystals draw 22 degrees from the sun or moon, red on its inner edge, with darker sky just inside it. It shows only where there is cirrus, so broken streaks give a broken ring. 0 removes it.")
+NUMOS_SETTING(int32_t, aerialPerspectiveFarLutInterval, 1, "rtx.atmosphere.aerialPerspectiveFarLutInterval", 1, 4, 0,
+  "Spreads the work on the distant air's light (past the haze grid, out to the horizon) over this many frames: each frame redoes one of every this many rows of directions, in turn. That light is kept for directions around the camera rather than for the screen, so turning the camera changes nothing in it; only moving, the sun and the clouds do, and those then reach the distant air up to this many frames late. 1 redoes it all every frame.")
 NUMOS_SETTING(int32_t, hazeLitMediumInterval, 1, "rtx.atmosphere.hazeLitMediumInterval", 1, 2, 0,
   "v3 haze: at 2, every other depth slice of the haze grid works out its light only every other frame and otherwise takes last frame's light at the same spot. Sun shaft edges, spots whose sun or sky light changed, lamps, the screen edges and the air next to surfaces are still worked out every frame. Saves up to about half of the haze's lighting work; in motion the reused light is blended from neighbouring cells, so drifting fog wisps and shaft edges can look a little softer. 1 works out every slice every frame.")
 

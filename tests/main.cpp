@@ -4,6 +4,7 @@
 // NUMOS unit tests. No framework: each CHECK prints on failure and the exit code counts failures.
 // Optional argument: path to an rtx.conf to load (reports how many NUMOS keys it set).
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -53,7 +54,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 294 + 7 * kMaxMoons);
+  CHECK(infos.size() == 295 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -313,7 +314,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 63);
+  CHECK(passCount() == 64);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -1266,6 +1267,43 @@ static void testHazeLitMediumInterval() {
     renderer.setSettings(s);
     runHazeFrame(gpu, renderer, depth, 15);
     CHECK(gpu.liveTextures("Haze v3 Lit Medium Previous").empty() && gpu.liveTextures("Haze v3 Lit Medium Flags").empty());
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  }
+}
+
+// aerialPerspectiveFarLutInterval. At 1 (default) every frame rebuilds the whole far LUT with today's pass. Above 1
+// the first frame, the frame after a gap and a cut rebuild it whole; the others run aerial_perspective_far_interval
+// over one row phase in turn (stride = interval, offset 1, 2, ..., 0), with ceil((64 - offset) / interval) rows.
+static void testApFarLutInterval() {
+  for (int interval = 1; interval <= 3; ++interval) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.aerialPerspectiveFarLutInterval = interval;
+    renderer.setSettings(s);
+    const uint32_t frames[] = { 1, 2, 3, 4, 5, 7, 8 };  // 6 skipped: a gap
+    std::vector<uint32_t> whole;
+    for (uint32_t f : frames) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, f);
+      const auto n = [&](PassId p) { return uint32_t(std::count(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(p))); };
+      CHECK(n(PassId::aerial_perspective_far) + n(PassId::aerial_perspective_far_interval) == 1u);
+      whole.push_back(n(PassId::aerial_perspective_far));
+    }
+    const uint32_t n = uint32_t(interval);
+    const std::vector<uint32_t> expected = n == 1u ? std::vector<uint32_t> { 1, 1, 1, 1, 1, 1, 1 }
+                                                   : std::vector<uint32_t> { 1, 0, 0, 0, 0, 1, 0 };
+    CHECK(whole == expected);
+    const std::vector<std::array<uint32_t, 4>> p =
+      gpu.bound<std::array<uint32_t, 4>>(PassId::aerial_perspective_far_interval, AP_FAR_INTERVAL_PARAMS);
+    CHECK(p.size() == (n == 1u ? 0u : 5u));
+    const uint32_t offsets[] = { 1, 2, 3, 4, 1 };
+    for (size_t i = 0; i < p.size() && i < 5; ++i) {
+      CHECK(p[i][0] == n && p[i][1] == offsets[i] % n);
+    }
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
   }
@@ -3293,6 +3331,7 @@ int main(int argc, char** argv) {
   testHazeFogLightTable();
   testHazeRollNoise();
   testHazeLitMediumInterval();
+  testApFarLutInterval();
   testHazeLocalShadow();
   testHazePackedLayout();
   testFroxelGridOptions();

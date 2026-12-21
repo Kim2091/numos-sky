@@ -363,6 +363,8 @@ struct Renderer::Impl {
   // Far-field LUT: sky-view parameterization x distance, out to 400 km (see aerial_perspective_far).
   static constexpr uint32_t kApFarSizeX = 128;
   static constexpr uint32_t kApFarSizeY = 64;
+  // aerialPerspectiveFarLutInterval: the row phase the far LUT rebuilt last (0 after a whole rebuild).
+  uint32_t m_apFarIntervalPhase = 0u;
   static constexpr uint32_t kApFarSlices = 48;
   static constexpr float kApFarRangeKm = 400.0f;
   static constexpr float kApFarLinearDepthKm = 0.5f;

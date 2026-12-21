@@ -2596,6 +2596,13 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   const bool farIdle = m_apFarValid && m_apFarIdleFrames >= kApFarIdleFrames && !m_inputs.cameraCut;
   if (!farIdle || m_inputs.frameIndex - m_apFarUpdateFrame >= kApFarIdlePeriod) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Far LUT");
+    // aerialPerspectiveFarLutInterval above 1 (off at 1): one row of directions in `interval` is rebuilt per frame,
+    // in turn; the LUT is world-aligned around the camera, so a turn changes nothing in it and the rest keeps last
+    // frames' rows. The whole LUT is rebuilt while it holds nothing usable: first, after a cut, a history reset, a
+    // frame gap or an idle refresh.
+    const uint32_t farInterval = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFarLutInterval, 1, 4));
+    const bool farWhole = farInterval == 1u || !m_apFarValid || m_inputs.cameraCut || args.apHistoryReset != 0u
+      || farIdle || m_apFarUpdateFrame + 1u != m_inputs.frameIndex;
     m_apFarUpdateFrame = m_inputs.frameIndex;
     m_apFarValid = true;
     rec.bindConstants(AP_FAR_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
@@ -2606,8 +2613,18 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
     rec.bindSampler(AP_FAR_CLOUD_SAMPLER, cloudSampler);
     rec.bindTexture(AP_FAR_SCATTER_OUTPUT, m_apFarScatter);
     rec.bindTexture(AP_FAR_TRANSMITTANCE_OUTPUT, m_apFarTransmittance);
-    rec.setPass(PassId::aerial_perspective_far);
-    rec.dispatch(kApFarSizeX, kApFarSizeY, 1u);  // one group per direction (parallel slice scan)
+    if (farWhole) {
+      m_apFarIntervalPhase = 0u;
+      rec.setPass(PassId::aerial_perspective_far);
+      rec.dispatch(kApFarSizeX, kApFarSizeY, 1u);  // one group per direction (parallel slice scan)
+    } else {
+      m_apFarIntervalPhase = (m_apFarIntervalPhase + 1u) % farInterval;
+      // ApFarIntervalParams (aerial_perspective_far.comp.slang).
+      const uint32_t params[4] = { farInterval, m_apFarIntervalPhase, 0u, 0u };
+      rec.bindConstants(AP_FAR_INTERVAL_PARAMS, params, sizeof(params));
+      rec.setPass(PassId::aerial_perspective_far_interval);
+      rec.dispatch(kApFarSizeX, (kApFarSizeY - m_apFarIntervalPhase + farInterval - 1u) / farInterval, 1u);
+    }
   }
 
   // ---- light cull: every cluster's count is written whenever there are lights ----
