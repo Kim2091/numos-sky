@@ -294,6 +294,9 @@ struct Renderer::Impl {
   uint32_t cloudMarchStride() const;
   bool cloudQuarterMarchActive() const { return cloudMarchStride() >= 2u; }
   bool cloudSixteenthMarchActive() const { return cloudMarchStride() >= 4u; }
+  // The half march (cloudMarchRate 4, or Auto with cloudMarchHalfAuto): the cell schedule's three passes
+  // with 2x1 cells marched in a checkerboard. cloudMarchStride() is 1 while it runs.
+  bool cloudHalfMarchActive() const;
   // The quarter march in separate march, rebuild and fallback passes (cloudQuarterMarchSchedule 1 to
   // 3). The reference path tracer keeps the one-pass schedule.
   bool cloudQuarterSplitActive() const {
@@ -312,6 +315,7 @@ struct Renderer::Impl {
     Sixteenth,          // 4x4 cells, half-precision color and aux
     Quarter,            // 2x2 cells, half precision
     QuarterFull,        // 2x2 cells, full precision (the one-pass quarter march's groupshared values)
+    Half,               // 2x1 cells, full precision (the half march)
   };
   void ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout);
   void dispatchCloudSampleStatistics(PassRecorder& rec);
@@ -627,6 +631,19 @@ struct Renderer::Impl {
   uint32_t m_cloudDomeFullFrames = 0u;
   uint32_t m_cloudRenderExtentWidth = 0u;
   uint32_t m_cloudRenderExtentHeight = 0u;
+  // Clear-sky skip (docs/cloud-temporal-filter.md, "Clear sky"): a pass whose shader would only write its clear
+  // constants over targets that already hold them is not dispatched. m_cloudClearFrames: consecutive screen-pass
+  // frames that took the clear path (both ping-pong targets hold it from 2 on). m_cloudDenoisedClear: the denoise
+  // output was last written from a clear input. m_cloudDomeClearRows: dome LUT row phases (mod 4) written clear since
+  // the last non-clear write; m_cloudDomeClearFinal: all four were, and the mip chain was built from them.
+  // m_cloudSkyTFromClearDome: the cloud sky-light LUT was last built from that final clear dome.
+  uint32_t m_cloudClearFrames = 0u;
+  bool     m_cloudClearSkipThisFrame = false;
+  bool     m_cloudDenoisedClear = false;
+  uint32_t m_cloudDomeClearRows = 0u;
+  bool     m_cloudDomeClearFinal = false;
+  bool     m_cloudDomeSkippedThisFrame = false;
+  bool     m_cloudSkyTFromClearDome = false;
 
   Texture m_cloudSecondaryLut;  // kCloudSecondaryLutMipLevels mips
   Texture m_cloudPlacementMap;
