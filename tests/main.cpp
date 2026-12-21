@@ -2606,6 +2606,99 @@ static void testMarchRate() {
   CHECK(stride(mediumOff, 626, 1080) == 1);
 }
 
+// The clouds' clear-sky skip (docs/cloud-temporal-filter.md, "Clear sky"). With no cloud in the sky the screen
+// pass, its denoise, the dome bake and the cloud sky-light LUT would rewrite targets that already hold their clear
+// constants: from the third clear frame on (both screen ping-pong copies written clear), and once every dome row was
+// written clear with its mip chain built, none of them is dispatched. Any cloud brings every pass back on its first
+// frame; cirrus keeps the dome bake running; the published cloud render stays the denoised target throughout.
+static void testCloudClearSkip() {
+  auto count = [](const LifetimeGpu& gpu, size_t from, std::initializer_list<PassId> ids) {
+    uint32_t n = 0u;
+    for (PassId p : ids) {
+      n += uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+    }
+    return n;
+  };
+  const std::initializer_list<PassId> screen = {
+    PassId::cloud_render, PassId::cloud_render_fast, PassId::cloud_render_march, PassId::cloud_render_march_fast,
+    PassId::cloud_render_march_full, PassId::cloud_render_march_full_fast, PassId::cloud_render_rebuild,
+    PassId::cloud_render_rebuild_full, PassId::cloud_render_fallback, PassId::cloud_render_fallback_fast };
+  for (int rate : { 0, 2, 3 }) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.cloudMarchRate = rate;
+    s.cloudCoverageMean = 0.0f;
+    renderer.setSettings(s);
+    uint32_t frame = 1u;
+    struct Counts { uint32_t screen, denoise, dome, skyT; };
+    auto run = [&]() {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame++);
+      return Counts { count(gpu, before, screen), count(gpu, before, { PassId::cloud_denoise }),
+                      count(gpu, before, { PassId::cloud_secondary_lut }),
+                      count(gpu, before, { PassId::cloud_sky_transmittance_lut }) };
+    };
+    GpuHandle published = 0;
+    for (uint32_t k = 0; k < 8u; ++k) {
+      const Counts c = run();
+      // Screen pass and denoise: the first two clear frames only.
+      CHECK((c.screen != 0u) == (k < 2u));
+      CHECK(c.denoise == (k < 2u ? 1u : 0u));
+      // The dome bakes until every row phase was written clear (at most four frames), then stops; the sky-light
+      // LUT runs once more after it, then stops with it.
+      if (k >= 5u) {
+        CHECK(c.dome == 0u && c.skyT == 0u);
+      }
+      if (k == 0u) {
+        CHECK(c.dome == 1u && c.skyT == 1u);
+        published = renderer.outputs().cloudRender;
+      }
+      CHECK(renderer.outputs().cloudRender == published);
+    }
+    // Any cloud: everything on its first frame.
+    s.cloudCoverageMean = 0.5f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 3u; ++k) {
+      const Counts c = run();
+      CHECK(c.screen != 0u && c.denoise == 1u && c.dome == 1u && c.skyT == 1u);
+    }
+    // Clear again: the same sequence.
+    s.cloudCoverageMean = 0.0f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 8u; ++k) {
+      const Counts c = run();
+      CHECK((c.screen != 0u) == (k < 2u));
+      CHECK(c.denoise == (k < 2u ? 1u : 0u));
+      if (k == 0u) {
+        CHECK(c.dome == 1u && c.skyT == 1u);
+      }
+      if (k >= 5u) {
+        CHECK(c.dome == 0u && c.skyT == 0u);
+      }
+    }
+    // Cirrus: the dome is not constant, so it keeps baking; the screen pass (cirrus is composited apart) stays off.
+    s.cloudCirrusEnable = true;
+    s.cloudCirrusCoverageMean = 0.5f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 4u; ++k) {
+      const Counts c = run();
+      CHECK(c.screen == 0u && c.dome == 1u && c.skyT == 1u);
+    }
+    // A resize reallocates the screen targets: two clear frames run again.
+    s.cloudCirrusEnable = false;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 3u; ++k) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame++, 48, 24);
+      CHECK((count(gpu, before, screen) != 0u) == (k < 2u));
+    }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  }
+}
+
 // The exponential column and its inverse (lib/exponential_column.h, the shaders' own code) against a
 // double-precision reference over heights, scale heights, lengths and directions. The plain form
 // L e^(-h0/H) (1 - e^-a) / a gave 0, inf or NaN for a column straight down from more than about 87 scale
@@ -3203,6 +3296,7 @@ int main(int argc, char** argv) {
   testGroundReset();
   testGroundWorld(std::getenv("NUMOS_GROUND_REPORT") != nullptr);
   testMarchRate();
+  testCloudClearSkip();
   testExponentialColumn();
   testNightGain();
   testNightGains();
