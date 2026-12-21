@@ -27,6 +27,7 @@
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/haze_v3_sun_map.h"
 #include "numos/lib/haze_v3_fog_light_table.h"
+#include "numos/lib/haze_v3_sky_fog_lut.h"
 #include "numos/lib/haze_v3_roll_noise.h"
 #include "numos/log.h"
 #include "numos/renderer.h"
@@ -54,7 +55,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 296 + 7 * kMaxMoons);  // + cloudMarchHalfAuto, aerialPerspectiveFarLutInterval, hazeLitMediumInterval
+  CHECK(infos.size() == 300 + 7 * kMaxMoons);  // + cloudMarchHalfAuto, aerialPerspectiveFarLutInterval, hazeLitMediumInterval, the 4 sky fog options
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -314,7 +315,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 69);  // + the five half-march variants, the five _interval variants
+  CHECK(passCount() == 71);  // + the five half-march variants, the five _interval variants, the two sky fog passes
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -1088,6 +1089,119 @@ static void testHazeFogLightTable() {
         }
       } else {
         CHECK(gpu.liveTextures("Haze v3 Fog Light Table").empty());
+      }
+    }
+  }
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+}
+
+// The cloud fog shortcut (hazeCloudFogShortcut): a host-side shader option, so NUMOS only says when it is on. Off by
+// default; on under v3 haze, with or without the fog light table; never for legacy haze or a test medium; off again
+// when the setting goes off.
+static void testHazeCloudFogShortcut() {
+  struct Case { const char* what; int hazeMode; bool shortcut, table; int testMedium; bool published; };
+  const Case cases[] = {
+    { "default", 1, false, false, 0, false },
+    { "on", 1, true, false, 0, true },
+    { "on, table", 1, true, true, 0, true },
+    { "test medium", 1, true, false, 1, false },
+    { "legacy", 0, true, false, 0, false },
+    { "off again", 1, false, false, 0, false },
+  };
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  uint32_t frame = 1;
+  for (const Case& c : cases) {
+    Settings s;
+    s.hazeMode = c.hazeMode;
+    s.hazeCloudFogShortcut = c.shortcut;
+    s.hazeFogLightTable = c.table;
+    s.hazeTestMedium = c.testMedium;
+    s.fogVisibilityMeters = 300.0f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 2; ++k, ++frame) {
+      runHazeFrame(gpu, renderer, depth, frame);
+      CHECK(renderer.outputs().hazeCloudFogShortcut == c.published);
+    }
+  }
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+}
+
+// The sky fog LUT (hazeSkyFogLut). Off by default: no pass, nothing published. On under v3: haze_v3_sky_fog_lut once a
+// frame after the far field and the cloud sky-light LUT, with this frame's camera and the args the frame publishes, into
+// an RGBA32F (H / 2 + 2) x 4 H texture (H = hazeSkyFogLutSize, made even), published as FrameOutputs::hazeSkyFogLut; a
+// new size makes a new texture. The check pass follows it while hazeSkyFogLutCheck is on. None for a test medium (or an
+// interior), legacy haze, or several scattering orders without Fog Diffusion (their sun light has more than one phase).
+// Off again: released, no leaks.
+static void testHazeSkyFogLut() {
+  auto count = [](const LifetimeGpu& gpu, size_t from, PassId p) {
+    return uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+  };
+  struct Case { const char* what; int hazeMode; bool lut, check; int size; int testMedium; float diffusion;
+                bool built; };
+  const Case cases[] = {
+    { "default", 1, false, false, 256, 0, 0.95f, false },
+    { "on", 1, true, false, 256, 0, 0.95f, true },
+    { "odd size", 1, true, false, 129, 0, 0.95f, true },
+    { "check", 1, true, true, 64, 0, 0.95f, true },
+    { "no diffusion", 1, true, false, 256, 0, 0.0f, false },
+    { "test medium", 1, true, false, 256, 1, 0.95f, false },
+    { "legacy", 0, true, false, 256, 0, 0.95f, false },
+    { "off again", 1, false, false, 256, 0, 0.95f, false },
+  };
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  uint32_t frame = 1;
+  for (const Case& c : cases) {
+    Settings s;
+    s.hazeMode = c.hazeMode;
+    s.hazeSkyFogLut = c.lut;
+    s.hazeSkyFogLutCheck = c.check;
+    s.hazeSkyFogLutSize = c.size;
+    s.hazeTestMedium = c.testMedium;
+    s.hazeFogDiffusion = c.diffusion;
+    s.fogVisibilityMeters = 300.0f;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 3; ++k, ++frame) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame);
+      const FrameOutputs& o = renderer.outputs();
+      if (k == 0u) {
+        continue;  // the far field's first complete update
+      }
+      const uint32_t luts = count(gpu, before, PassId::haze_v3_sky_fog_lut);
+      CHECK(luts == (c.built ? 1u : 0u));
+      CHECK((o.hazeSkyFogLut != 0) == c.built);
+      CHECK(count(gpu, before, PassId::haze_v3_sky_fog_check) == (c.built && c.check ? 1u : 0u));
+      if (c.built) {
+        const auto lut = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_sky_fog_lut));
+        const auto far = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::aerial_perspective_far));
+        const auto cloudSky = std::find(gpu.passes.begin() + before, gpu.passes.end(),
+                                        uint32_t(PassId::cloud_sky_transmittance_lut));
+        CHECK(far == gpu.passes.end() || far < lut);
+        CHECK(cloudSky == gpu.passes.end() || cloudSky < lut);
+        if (c.check) {
+          const auto check = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_sky_fog_check));
+          CHECK(lut < check);
+        }
+        const std::vector<AtmosphereArgs> bound = gpu.bound<AtmosphereArgs>(PassId::haze_v3_sky_fog_lut,
+                                                                            HAZE_SKY_FOG_ATMOSPHERE_ARGS);
+        CHECK(!bound.empty() && bound.back().apFroxelRange == o.args.apFroxelRange
+              && bound.back().apCameraAltitudeKm == o.args.apCameraAltitudeKm
+              && bound.back().sunDirection.x == o.args.sunDirection.x && bound.back().sunDirection.y == o.args.sunDirection.y);
+        const std::vector<TextureDesc> t = gpu.liveTextures("Haze v3 Sky Fog LUT");
+        CHECK(t.size() == 1u);
+        if (t.size() == 1u) {
+          const uint32_t h = uint32_t(c.size) & ~1u;
+          CHECK(t[0].type == TextureType::Tex2D && t[0].format == Format::RGBA32Float);
+          CHECK(t[0].width == h / 2u + 2u && t[0].height == HAZE_SKY_FOG_LUT_BLOCKS * h);
+        }
+      } else {
+        CHECK(gpu.liveTextures("Haze v3 Sky Fog LUT").empty());
       }
     }
   }
@@ -3547,6 +3661,8 @@ int main(int argc, char** argv) {
   testHazeSkyCellFilter();
   testHazeSunMap();
   testHazeFogLightTable();
+  testHazeCloudFogShortcut();
+  testHazeSkyFogLut();
   testHazeRollNoise();
   testHazeLitMediumInterval();
   testApFarLutInterval();

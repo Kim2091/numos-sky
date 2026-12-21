@@ -305,6 +305,20 @@ struct FrameOutputs {
   // (shaders/numos/host/numos_host.slangh), and the per-pixel lamp glow takes the same wisps. 0, with args.hazeRollNoise
   // 0, when the setting is off; bind any 3D float texture then (nothing reads it).
   GpuHandle hazeRollNoise = 0;
+  // Haze v3 cloud fog shortcut (rtx.atmosphere.hazeCloudFogShortcut): true while the setting is on under v3 haze. A host
+  // then runs the shaders that call numosApplyCloudComposite in a version built with ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT
+  // defined (shaders/numos/host/numos_host.slangh): a cloud far above the fog takes the sky's fog (numosHazeSkyFog), which
+  // the haze composite then reuses, instead of the fog to the cloud worked out again. Without the define (and while
+  // this is false) the cloud composite compiles and runs as before. With the fog light table bound the table form does
+  // this already, so the define changes nothing while the table is on.
+  bool hazeCloudFogShortcut = false;
+  // Haze v3 sky fog LUT (rtx.atmosphere.hazeSkyFogLut; Texture2D, RGBA32F, lib/haze_v3_sky_fog_lut.h): the fog past the
+  // froxel range per direction for this frame's camera, written this frame by computeLuts. Bind it as
+  // AtmosphereHazeSkyFogLut and define ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE in the shaders that call numosEvaluateHaze
+  // / numosApplyHaze or numosApplyCloudComposite (shaders/numos/host/numos_host.slangh), and sky pixels and the fog over
+  // clouds read it instead of the far fog's nodes. 0 when the setting is off or this frame wrote none: bind a 1x1
+  // stand-in then (the readers see its size and work the fog out as before), or run a version without the define.
+  GpuHandle hazeSkyFogLut = 0;
   // The light shaping atlas the haze reads (FrameInputs::lightShapingAtlas, or a 1x1 white stand-in), for
   // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
   GpuHandle hazeShapingAtlas = 0;
