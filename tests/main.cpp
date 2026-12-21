@@ -1090,7 +1090,8 @@ static void testHazeFogLightTable() {
 // The rolling fog's noise volume (hazeRollNoiseTexture). Off by default: no bake, the plain lit medium, nothing published.
 // On: the volume (R8 HAZE_ROLL_NOISE_SIZE^3) is created and baked once, before the first lit medium that reads it, and
 // never again while the setting stays on; every frame's lit medium is the _roll variant (_table_roll with the fog light
-// table) with the volume bound, and the frame publishes it with args.hazeRollNoise 1. Legacy haze or the setting off
+// table) with the volume bound, and the frame publishes it with args.hazeRollNoise 1. Reference mode (the reference
+// march keeps the hashed noise, so both draw the same wisps), legacy haze or the setting off
 // again: released and nothing published; on once more: baked again. No leaks.
 static void testHazeRollNoise() {
   auto count = [](const LifetimeGpu& gpu, size_t from, PassId p) {
@@ -1101,6 +1102,7 @@ static void testHazeRollNoise() {
     { "default", 1, false, false, 0u },
     { "on", 1, true, false, 1u },
     { "on, table", 1, true, true, 0u },
+    { "reference", 2, true, false, 0u },
     { "legacy", 0, true, false, 0u },
     { "on after legacy", 1, true, false, 1u },
     { "off", 1, false, false, 0u },
@@ -1124,7 +1126,7 @@ static void testHazeRollNoise() {
       const size_t before = gpu.passes.size();
       runHazeFrame(gpu, renderer, depth, frame);
       const FrameOutputs& o = renderer.outputs();
-      const bool on = c.noise && c.hazeMode != 0;
+      const bool on = c.noise && c.hazeMode == 1;
       CHECK((o.hazeRollNoise != 0) == on);
       CHECK(o.args.hazeRollNoise == (on ? 1.0f : 0.0f));
       if (c.hazeMode != 0) {

@@ -3506,8 +3506,9 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   // (or 0 from creation, which would skip every slice but the first): no skip then.
   args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels && (sunShadow || localShadow) ? 1u : 0u;
   ensureHazeV3Resources(rec, grid, width, height, reference, args.hazeSunLobe != 0u);
-  // The rolling fog's noise volume (hazeRollNoiseTexture), read by the lit medium's _roll variants.
-  const bool rollNoise = ensureHazeRollNoise(rec, m_settings.hazeRollNoiseTexture);
+  // The rolling fog's noise volume (hazeRollNoiseTexture), read by the lit medium's _roll variants. Not in reference
+  // mode: the reference march keeps the hashed noise, and the two must draw the same wisps to be compared.
+  const bool rollNoise = ensureHazeRollNoise(rec, m_settings.hazeRollNoiseTexture && !reference);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
