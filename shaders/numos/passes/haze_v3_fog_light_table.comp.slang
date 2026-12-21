@@ -51,7 +51,7 @@ HazeSkyRingsSplit hazeFltHemisphere(float tau, float sign, AtmosphereArgs args, 
 [numthreads(64, 1, 1)]
 void main(uint2 id : SV_DispatchThreadID) {
   const AtmosphereArgs args = atmosphereArgs;
-  const uint layers = max(args.hazeFogLightTable, 1u);
+  const uint layers = max(uint(args.hazeFogLightTable), 1u);
   if (id.x >= HAZE_FLT_WIDTH || id.y >= layers) {
     return;
   }

@@ -311,7 +311,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 54);
+  CHECK(passCount() == 55);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -407,14 +407,15 @@ public:
       if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_OUTPUT) {
         litOutput = d.bindings[i].resource;
       }
-      if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_FOG_LIGHT_TABLE) {
+      if (d.pass == uint32_t(PassId::haze_v3_lit_medium_table) && d.bindings[i].slot == HAZE_LIT_FOG_LIGHT_TABLE) {
         litFogLightTable = d.bindings[i].resource;
       }
       const Binding& b = d.bindings[i];
       if (b.kind == BindingKind::ConstantBuffer && b.offset / 256u < constants.size()) {
         const std::vector<char>& c = constants[b.offset / 256u];
         boundConstants[(d.pass << 8) | b.slot].push_back(c);
-        if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && b.slot == HAZE_LIT_ATMOSPHERE_ARGS
+        if ((d.pass == uint32_t(PassId::haze_v3_lit_medium) || d.pass == uint32_t(PassId::haze_v3_lit_medium_table))
+            && b.slot == HAZE_LIT_ATMOSPHERE_ARGS
             && c.size() >= sizeof(AtmosphereArgs)) {
           std::memcpy(&litArgs, c.data(), sizeof(AtmosphereArgs));
         }
@@ -1042,13 +1043,17 @@ static void testHazeFogLightTable() {
       CHECK((o.hazeFogLightTable != 0) == (c.layers != 0u));
       CHECK(count(gpu, before, PassId::haze_v3_fog_light_table_check) == (c.check ? 1u : 0u));
       if (c.hazeMode != 0) {
-        CHECK(count(gpu, before, PassId::haze_v3_lit_medium) == 1u);
+        // The table variant exactly when there is a table; the plain one (no table code) otherwise.
+        CHECK(count(gpu, before, PassId::haze_v3_lit_medium) == (c.layers != 0u ? 0u : 1u));
+        CHECK(count(gpu, before, PassId::haze_v3_lit_medium_table) == (c.layers != 0u ? 1u : 0u));
         CHECK(gpu.litArgs.hazeFogLightTable == c.layers);
-        CHECK((gpu.litFogLightTable == o.hazeFogLightTable) == (c.layers != 0u));
+        if (c.layers != 0u) {
+          CHECK(gpu.litFogLightTable == o.hazeFogLightTable);
+        }
       }
       if (tables != 0u) {
         const auto table = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_fog_light_table));
-        const auto lit = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_lit_medium));
+        const auto lit = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_lit_medium_table));
         const auto skyView = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::cloud_sky_transmittance_lut));
         CHECK(table < lit && (skyView == gpu.passes.end() || skyView < table));
         if (c.check) {

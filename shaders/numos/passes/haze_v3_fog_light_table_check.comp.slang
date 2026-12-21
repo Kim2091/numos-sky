@@ -77,7 +77,7 @@ void hazeFltRecord(uint category, vec3 direct, vec3 tabled) {
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   const AtmosphereArgs args = atmosphereArgs;
-  if (any(id >= uint3(64u, 32u, 16u)) || !hazeV3Active(args) || args.hazeFogLightTable == 0u) {
+  if (any(id >= uint3(64u, 32u, 16u)) || !hazeV3Active(args) || args.hazeFogLightTable == 0.0f) {
     return;
   }
   HazeFogLightTableTexture table;
@@ -94,7 +94,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The lit medium's source, with a rolling-fog column scale while the table has layers.
   {
     const uint hash = (id.x * 73856093u) ^ (id.y * 19349663u) ^ (id.z * 83492791u);
-    const float scale = args.hazeFogLightTable > 1u
+    const float scale = args.hazeFogLightTable > 1.0f
       ? exp2(lerp(HAZE_FLT_SCALE_MIN_LOG2, HAZE_FLT_SCALE_MAX_LOG2, float(hash & 1023u) / 1023.0f)) : 1.0f;
     s_hazeLayerColumnScale = scale;
     const HazeMedium m = hazeMediumAtRel(dirYUp * distanceKm, args);

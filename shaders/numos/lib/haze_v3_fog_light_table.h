@@ -27,7 +27,7 @@
 //   One layer while the rolling fog's patchiness is 0 (the column scale is 1 everywhere); HAZE_FLT_LAYERS_ROLLING
 //   layers, evenly in log2 of the column scale from HAZE_FLT_SCALE_MIN_LOG2 to HAZE_FLT_SCALE_MAX_LOG2 (an odd count, so
 //   a scale of 1 is a layer of its own), otherwise.
-//   AtmosphereArgs::hazeFogLightTable holds the layer count (0: no table this frame).
+//   AtmosphereArgs::hazeFogLightTable holds the layer count as a float (0: no table this frame).
 #define HAZE_FLT_ABOVE 128u
 #define HAZE_FLT_BELOW 128u
 #define HAZE_FLT_WIDTH (HAZE_FLT_ABOVE + HAZE_FLT_BELOW - 1u)

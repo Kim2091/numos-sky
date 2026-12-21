@@ -1472,7 +1472,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeFarSunHalfRays = m_settings.hazeFarSunHalfRays ? 1u : 0u;
     args.hazeSkipHidden = 0u;  // set per dispatch by dispatchHazeV3
     // Fog light table (WP2): its layer count this frame, 0 without one (hazeFogLightTableLayers).
-    args.hazeFogLightTable = hazeFogLightTableLayers(args);
+    args.hazeFogLightTable = float(hazeFogLightTableLayers(args));
     if (args.apHazeMode != 0u) {
       args.aerialPerspectiveMieAnisotropyMax = 1.0f;
       // The height fog stands on the ground level. On the camera's own height less Haze Eye Height instead
@@ -3353,7 +3353,7 @@ void Renderer::Impl::releaseHazeFogLightTable(PassRecorder& rec) {
 void Renderer::Impl::dispatchHazeFogLightTable(PassRecorder& rec) {
   m_hazeFogLightTableValid = false;
   const AtmosphereArgs& args = m_apNearArgs;
-  const uint32_t layers = args.hazeFogLightTable;
+  const uint32_t layers = uint32_t(args.hazeFogLightTable);
   if (layers == 0u || m_apNearFrame != m_inputs.frameIndex || !m_skyViewLut.isValid()
       || !m_cloudSkyTransmittanceLut.isValid()) {
     if (m_hazeFogLightTable.isValid() || m_hazeFltCheckStats.isValid()) {
@@ -3404,7 +3404,7 @@ void Renderer::Impl::dispatchHazeFogLightTableCheck(PassRecorder& rec, const Atm
       std::memcpy(m_hazeFltCheckLast, counts, sizeof(counts));
       ++m_hazeFltCheckResults;
       static const char* const kNames[HAZE_FLT_CHECK_CATEGORIES] = { "source", "fogSource", "farFog", "segment", "groundLevel" };
-      std::string line = format("[Haze fog light table] check layers=", args.hazeFogLightTable);
+      std::string line = format("[Haze fog light table] check layers=", uint32_t(args.hazeFogLightTable));
       for (uint32_t c = 0; c < HAZE_FLT_CHECK_CATEGORIES; ++c) {
         const uint32_t* s = counts + c * HAZE_FLT_CHECK_STRIDE;
         float maxRel = 0.0f;
@@ -3479,7 +3479,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     litArgs.apSceneShadow = sunShadow ? 1u : 0u;
     litArgs.apLocalLightShadows = localShadow ? 1u : 0u;
     litArgs.hazeSkyShadow = skyShadow ? 1u : 0u;
-    litArgs.hazeFogLightTable = m_hazeFogLightTableValid ? litArgs.hazeFogLightTable : 0u;
+    litArgs.hazeFogLightTable = m_hazeFogLightTableValid ? litArgs.hazeFogLightTable : 0.0f;
     rec.bindConstants(HAZE_LIT_ATMOSPHERE_ARGS, &litArgs, sizeof(AtmosphereArgs));
     rec.bindConstants(HAZE_LIT_CAMERA, &m_inputs.camera, sizeof(Camera));
     rec.bindTexture(HAZE_LIT_LINEAR_VIEW_Z, depth);
@@ -3503,9 +3503,12 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
       : apPackedVisibility(args) ? m_apFroxelAux[m_apHistoryIndex] : m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(HAZE_LIT_LOCAL_VISIBILITY, m_apFroxelAux[m_apAuxOutputIndex]);
     rec.bindTexture(HAZE_LIT_HIDDEN_DEPTH, m_apHiddenDepth);
-    // The fog light table where this frame wrote one (any 2D float4 texture otherwise: nothing reads it then).
-    rec.bindTexture(HAZE_LIT_FOG_LIGHT_TABLE, m_hazeFogLightTableValid ? m_hazeFogLightTable : m_skyViewLut);
-    rec.setPass(PassId::haze_v3_lit_medium);
+    // The fog light table where this frame wrote one, read by the _table variant; the plain variant has no table code
+    // and compiles exactly as before the table.
+    if (m_hazeFogLightTableValid) {
+      rec.bindTexture(HAZE_LIT_FOG_LIGHT_TABLE, m_hazeFogLightTable);
+    }
+    rec.setPass(m_hazeFogLightTableValid ? PassId::haze_v3_lit_medium_table : PassId::haze_v3_lit_medium);
     rec.dispatch((grid.x + 7u) / 8u, (grid.y + 7u) / 8u, grid.z);
   }
   rec.barrier();
@@ -5649,7 +5652,7 @@ void Renderer::Impl::publishOutputs() {
   // The fog light table where this frame wrote one; the args say so (hazeFogLightTable is its layer count, 0 without).
   const bool fogLightTable = hazeV3 && m_hazeFogLightTableValid && m_hazeFogLightTable.isValid();
   o.hazeFogLightTable = fogLightTable ? m_hazeFogLightTable.handle : 0;
-  o.args.hazeFogLightTable = fogLightTable ? m_apNearArgs.hazeFogLightTable : 0u;
+  o.args.hazeFogLightTable = fogLightTable ? m_apNearArgs.hazeFogLightTable : 0.0f;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   // 0 under haze v3's packed layout, which has no lighting volume and takes no host injection (the sun's

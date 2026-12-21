@@ -212,10 +212,25 @@ void writePpm(const std::string& path, uint32_t width, uint32_t height, const ui
   }
 }
 
+// The viewer's pass table entry by name (the generated table is sorted by name).
+static const PassInfo& viewerPass(const char* name) {
+  for (const PassInfo& p : kViewerPasses) {
+    if (std::strcmp(p.name, name) == 0) {
+      return p;
+    }
+  }
+  throw std::runtime_error(std::string("viewer pass missing: ") + name);
+}
+
 ViewerPasses registerViewerPasses(vulkan::VulkanGpu& gpu, const std::string& root) {
   ViewerPasses p;
-  p.composite = gpu.registerPass(kViewerPasses[0], readSpirv(root + "/build/viewer_spirv/" + kViewerPasses[0].spirvFile));
-  p.depth = gpu.registerPass(kViewerPasses[1], readSpirv(root + "/build/viewer_spirv/" + kViewerPasses[1].spirvFile));
+  auto reg = [&](const char* name) {
+    const PassInfo& pi = viewerPass(name);
+    return gpu.registerPass(pi, readSpirv(root + "/build/viewer_spirv/" + pi.spirvFile));
+  };
+  p.composite = reg("viewer_composite");
+  p.compositeTable = reg("viewer_composite_table");
+  p.depth = reg("viewer_depth");
   return p;
 }
 
@@ -311,8 +326,9 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   tex(VIEWER_AP_LIGHTS, outs.apLights);
   tex(VIEWER_AP_LIGHT_CLUSTERS, outs.apLightClusters);
   tex(VIEWER_AP_TILE_DEPTH, outs.apTileDepth);
-  // The fog light table where NUMOS wrote one (rtx.atmosphere.hazeFogLightTable); any 2D float4 texture otherwise.
-  tex(VIEWER_FOG_LIGHT_TABLE, outs.hazeFogLightTable != 0 ? outs.hazeFogLightTable : outs.skyViewLut);
+  // The fog light table where NUMOS wrote one (rtx.atmosphere.hazeFogLightTable), for the _table variant.
+  const bool fogLightTable = outs.hazeFogLightTable != 0;
+  tex(VIEWER_FOG_LIGHT_TABLE, outs.hazeFogLightTable);
   tex(VIEWER_AP_SAMPLER, outs.linearClampSampler);
   tex(VIEWER_CLOUD_RENDER, outs.cloudRender);
   tex(VIEWER_CLOUD_DEPTH, outs.cloudDepth);
@@ -324,7 +340,7 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   tex(VIEWER_NIGHT_SKY_MILKY_WAY, outs.nightSkyMilkyWay);
   tex(VIEWER_NIGHT_SKY_STARLIGHT_LOW, outs.nightSkyStarlightLow);
   tex(VIEWER_NIGHT_SKY_MOON, outs.nightSkyMoon);
-  const PassInfo& pi = kViewerPasses[0];
+  const PassInfo& pi = viewerPass(fogLightTable ? "viewer_composite_table" : "viewer_composite");
   std::vector<Binding> b;
   for (uint32_t i = 0; i < pi.bindingCount; ++i) {
     Binding x = bySlot[pi.bindings[i].slot];
@@ -333,7 +349,7 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
     b.push_back(x);
   }
   DispatchDesc d;
-  d.pass = passes.composite;
+  d.pass = fogLightTable ? passes.compositeTable : passes.composite;
   d.bindings = b.data();
   d.bindingCount = uint32_t(b.size());
   d.groupsX = (width + 7) / 8;
