@@ -865,7 +865,8 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
 // binds it as AtmosphereHazeSkyFogLut: numosHazeSkyFog from the near field's end (numosHazeSkyNearDistance) as one
 // lookup per pixel, with the transmittance in closed form and the phases toward the sun per pixel. False (nothing
 // read) when the bound texture is a stand-in (smaller than 3 x 6 texels: the host binds one while NUMOS publishes no
-// LUT); the caller then works the fog out as before.
+// LUT) or for the sliver of directions just under the horizon the LUT leaves out (hazeSkyFogLutCovers); the caller then
+// works the fog out as before.
 #include "numos/lib/haze_v3_sky_fog_lut.slangh"
 
 bool numosHazeSkyFogFromLut(vec3 dirYUp, float startWorld, AtmosphereArgs args, SamplerState apSampler, out vec3 fogS,
@@ -876,12 +877,15 @@ bool numosHazeSkyFogFromLut(vec3 dirYUp, float startWorld, AtmosphereArgs args, 
   AtmosphereHazeSkyFogLut.GetDimensions(width, height);
   fogS = vec3(0.0f);
   fogT = 1.0f;
-  if (width < 3u || height < 6u)
+  if (width < 3u || height < 6u || !hazeSkyFogLutCovers(dirYUp, args))
   {
     return false;
   }
-  fogT = hazeSkyFogTransmittance(dirYUp, startWorld, args);
-  fogS = hazeSkyFogLutRead(AtmosphereHazeSkyFogLut, apSampler, dirYUp, 1.0f - fogT, args);
+  float farT;
+  float levelT;
+  hazeSkyFogTransmittances(dirYUp, startWorld, args, farT, levelT);
+  fogS = hazeSkyFogLutRead(AtmosphereHazeSkyFogLut, apSampler, dirYUp, farT, levelT, args);
+  fogT = farT * levelT;
   return true;
 }
 #endif

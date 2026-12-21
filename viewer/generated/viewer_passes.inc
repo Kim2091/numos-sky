@@ -7,12 +7,12 @@
 #ifdef NUMOS_PASS
 NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0x8c56697fed4fb6c1ull, 8, 8, 1, 0, 0, 29)
 NUMOS_PASS(viewer_composite_cfs, "viewer_composite_cfs.comp.spv", 0x2a39f20e46755a50ull, 8, 8, 1, 0, 29, 29)
-NUMOS_PASS(viewer_composite_cfs_sfl, "viewer_composite_cfs_sfl.comp.spv", 0xa7e6dd049bc43bb6ull, 8, 8, 1, 0, 58, 30)
-NUMOS_PASS(viewer_composite_sfl, "viewer_composite_sfl.comp.spv", 0xc814a1e61addadf8ull, 8, 8, 1, 0, 88, 30)
+NUMOS_PASS(viewer_composite_cfs_sfl, "viewer_composite_cfs_sfl.comp.spv", 0x53070c15f9b8fa96ull, 8, 8, 1, 0, 58, 30)
+NUMOS_PASS(viewer_composite_sfl, "viewer_composite_sfl.comp.spv", 0xfb3753ba1e129b86ull, 8, 8, 1, 0, 88, 30)
 NUMOS_PASS(viewer_composite_table, "viewer_composite_table.comp.spv", 0xa1b0edb8c0f479baull, 8, 8, 1, 0, 118, 30)
 NUMOS_PASS(viewer_composite_table_cfs, "viewer_composite_table_cfs.comp.spv", 0x75f82d27d5f47b1cull, 8, 8, 1, 0, 148, 30)
-NUMOS_PASS(viewer_composite_table_cfs_sfl, "viewer_composite_table_cfs_sfl.comp.spv", 0xf5bc208e1f3760c8ull, 8, 8, 1, 0, 178, 31)
-NUMOS_PASS(viewer_composite_table_sfl, "viewer_composite_table_sfl.comp.spv", 0x4cd919f9533c6667ull, 8, 8, 1, 0, 209, 31)
+NUMOS_PASS(viewer_composite_table_cfs_sfl, "viewer_composite_table_cfs_sfl.comp.spv", 0x9f882f60ea771c01ull, 8, 8, 1, 0, 178, 31)
+NUMOS_PASS(viewer_composite_table_sfl, "viewer_composite_table_sfl.comp.spv", 0x6312f6c2b717aa92ull, 8, 8, 1, 0, 209, 31)
 NUMOS_PASS(viewer_depth, "viewer_depth.comp.spv", 0x90ace3f2bb5759edull, 8, 8, 1, 0, 240, 3)
 #undef NUMOS_PASS
 #endif

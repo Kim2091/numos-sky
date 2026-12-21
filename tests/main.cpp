@@ -1131,7 +1131,7 @@ static void testHazeCloudFogShortcut() {
 
 // The sky fog LUT (hazeSkyFogLut). Off by default: no pass, nothing published. On under v3: haze_v3_sky_fog_lut once a
 // frame after the far field and the cloud sky-light LUT, with this frame's camera and the args the frame publishes, into
-// an RGBA32F (W + 2) x 3 (W / 2) texture (W = hazeSkyFogLutSize, made even), published as FrameOutputs::hazeSkyFogLut; a
+// an RGBA32F (H / 2 + 2) x 4 H texture (H = hazeSkyFogLutSize, made even), published as FrameOutputs::hazeSkyFogLut; a
 // new size makes a new texture. The check pass follows it while hazeSkyFogLutCheck is on. None for a test medium (or an
 // interior), legacy haze, or several scattering orders without Fog Diffusion (their sun light has more than one phase).
 // Off again: released, no leaks.
@@ -1195,9 +1195,9 @@ static void testHazeSkyFogLut() {
         const std::vector<TextureDesc> t = gpu.liveTextures("Haze v3 Sky Fog LUT");
         CHECK(t.size() == 1u);
         if (t.size() == 1u) {
-          const uint32_t w = uint32_t(c.size) & ~1u;
+          const uint32_t h = uint32_t(c.size) & ~1u;
           CHECK(t[0].type == TextureType::Tex2D && t[0].format == Format::RGBA32Float);
-          CHECK(t[0].width == w + 2u && t[0].height == HAZE_SKY_FOG_LUT_BLOCKS * (w / 2u));
+          CHECK(t[0].width == h / 2u + 2u && t[0].height == HAZE_SKY_FOG_LUT_BLOCKS * h);
         }
       } else {
         CHECK(gpu.liveTextures("Haze v3 Sky Fog LUT").empty());

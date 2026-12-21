@@ -12,11 +12,15 @@
 // through the fog column toward the sun: hazeFogSunLight's beam term when the fog diffuses, and hazeFogOctaves' single
 // order otherwise (the LUT is not built for several orders without diffusion, whose phases differ per order).
 
+// The far fog (from the start to the ground level or the end of the fog) and the fog along the ground level apart, each
+// with its own transmittance: numosHazeSkyFog = far + farT x level, its transmittance farT x levelT.
 struct HazeSkyFogSplit {
-  vec3 sun;    // per unit of the phase toward the sun
-  vec3 rest;
-  vec3 level;  // per unit of the level direction's phase (the fog along the ground)
-  float fogT;  // the fog's transmittance, as numosHazeSkyFog's
+  vec3 sun;        // the far fog's part per unit of the phase toward the sun
+  vec3 rest;       // the far fog's rest
+  float farT;      // the far fog's transmittance
+  vec3 level;      // the fog along the ground: the part per unit of the level direction's phase
+  vec3 levelRest;  // the fog along the ground: the rest
+  float levelT;    // its transmittance (1 where the ray does not come down to the ground level)
 };
 
 // hazeFogSourcePerExtinction's terms: returns the rest, `sun` the part per unit of the sun's phase.
@@ -154,22 +158,19 @@ HazeSkyFogSplit hazeSkyFogSplit(vec3 dirYUp, float startWorld, AtmosphereArgs ar
                                 Texture3D<float4> farTransmittance, SamplerState farSampler) {
   HazeSkyFogSplit r;
   r.level = vec3(0.0f);
+  r.levelRest = vec3(0.0f);
+  r.levelT = 1.0f;
   const float groundKm = hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args);
   if (groundKm < kHazeInfiniteKm) {
-    float t;
     r.rest = hazeSkyFogFarSplit(dirYUp, startWorld, numosAirKmToWorld(groundKm, args), args, transmittanceLut, skyViewLut,
                                 cloudSkyLut, lutSampler, cloudShadowMap, cloudSampler, farScatter, farTransmittance, farSampler,
-                                r.sun, t);
-    float groundT;
-    vec3 level;
-    const vec3 groundRest = hazeSkyFogGroundSplit(dirYUp, groundKm, args, transmittanceLut, skyViewLut, cloudSkyLut,
-                                                  lutSampler, farScatter, farTransmittance, farSampler, level, groundT);
-    r.rest += t * groundRest;
-    r.level = t * level;
-    r.fogT = t * groundT;  // numosHazeSkyFog's levelT is hazeGroundLevelFogFar's out
+                                r.sun, r.farT);
+    // numosHazeSkyFog's levelT is hazeGroundLevelFogFar's out
+    r.levelRest = hazeSkyFogGroundSplit(dirYUp, groundKm, args, transmittanceLut, skyViewLut, cloudSkyLut, lutSampler,
+                                        farScatter, farTransmittance, farSampler, r.level, r.levelT);
   } else {
     r.rest = hazeSkyFogFarSplit(dirYUp, startWorld, 1e30f, args, transmittanceLut, skyViewLut, cloudSkyLut, lutSampler,
-                                cloudShadowMap, cloudSampler, farScatter, farTransmittance, farSampler, r.sun, r.fogT);
+                                cloudShadowMap, cloudSampler, farScatter, farTransmittance, farSampler, r.sun, r.farT);
   }
   return r;
 }

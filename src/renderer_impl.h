@@ -455,7 +455,7 @@ struct Renderer::Impl {
   uint32_t m_hazeFltCheckLast[HAZE_FLT_CHECK_COUNT] = {};
   uint32_t m_hazeFltCheckResults = 0u;      // check results read back (tests)
   // Haze v3 sky fog LUT (hazeSkyFogLut, dispatchHazeSkyFogLut). Allocated only while it is used.
-  Texture  m_hazeSkyFogLut;                 // RGBA32F (W + 2) x 3 H
+  Texture  m_hazeSkyFogLut;                 // RGBA32F (H / 2 + 2) x 4 H
   bool     m_hazeSkyFogLutValid = false;    // written this frame (FrameOutputs::hazeSkyFogLut)
   AtmosphereArgs m_hazeSkyFogLutArgs {};    // the args it was written with (published only while o.args match)
   uint32_t m_hazeSkyFogLutDispatches = 0u;  // LUTs written (tests)

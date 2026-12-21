@@ -126,9 +126,12 @@ void main(uint2 id : SV_DispatchThreadID) {
   // The clear sky behind the fog (no sun disc): the pixel's size, with the fog over it.
   const vec3 behind = sampleSkyViewLutAboveHorizon(dirYUp, skyHorizonMu(args), skyViewLut, lutSampler);
   const vec3 pixel = sky + skyT * behind;
-  if (lut) {
-    const float t = hazeSkyFogTransmittance(dirYUp, nearDistance, args);
-    const vec3 fromLut = hazeSkyFogLutRead(skyFogLut, lutSampler, dirYUp, 1.0f - t, args);
+  if (lut && hazeSkyFogLutCovers(dirYUp, args)) {  // the composite works the sliver under the horizon out itself
+    float farT;
+    float levelT;
+    hazeSkyFogTransmittances(dirYUp, nearDistance, args, farT, levelT);
+    const float t = farT * levelT;
+    const vec3 fromLut = hazeSkyFogLutRead(skyFogLut, lutSampler, dirYUp, farT, levelT, args);
     hazeSkyFogRecord(0u, cell, sky, fromLut);
     hazeSkyFogRecordError(1u, cell, pixel, fromLut + t * behind - pixel, all(isfinite(fromLut)));
   }
@@ -157,8 +160,11 @@ void main(uint2 id : SV_DispatchThreadID) {
     hazeSkyFogRecordError(3u, cell, cloudPixel, sky + skyT * behind - cloudPixel, all(isfinite(sky)));
     hazeSkyFogRecordError(4u, cell, vec3(1.0f), vec3(skyT - cloudT), isfinite(skyT));
     if (lut) {
-      const float t = hazeSkyFogTransmittance(dirYUp, rangeDistance, args);
-      const vec3 fromLut = hazeSkyFogLutRead(skyFogLut, lutSampler, dirYUp, 1.0f - t, args);
+      float farT;
+      float levelT;
+      hazeSkyFogTransmittances(dirYUp, rangeDistance, args, farT, levelT);
+      const float t = farT * levelT;
+      const vec3 fromLut = hazeSkyFogLutRead(skyFogLut, lutSampler, dirYUp, farT, levelT, args);
       hazeSkyFogRecordError(5u, cell, cloudPixel, fromLut + t * behind - cloudPixel, all(isfinite(fromLut)));
     }
   }

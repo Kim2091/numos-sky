@@ -3550,10 +3550,11 @@ void Renderer::Impl::dispatchHazeSkyFogLut(PassRecorder& rec) {
     }
     return;
   }
-  const uint32_t azimuths = uint32_t(std::clamp(m_settings.hazeSkyFogLutSize, HAZE_SKY_FOG_LUT_SIZE_MIN,
-                                                HAZE_SKY_FOG_LUT_SIZE_MAX)) & ~1u;
-  const uint32_t width = azimuths + 2u;
-  const uint32_t height = HAZE_SKY_FOG_LUT_BLOCKS * (azimuths / 2u);
+  // hazeSkyFogLutSize elevations (made even: half above the horizon, half below), half as many azimuths.
+  const uint32_t elevations = uint32_t(std::clamp(m_settings.hazeSkyFogLutSize, HAZE_SKY_FOG_LUT_SIZE_MIN,
+                                                  HAZE_SKY_FOG_LUT_SIZE_MAX)) & ~1u;
+  const uint32_t width = elevations / 2u + 2u;
+  const uint32_t height = HAZE_SKY_FOG_LUT_BLOCKS * elevations;
   if (!(m_hazeSkyFogLut.isValid() && m_hazeSkyFogLut.desc.width == width && m_hazeSkyFogLut.desc.height == height)) {
     replaceTexture(rec, m_hazeSkyFogLut, createTexture(rec, "Haze v3 Sky Fog LUT", TextureType::Tex2D,
       Format::RGBA32Float, width, height, 1, 1));
@@ -3575,7 +3576,7 @@ void Renderer::Impl::dispatchHazeSkyFogLut(PassRecorder& rec) {
     rec.bindTexture(HAZE_SKY_FOG_FAR_TRANSMITTANCE, m_apFarTransmittance);
     rec.bindTexture(HAZE_SKY_FOG_OUTPUT, m_hazeSkyFogLut);
     rec.setPass(PassId::haze_v3_sky_fog_lut);
-    rec.dispatch((width + 7u) / 8u, (azimuths / 2u + 7u) / 8u, 1u);
+    rec.dispatch((width + 7u) / 8u, (elevations + 7u) / 8u, 1u);
   }
   m_hazeSkyFogLutValid = true;
   m_hazeSkyFogLutArgs = args;

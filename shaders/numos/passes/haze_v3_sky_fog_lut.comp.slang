@@ -59,18 +59,28 @@ void main(uint2 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= size.y) {
     return;
   }
-  const vec3 dirYUp = hazeSkyFogLutDirection(id, size);
+  const vec3 dirYUp = hazeSkyFogLutDirection(id, size, args);
   const vec3 dirWorld = normalize(atmosphereYUpToWorld(dirYUp, args.isZUp != 0u, args.flipUpAxis != 0u));
   // The camera's axis in world space: view direction (0, 0, +-1) through viewToWorld, as cameraScreenUVToDirection.
   const vec3 axisWorld = normalize(mul(mat3(atmosphereCamera.viewToWorld), vec3(0.0f, 0.0f, 1.0f)));
   const float forwardPerDistance = max(abs(dot(dirWorld, axisWorld)), 1e-6f);
   const float rangeDistance = args.apFroxelRange / forwardPerDistance;
-  const float start = min(rangeDistance, numosAirKmToWorld(hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args), args));
+  // Where the near field reaches the ground level the far fog has no length, and its light per unit of opacity (what
+  // the LUT keeps) would drop to 0 beside directions where it has some, so a read between them would lose half of it.
+  // The texel keeps the limit instead: the far fog over the last 1 % before the ground level. The reader's closed-form
+  // opacity is still 0 there.
+  const float ground = numosAirKmToWorld(hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args), args);
+  const float start = min(rangeDistance, 0.99f * ground);
   const HazeSkyFogSplit s = hazeSkyFogSplit(dirYUp, start, args, transmittanceLut, skyViewLut, cloudSkyLut, lutSampler,
                                             cloudShadowMap, cloudSampler, farScatter, farTransmittance, lutSampler);
-  const float opacity = 1.0f - s.fogT;
-  const float scale = opacity > 1e-7f ? 1.0f / opacity : 0.0f;
-  lutOutput[id] = vec4(s.sun * scale, 1.0f);
-  lutOutput[uint2(id.x, id.y + size.y)] = vec4(s.rest * scale, 1.0f);
-  lutOutput[uint2(id.x, id.y + 2u * size.y)] = vec4(s.level * scale, 1.0f);
+  // Each part over its own opacity: where the near field's end cuts through a thin fog layer the far fog's opacity
+  // changes faster across directions than any LUT resolves, but its light per unit of opacity does not.
+  const float farOpacity = 1.0f - s.farT;
+  const float levelOpacity = 1.0f - s.levelT;
+  const float farScale = farOpacity > 1e-7f ? 1.0f / farOpacity : 0.0f;
+  const float levelScale = levelOpacity > 1e-7f ? 1.0f / levelOpacity : 0.0f;
+  lutOutput[id] = vec4(hazeSkyFogLutEncode(s.sun * farScale), 1.0f);
+  lutOutput[uint2(id.x, id.y + size.y)] = vec4(hazeSkyFogLutEncode(s.rest * farScale), 1.0f);
+  lutOutput[uint2(id.x, id.y + 2u * size.y)] = vec4(hazeSkyFogLutEncode(s.level * levelScale), 1.0f);
+  lutOutput[uint2(id.x, id.y + 3u * size.y)] = vec4(hazeSkyFogLutEncode(s.levelRest * levelScale), 1.0f);
 }
