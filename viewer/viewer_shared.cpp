@@ -338,6 +338,9 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   d.bindingCount = uint32_t(b.size());
   d.groupsX = (width + 7) / 8;
   d.groupsY = (height + 7) / 8;
+  // A zone of its own, so --timings shows the composite (with --haze-composite: the v3 far fog, ground-level fog and
+  // segments per pixel).
+  GpuZone zone(gpu, "Viewer Composite");
   gpu.dispatch(d);
 }
 
