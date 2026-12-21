@@ -185,6 +185,13 @@ wins), not with an explicit rate, not when the ray budget already moved the stri
 Off (the default), Auto's choice is exactly the old one. The half march only adds passes: every existing pass is
 compiled from the same code (`CLOUD_SCREEN_HALF` 0), byte-identical SPIR-V.
 
+Measured in the viewer (RTX 5080, 1280x720 and 960x540 renders, PartlyCloudy, Overcast, Storm, a sunset and a
+ground fog flight; 2026-12-21 cloud-cost notes): the screen pass costs 46-54 % of the full rate's (Overcast at
+1280x720: 3.87 -> 1.80 ms; the quarter march 1.10 ms). No checkerboard, column or row pattern rises above the noise
+in its error, still or moving. A still view converges like the full rate. In motion it differs from the full rate
+by 74-95 % of what the quarter march does: a slightly coarser grain while turning. The viewer has no upscaler, so the
+verdict at DLSS Balanced and Performance is the in-game look's.
+
 **Inside a cloud layer.** While the camera is inside either layer's slab and moving (at least 1 cm
 a frame, as the cloud anchor's speed average sees it), and for 60 frames after, Auto marches at full
 rate (`cloudFullRateInsideCloud`, default on). There every pixel is volumetric and the lag cap keeps
