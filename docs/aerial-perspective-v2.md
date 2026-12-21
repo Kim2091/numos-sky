@@ -452,6 +452,7 @@ One participating medium, evaluated identically by both volumes:
       cell pass keeps the unfiltered cells as its history. It evens out the coarse blotches 12 px cells leave in
       shaded air (the sky visibility debug view under roofs and in doorways). The volume exists only while the
       option and the cells are on. With the option off every pass and the picture are unchanged byte for byte.
+      Viewer, 1920x1080, 12 px / 96 cells (160x90x96), RTX 5080: the filter pass costs 0.029 ms.
     * `hazeSunShadowMap` (0 by default): the sun's visibility from a ray-traced depth map along the sun instead
       of one sun ray per froxel. 1 uses it, 2 only for grids of 2 M froxels or more, 3 compares (the rays decide,
       `[Haze sun map] compare` log lines every 60 frames count where the map disagrees, and debug views 1 and 6
