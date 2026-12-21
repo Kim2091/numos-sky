@@ -365,6 +365,18 @@ One participating medium, evaluated identically by both volumes:
   any segment inside the near range has a closed form (flat-earth: at 20 km the curvature drop is
   31 m, far below a scale height). The composite evaluates the RGB transmittance per pixel, exactly,
   instead of reading a filtered texture.
+  The closed form and its inverse (the distance at which a segment reaches a given optical depth)
+  live in `lib/exponential_column.h`, shared with the unit tests. Until 2026-12-21 the column was
+  `L e^(-h0/H) (1 - e^-a) / a` (`a = mu L / H`) in every case: for a segment going down through more
+  than about 87 scale heights (a camera 2 km above a 23 m fog, 1.3 km above FO4 Clear's 15 m one)
+  `e^(-h0/H)` flushed to 0 and `e^-a` overflowed, so the column came out 0, inf or NaN and the far
+  fog and the fog light table's segments were wrong from high cameras. The column now factors out
+  the density at the segment's denser end: `L e^(-h0/H) (1 - e^-a) / a` going up (unchanged),
+  `L e^(-h1/H) (1 - e^-|a|) / |a|` with `h1 = h0 + mu L` going down, so no exponential is larger than
+  that density. A segment ending more than 60 scale heights inside the profile is capped there (a
+  column of at least `H e^60`, opaque at any extinction). The inverse takes the length at the
+  start's density from logs when that density is under 1e-12. Both are exact for the profile up to
+  float rounding of the inputs (`numos_tests`: `testExponentialColumn` against a double reference).
 * **Formats.** Lighting: RGBA16F (local RGB, sun visibility) + RGBA16F aux (sky visibility, age,
   local-light visibility, and a copy of the sun visibility for the debug view), double-buffered;
   integrated: RGBA16F; the host injection volume: RGBA16F, allocated with the grid. 3.11 M froxels
