@@ -5,8 +5,8 @@
 // NUMOS_PASS_BINDING(slot, set, kind, dim, spirvImageFormat, "shader variable")
 
 #ifdef NUMOS_PASS
-NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0x3b0d8afc85f56d53ull, 64, 1, 1, 0, 0, 8)
-NUMOS_PASS(aerial_perspective_far_interval, "aerial_perspective_far_interval.comp.spv", 0x3747ff3b2ac1894full, 64, 1, 1, 0, 8, 9)
+NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0xbeaeb79f1b2632abull, 64, 1, 1, 0, 0, 8)
+NUMOS_PASS(aerial_perspective_far_interval, "aerial_perspective_far_interval.comp.spv", 0x2cdb5e2b4ee8171bull, 64, 1, 1, 0, 8, 9)
 NUMOS_PASS(aerial_perspective_froxel_filter, "aerial_perspective_froxel_filter.comp.spv", 0x16da031309444bcbull, 8, 8, 1, 0, 17, 5)
 NUMOS_PASS(aerial_perspective_froxel_filter_sky_upsample, "aerial_perspective_froxel_filter_sky_upsample.comp.spv", 0x56b8c48ee8b897c9ull, 8, 8, 1, 0, 22, 7)
 NUMOS_PASS(aerial_perspective_froxel_integrate, "aerial_perspective_froxel_integrate.comp.spv", 0xb443528f5866b243ull, 8, 8, 1, 0, 29, 12)
@@ -55,7 +55,7 @@ NUMOS_PASS(ground_probe, "ground_probe.comp.spv", 0x64f8eb63e7cb3c5eull, 64, 1, 
 NUMOS_PASS(haze_v3_far_sun, "haze_v3_far_sun.comp.spv", 0xbcef2c52da4a254aull, 8, 8, 1, 0, 510, 6)
 NUMOS_PASS(haze_v3_far_sun_interval, "haze_v3_far_sun_interval.comp.spv", 0x2d0af3f2876d4e47ull, 8, 8, 1, 0, 516, 7)
 NUMOS_PASS(haze_v3_fog_light_table, "haze_v3_fog_light_table.comp.spv", 0x816f11b0fe73daa9ull, 64, 1, 1, 0, 523, 5)
-NUMOS_PASS(haze_v3_fog_light_table_check, "haze_v3_fog_light_table_check.comp.spv", 0x169fc33f9ed2532cull, 8, 8, 1, 0, 528, 11)
+NUMOS_PASS(haze_v3_fog_light_table_check, "haze_v3_fog_light_table_check.comp.spv", 0x3abf4fdda9327a2eull, 8, 8, 1, 0, 528, 11)
 NUMOS_PASS(haze_v3_integrate, "haze_v3_integrate.comp.spv", 0xd8786212e77be807ull, 8, 8, 1, 0, 539, 5)
 NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0x257c8d4678868addull, 8, 8, 1, 0, 544, 19)
 NUMOS_PASS(haze_v3_lit_medium_interval, "haze_v3_lit_medium_interval.comp.spv", 0x4dd88b1e46e4cf85ull, 8, 8, 1, 0, 563, 24)

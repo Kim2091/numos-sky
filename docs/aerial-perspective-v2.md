@@ -795,6 +795,22 @@ ray has a closed form and its in-scatter, lit by the sun and Psi_ms at the fog b
 `J * (1 - T)`; it is evaluated per lookup. That keeps sky pixels fogged out to the horizon without
 the LUT having to know what the sky behind it contains.
 
+Under haze v3 the two alpha channels hold the cloud shadow for that fog instead: per slice, the shadow's mean
+over the fog **from the slice's near edge on**, weighted as the fog's beam (transmittance alpha) and its
+diffused light (scatter alpha) weigh it. The last slice stands for all the fog past it too. `hazeFarFog`
+needs the mean over each half of its stretch and takes it from two of these (`hazeFarCloudFrom`,
+`hazeFarCloudSpan`): the difference of their sums over the difference of their weights. Inside a slice sum and
+weight move between the slice's edges together, in proportion to the fog's weight. The first slice's texel is the
+mean over the whole ray, which the ground-level fog reads (`hazeFarCloudRayMean`).
+
+Until 2026-12-21 the channels held the mean from the camera **up to** the slice. The far fog begins behind the
+near field's, so in dense fog its stretch weighed e^-t of the fog before it, and the difference of two such means
+was mostly 16-bit rounding and interpolation error, scaled up by that ratio. The near field's fog hid it in
+the picture (1 8-bit step at most from the ground), but the far fog's own value was noise: the same fog
+evaluated to two end distances with no fog between them differed by up to 159 % of the pixel (Fog, sun 15
+degrees, camera at 2 m; now 0.005 %). Seen from above the fog, what remains is the LUT's grid (128 x 64
+directions, ~15 % distance steps), which draws cloud shadows on the fog soft and in steps.
+
 ### 4.4 Composite rule
 
 For a pixel at distance t along view direction v, with (S_n, T_n) the near volume at min(t, R),

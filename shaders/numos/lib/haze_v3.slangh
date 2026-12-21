@@ -2171,10 +2171,12 @@ float hazeFogInvertColumn(float tau, float y0, float mu, float lengthKm, Atmosph
 // The cloud shadow over a far ray's fog. The sun and sky at a node change slowly along the ray and two nodes
 // integrate them, but the cloud shadow does not: taken at the node alone it turns a cloud's shadow into a
 // hard silhouette over half the ray. The far LUT's pass (aerial_perspective_far) already reads the cloud
-// shadow at every step of every direction, so in v3 it also keeps the shadow's running mean over the fog
-// from the camera, twice: as the diffused light weighs the fog, by the opacity the eye sees (e^-t dt in the
-// ray's fog optical depth t), and as the beam does. hazeFarFog takes each node's half of the ray from two
-// running means (hazeFarCloudSpan).
+// shadow at every step of every direction, so in v3 it also keeps the shadow's mean over the fog from each
+// slice on, twice: as the diffused light weighs the fog, by the opacity the eye sees (e^-t dt
+// in the ray's fog optical depth t), and as the beam does. hazeFarFog takes the mean over each node's half of
+// its stretch from two of them (hazeFarCloudFrom, hazeFarCloudSpan).
+// From the slice on, not from the camera: the light of a stretch behind dense fog is e^-t of the light before it, so
+// a difference of two means from the camera leaves only the LUT's 16-bit rounding of it.
 // The beam's strength along the ray is exp(-columnScale x the fog column toward the sun). In the exponential
 // fog that column falls linearly with t, by mu / sunY per unit, so the beam weighs the fog by e^(-rate t) dt
 // with rate = 1 - columnScale mu / sunY: a climbing ray's beam comes mostly from its far, high end.
@@ -2189,43 +2191,71 @@ float hazeFarBeamRate(vec3 dirYUp, AtmosphereArgs args) {
   return 1.0f - (sunY > 1e-3f ? clamp(columnScale * dirYUp.y / sunY, -20.0f, 20.0f) : 0.0f);
 }
 
-// The weight of the fog from the camera to fog optical depth tau: the integral of e^(-rate t) dt.
+// The weight of a stretch of fog of optical depth tau, against the fog at its start: the integral of e^(-rate t) dt.
 // x: the beam's (hazeFarBeamRate), y: the diffused light's (rate 1, the fog's opacity).
+static const float kHazeFarCloudExponentMax = 40.0f;  // two of these factors multiplied stay within a float
 vec2 hazeFarCloudShare(float beamRate, float tau) {
   const vec2 rate = vec2(beamRate, 1.0f);
   const vec2 x = rate * tau;
   const vec2 series = tau * (1.0f - x * (0.5f - x * (1.0f / 6.0f)));
-  const vec2 closed = (1.0f - exp(-clamp(x, vec2(-60.0f), vec2(60.0f)))) / vec2(abs(rate.x) > 1e-6f ? rate.x : 1.0f, 1.0f);
+  const vec2 closed = (1.0f - exp(-clamp(x, vec2(-kHazeFarCloudExponentMax), vec2(kHazeFarCloudExponentMax))))
+                    / vec2(abs(rate.x) > 1e-6f ? rate.x : 1.0f, 1.0f);
   return vec2(abs(x.x) < 1e-2f ? series.x : closed.x, abs(x.y) < 1e-2f ? series.y : closed.y);
 }
 
-// The far LUT's running means of the cloud shadow over the fog from the camera to distanceKm
-// (x: the beam's, y: the diffused light's), at hazeEvalFar's coordinates.
-vec2 hazeEvalFarCloud(vec3 dirYUp, float distanceKm, AtmosphereArgs args, Texture3D<float4> farScatter,
-                      Texture3D<float4> farTransmittance, SamplerState lutSampler) {
-  const float n = float(args.apFarSlices);
-  const float km = max(distanceKm, 0.0f);
-  const float w = apFarKmToSlice(km, args) * n;
-  float z = 0.5f / n;  // inside the first slice: its mean
-  if (w >= 1.0f) {
-    const float j = min(floor(w) - 1.0f, n - 2.0f);
-    const float km0 = apFarSliceToKm((j + 1.0f) / n, args);
-    const float km1 = apFarSliceToKm((j + 2.0f) / n, args);
-    z = (j + 0.5f + saturate((km - km0) / max(km1 - km0, 1e-9f))) / n;
-  }
-  const vec3 uvw = vec3(apFarDirectionToUv(dirYUp, args), z);
+// The far LUT's mean cloud shadow over the fog of a whole ray from the camera (x: the beam's, y: the diffused
+// light's): the first slice's texel.
+vec2 hazeFarCloudRayMean(vec3 dirYUp, AtmosphereArgs args, Texture3D<float4> farScatter, Texture3D<float4> farTransmittance,
+                         SamplerState lutSampler) {
+  const vec3 uvw = vec3(apFarDirectionToUv(dirYUp, args), 0.5f / float(args.apFarSlices));
   return saturate(vec2(apSampleFarWrapped(farTransmittance, lutSampler, uvw).a,
                        apSampleFarWrapped(farScatter, lutSampler, uvw).a));
 }
 
-// The mean cloud shadow over the stretch of fog between two points of a ray, from the running means
-// (mean0, mean1) and weights (share0, share1) at its ends. Where the stretch weighs next to nothing
-// beside the fog before it the difference is lost in the LUT's 16 bits, and so is its light: it takes the
-// running mean.
-vec2 hazeFarCloudSpan(vec2 mean0, vec2 share0, vec2 mean1, vec2 share1) {
-  const vec2 span = share1 - share0;
-  const vec2 mean = saturate((mean1 * share1 - mean0 * share0) / max(span, vec2(1e-30f)));
-  return vec2(span.x > 1e-4f * share1.x ? mean.x : mean1.x, span.y > 1e-4f * share1.y ? mean.y : mean1.y);
+// The cloud shadow over a ray's fog from distanceKm on, as a sum and its weight: xy the shadow summed
+// over the fog's weight (x: the beam's, y: the diffused light's), zw that weight, both against the fog at the optical
+// depth tauRef from the camera. tau: the depth at distanceKm; tauEnd: at kHazeInfiniteKm.
+// Texel j holds the mean (sum / weight) from the near edge of slice j on; the last slice stands for all the fog past it
+// too (a camera far above the fog, looking just under the horizon, meets it past the LUT's end). Inside a slice the sum
+// and the weight move between the edges' together, in proportion to the fog's weight, so the difference of two of them
+// is always a mean of the shadow the LUT read.
+vec4 hazeFarCloudFrom(vec3 dirYUp, float distanceKm, float tau, float tauRef, float tauEnd, float beamRate,
+                      AtmosphereArgs args, Texture3D<float4> farScatter, Texture3D<float4> farTransmittance,
+                      SamplerState lutSampler) {
+  const float n = float(args.apFarSlices);
+  const float w = apFarKmToSlice(max(distanceKm, 0.0f), args) * n;
+  const float j = clamp(floor(w), 0.0f, n - 1.0f);
+  const float tau0 = hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, apFarSliceToKm(j / n, args), args);
+  const float tau1 = j < n - 1.0f
+                   ? hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, apFarSliceToKm((j + 1.0f) / n, args), args) : tauEnd;
+  const vec2 uv = apFarDirectionToUv(dirYUp, args);
+  const vec3 uvw0 = vec3(uv, (j + 0.5f) / n);
+  const vec3 uvw1 = vec3(uv, (min(j + 1.0f, n - 1.0f) + 0.5f) / n);
+  const vec2 mean0 = saturate(vec2(apSampleFarWrapped(farTransmittance, lutSampler, uvw0).a,
+                                   apSampleFarWrapped(farScatter, lutSampler, uvw0).a));
+  const vec2 mean1 = saturate(vec2(apSampleFarWrapped(farTransmittance, lutSampler, uvw1).a,
+                                   apSampleFarWrapped(farScatter, lutSampler, uvw1).a));
+  // Against the fog at the slice's near edge, then against the fog at tauRef.
+  const vec2 rate = vec2(beamRate, 1.0f);
+  const vec2 limit = vec2(kHazeFarCloudExponentMax);
+  const vec2 slice = hazeFarCloudShare(beamRate, tau1 - tau0);
+  // Never quite 0, so that a point with no fog past it still has a mean.
+  const vec2 rest = max(exp(-clamp(rate * (tau1 - tau0), -limit, limit))
+                        * hazeFarCloudShare(beamRate, max(tauEnd - tau1, 0.0f)), vec2(1e-15f));
+  const vec2 sum1 = mean1 * rest;
+  const vec2 sum0 = clamp(mean0 * (slice + rest), sum1, sum1 + slice);  // the slice's own mean is a shadow, 0 to 1
+  const vec2 f = saturate(hazeFarCloudShare(beamRate, clamp(tau - tau0, 0.0f, tau1 - tau0)) / max(slice, vec2(1e-30f)));
+  const vec2 scale = exp(-clamp(rate * (tau0 - tauRef), -limit, limit));
+  return vec4(lerp(sum0, sum1, f) * scale, (rest + slice * (1.0f - f)) * scale);
+}
+
+// The mean cloud shadow over the stretch of fog between two points of a ray, from hazeFarCloudFrom at both. A stretch
+// that weighs under 1e-4 of the fog from its near end on lights that little of it: it takes the mean from there on.
+vec2 hazeFarCloudSpan(vec4 from0, vec4 from1) {
+  const vec2 span = from0.zw - from1.zw;
+  const vec2 mean = saturate((from0.xy - from1.xy) / max(span, vec2(1e-30f)));
+  const vec2 onward = saturate(from0.xy / max(from0.zw, vec2(1e-30f)));
+  return vec2(span.x > 1e-4f * from0.z ? mean.x : onward.x, span.y > 1e-4f * from0.w ? mean.y : onward.y);
 }
 
 // Fog in-scatter over [startWorld, endWorld] along a Y-up ray from the camera, and its transmittance.
@@ -2251,18 +2281,21 @@ vec3 hazeFarFogWith<T : IHazeFogLightTable>(T table, vec3 dirYUp, float startWor
   // Only a live cloud shadow map varies along the ray; without one the hook returns the same mean everywhere.
   const bool cloudVaries = args.cloudVoxelShadowsEnable != 0u && args.cloudShadowLive != 0u
                         && args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u && args.apFarSlices != 0u;
-  // The running means and weights at the ends of the two nodes' halves of the opacity.
-  vec2 edgeMean[3];
-  vec2 edgeShare[3];
+  // The cloud shadow's sums and weights from the ends of the two nodes' halves of the opacity on.
+  vec4 edgeFrom[3];
   if (cloudVaries) {
     const float tauStart = hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, startKm, args);
+    const float tauEnd = hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, kHazeInfiniteKm, args);
     const float beamRate = hazeFarBeamRate(dirYUp, args);
     [unroll]
     for (uint e = 0u; e < 3u; ++e) {
-      const float t = e == 2u ? min(tau, 80.0f) : -log(max(1.0f - opacity * 0.5f * float(e), 1e-30f));
+      const float t = e == 2u ? tau : -log(max(1.0f - opacity * 0.5f * float(e), 1e-30f));
       const float s = e == 0u ? 0.0f : (e == 2u ? lengthKm : hazeFogInvertColumn(t, y0, dirYUp.y, lengthKm, args));
-      edgeMean[e] = hazeEvalFarCloud(dirYUp, startKm + s, args, farScatter, farTransmittance, farSampler);
-      edgeShare[e] = hazeFarCloudShare(beamRate, tauStart + t);
+      edgeFrom[e] = vec4(0.0f);  // a sky ray's far end: no fog past it
+      if (e < 2u || startKm + lengthKm < 0.999f * kHazeInfiniteKm) {
+        edgeFrom[e] = hazeFarCloudFrom(dirYUp, startKm + s, tauStart + t, tauStart, tauEnd, beamRate, args, farScatter,
+                                       farTransmittance, farSampler);
+      }
     }
   }
   vec3 sum = vec3(0.0f);
@@ -2276,8 +2309,7 @@ vec3 hazeFarFogWith<T : IHazeFogLightTable>(T table, vec3 dirYUp, float startWor
     vec2 cloudT;
     if (cloudVaries) {
       const bool first = i == 0u;
-      cloudT = hazeFarCloudSpan(first ? edgeMean[0] : edgeMean[1], first ? edgeShare[0] : edgeShare[1],
-                                first ? edgeMean[1] : edgeMean[2], first ? edgeShare[1] : edgeShare[2]);
+      cloudT = hazeFarCloudSpan(first ? edgeFrom[0] : edgeFrom[1], first ? edgeFrom[1] : edgeFrom[2]);
     } else {
       const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(km, args);
       cloudT = vec2(apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler));
@@ -2309,18 +2341,21 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
   // Only a live cloud shadow map varies along the ray; without one the hook returns the same mean everywhere.
   const bool cloudVaries = args.cloudVoxelShadowsEnable != 0u && args.cloudShadowLive != 0u
                         && args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u && args.apFarSlices != 0u;
-  // The running means and weights at the ends of the two nodes' halves of the opacity.
-  vec2 edgeMean[3];
-  vec2 edgeShare[3];
+  // The cloud shadow's sums and weights from the ends of the two nodes' halves of the opacity on.
+  vec4 edgeFrom[3];
   if (cloudVaries) {
     const float tauStart = hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, startKm, args);
+    const float tauEnd = hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, kHazeInfiniteKm, args);
     const float beamRate = hazeFarBeamRate(dirYUp, args);
     [unroll]
     for (uint e = 0u; e < 3u; ++e) {
-      const float t = e == 2u ? min(tau, 80.0f) : -log(max(1.0f - opacity * 0.5f * float(e), 1e-30f));
+      const float t = e == 2u ? tau : -log(max(1.0f - opacity * 0.5f * float(e), 1e-30f));
       const float s = e == 0u ? 0.0f : (e == 2u ? lengthKm : hazeFogInvertColumn(t, y0, dirYUp.y, lengthKm, args));
-      edgeMean[e] = hazeEvalFarCloud(dirYUp, startKm + s, args, farScatter, farTransmittance, farSampler);
-      edgeShare[e] = hazeFarCloudShare(beamRate, tauStart + t);
+      edgeFrom[e] = vec4(0.0f);  // a sky ray's far end: no fog past it
+      if (e < 2u || startKm + lengthKm < 0.999f * kHazeInfiniteKm) {
+        edgeFrom[e] = hazeFarCloudFrom(dirYUp, startKm + s, tauStart + t, tauStart, tauEnd, beamRate, args, farScatter,
+                                       farTransmittance, farSampler);
+      }
     }
   }
   vec3 sum = vec3(0.0f);
@@ -2334,8 +2369,7 @@ vec3 hazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs ar
     vec2 cloudT;
     if (cloudVaries) {
       const bool first = i == 0u;
-      cloudT = hazeFarCloudSpan(first ? edgeMean[0] : edgeMean[1], first ? edgeShare[0] : edgeShare[1],
-                                first ? edgeMean[1] : edgeMean[2], first ? edgeShare[1] : edgeShare[2]);
+      cloudT = hazeFarCloudSpan(first ? edgeFrom[0] : edgeFrom[1], first ? edgeFrom[1] : edgeFrom[2]);
     } else {
       const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(km, args);
       cloudT = vec2(apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler));
@@ -2539,7 +2573,7 @@ vec3 hazeGroundLevelFog(vec3 originRel, vec3 dirYUp, vec2 cloudT, AtmosphereArgs
 }
 
 // hazeGroundLevelFog for a camera ray. The cloud shadow is the far LUT's mean over the fog of the level ray
-// at the same azimuth (hazeEvalFarCloud), which is what the horizon's own fog takes just above (hazeFarFog),
+// at the same azimuth (hazeFarCloudRayMean), which is what the horizon's own fog takes just above (hazeFarFog),
 // so a cloud's shadow does not end at the horizon. It fades to its mean over 8 azimuths as the sun's share
 // does, or each cloud's shadow on the horizon would hang down as a streak. Without a live cloud shadow map it
 // is the clouds' mean.
@@ -2551,15 +2585,14 @@ vec3 hazeGroundLevelFogFarWith<T : IHazeFogLightTable>(T table, vec3 dirYUp, flo
   const bool cloudVaries = args.cloudVoxelShadowsEnable != 0u && args.cloudShadowLive != 0u && args.apFarSlices != 0u;
   vec2 cloudT = vec2(apCloudShadowMean(args));
   if (cloudVaries) {
-    cloudT = hazeEvalFarCloud(hazeLevelDirection(dirYUp), kHazeInfiniteKm, args, farScatter, farTransmittance, farSampler);
+    cloudT = hazeFarCloudRayMean(hazeLevelDirection(dirYUp), args, farScatter, farTransmittance, farSampler);
     const float fade = hazeLevelFade(dirYUp);
     if (fade > 0.0f) {
       static const uint kTaps = 8u;
       vec2 mean = vec2(0.0f);
       for (uint i = 0u; i < kTaps; ++i) {
         const float phi = 2.0f * kPi * (float(i) + 0.5f) / float(kTaps);
-        mean += hazeEvalFarCloud(vec3(cos(phi), 0.0f, sin(phi)), kHazeInfiniteKm, args, farScatter, farTransmittance,
-                                 farSampler);
+        mean += hazeFarCloudRayMean(vec3(cos(phi), 0.0f, sin(phi)), args, farScatter, farTransmittance, farSampler);
       }
       cloudT = lerp(cloudT, mean / float(kTaps), fade);
     }
@@ -2575,15 +2608,14 @@ vec3 hazeGroundLevelFogFar(vec3 dirYUp, float groundKm, AtmosphereArgs args, Tex
   const bool cloudVaries = args.cloudVoxelShadowsEnable != 0u && args.cloudShadowLive != 0u && args.apFarSlices != 0u;
   vec2 cloudT = vec2(apCloudShadowMean(args));
   if (cloudVaries) {
-    cloudT = hazeEvalFarCloud(hazeLevelDirection(dirYUp), kHazeInfiniteKm, args, farScatter, farTransmittance, farSampler);
+    cloudT = hazeFarCloudRayMean(hazeLevelDirection(dirYUp), args, farScatter, farTransmittance, farSampler);
     const float fade = hazeLevelFade(dirYUp);
     if (fade > 0.0f) {
       static const uint kTaps = 8u;
       vec2 mean = vec2(0.0f);
       for (uint i = 0u; i < kTaps; ++i) {
         const float phi = 2.0f * kPi * (float(i) + 0.5f) / float(kTaps);
-        mean += hazeEvalFarCloud(vec3(cos(phi), 0.0f, sin(phi)), kHazeInfiniteKm, args, farScatter, farTransmittance,
-                                 farSampler);
+        mean += hazeFarCloudRayMean(vec3(cos(phi), 0.0f, sin(phi)), args, farScatter, farTransmittance, farSampler);
       }
       cloudT = lerp(cloudT, mean / float(kTaps), fade);
     }
