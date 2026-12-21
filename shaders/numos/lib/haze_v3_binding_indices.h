@@ -58,6 +58,14 @@
 #define HAZE_SKY_VIS_HISTORY_TILE_DEPTH      9
 #define HAZE_SKY_VIS_PARAMS                  10
 
+// haze_v3_sky_cell_filter: an edge-aware 3x3 tent over the sky visibility cells, between haze_v3_sky_visibility and
+// the upsample (rtx.atmosphere.hazeSkyVisibilityCellFilter).
+#define HAZE_SKY_FILTER_ATMOSPHERE_ARGS      0
+#define HAZE_SKY_FILTER_INPUT                1
+#define HAZE_SKY_FILTER_TILE_DEPTH           2
+#define HAZE_SKY_FILTER_OUTPUT               3
+#define HAZE_SKY_FILTER_PARAMS               4
+
 // haze_v3_sun_map: the sun shadow map's depths along the sun (rtx.atmosphere.hazeSunShadowMap; lib/haze_v3_sun_map.h),
 // one interleave phase of the map being built per frame.
 #define HAZE_SUN_MAP_ARGS                    0

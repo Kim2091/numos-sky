@@ -443,6 +443,15 @@ One participating medium, evaluated identically by both volumes:
       trilinear taps cover about the same. Above 16 px a cell straddling an edge-on wall mixes indoor and
       outdoor air over a wider band (check doorways and windows before using it). Rays: at 1080p, 4 px / 256
       slices, 16.6 M sky rays a frame become about 0.7 M with 12 px / 96 slices.
+    * `hazeSkyVisibilityCellFilter` (off by default; 2026-12-21): with the sky on cells, `haze_v3_sky_cell_filter`
+      runs after `haze_v3_sky_visibility` and before the upsample: a 1 2 1 x 1 2 1 tent over the 3x3 cells of the
+      same slice into its own RG16F volume of the cells' size ("Haze v3 Sky Visibility Filtered"), which the
+      upsample then reads in place of the cells. The rule is the upsample's: a neighbour cell whose column's deepest
+      surface (cell tile depth R) lies in front of this cell's centre depth is left out (all neighbours are kept
+      with `aerialPerspectiveEdgeAwareFilter` off); the cell itself is always kept, and its age (G) is copied. The
+      cell pass keeps the unfiltered cells as its history. It evens out the coarse blotches 12 px cells leave in
+      shaded air (the sky visibility debug view under roofs and in doorways). The volume exists only while the
+      option and the cells are on. With the option off every pass and the picture are unchanged byte for byte.
     * `hazeSunShadowMap` (0 by default): the sun's visibility from a ray-traced depth map along the sun instead
       of one sun ray per froxel. 1 uses it, 2 only for grids of 2 M froxels or more, 3 compares (the rays decide,
       `[Haze sun map] compare` log lines every 60 frames count where the map disagrees, and debug views 1 and 6

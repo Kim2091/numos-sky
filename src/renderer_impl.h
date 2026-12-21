@@ -242,6 +242,7 @@ struct Renderer::Impl {
   // Haze v3 sky visibility on its own cell grid (WP4 4b): the grid (false when hazeSkyVisibilityCellPixels and
   // hazeSkyVisibilitySlices are both 0), and its tile depth + sky pass.
   bool hazeSkyGrid(const ApGrid& grid, ApGrid& cells) const;
+  void dispatchHazeSkyCellFilter(PassRecorder& rec, const AtmosphereArgs& cellArgs, const ApGrid& cells);
   void dispatchHazeSkyVisibility(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& cells, GpuHandle depth,
                                  const float surfaceArgs[4]);
   // Haze v3 sun shadow map (WP4 4a, hazeSunShadowMap): whether this frame uses it (mode, grid size, sun above the
@@ -402,6 +403,10 @@ struct Renderer::Impl {
   uint32_t m_hazeSkyIndex = 0u;    // the pair holding the latest result
   bool     m_hazeSkyHistoryValid = false;
   uint32_t m_hazeSkyLastFrame = UINT32_MAX - 1u;
+  // hazeSkyVisibilityCellFilter: this frame's cells after the edge-aware 3x3 tent (haze_v3_sky_cell_filter), read by
+  // the upsample in their place. RG16F, the cells' size; allocated only while the option and the cells are on.
+  Texture  m_hazeSkyFiltered;
+  bool     m_hazeSkyFilteredValid = false;
   // This frame's cells were traced: the froxel filter upsamples them into aux R.
   bool     m_hazeSkyUpsample = false;
   // Last frame's choice of sky grid: switching it resets the froxel history (aux R is stale under the cells).
