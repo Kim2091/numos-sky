@@ -24,7 +24,9 @@ layout(binding = VIEWER_NIGHT_SKY_STARS)         StructuredBuffer<float4> NightS
 layout(binding = VIEWER_NIGHT_SKY_MILKY_WAY)     StructuredBuffer<uint> NightSkyMilkyWay;
 layout(binding = VIEWER_NIGHT_SKY_STARLIGHT_LOW) Texture2D<float4> NightSkyStarlightLow;
 layout(binding = VIEWER_NIGHT_SKY_MOON)          Texture2D<float4> NightSkyMoon;
+layout(binding = VIEWER_FOG_LIGHT_TABLE)         Texture2D<float4> AtmosphereFogLightTable;
 #define ATMOSPHERE_AVAILABLE
+#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE
 #define ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE
 #define NIGHT_SKY_AVAILABLE
 

@@ -311,6 +311,8 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   tex(VIEWER_AP_LIGHTS, outs.apLights);
   tex(VIEWER_AP_LIGHT_CLUSTERS, outs.apLightClusters);
   tex(VIEWER_AP_TILE_DEPTH, outs.apTileDepth);
+  // The fog light table where NUMOS wrote one (rtx.atmosphere.hazeFogLightTable); any 2D float4 texture otherwise.
+  tex(VIEWER_FOG_LIGHT_TABLE, outs.hazeFogLightTable != 0 ? outs.hazeFogLightTable : outs.skyViewLut);
   tex(VIEWER_AP_SAMPLER, outs.linearClampSampler);
   tex(VIEWER_CLOUD_RENDER, outs.cloudRender);
   tex(VIEWER_CLOUD_DEPTH, outs.cloudDepth);

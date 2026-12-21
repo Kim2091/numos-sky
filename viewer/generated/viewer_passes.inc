@@ -5,8 +5,8 @@
 // NUMOS_PASS_BINDING(slot, set, kind, dim, spirvImageFormat, "shader variable")
 
 #ifdef NUMOS_PASS
-NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0x152853951abe681bull, 8, 8, 1, 0, 0, 29)
-NUMOS_PASS(viewer_depth, "viewer_depth.comp.spv", 0x90ace3f2bb5759edull, 8, 8, 1, 0, 29, 3)
+NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0x64fd64f05854f955ull, 8, 8, 1, 0, 0, 30)
+NUMOS_PASS(viewer_depth, "viewer_depth.comp.spv", 0x90ace3f2bb5759edull, 8, 8, 1, 0, 30, 3)
 #undef NUMOS_PASS
 #endif
 
@@ -40,6 +40,7 @@ NUMOS_PASS_BINDING(27, 0, SampledTexture, Tex3D, 0, "apFroxelAux")
 NUMOS_PASS_BINDING(28, 0, StructuredBuffer, None, 0, "apLights")
 NUMOS_PASS_BINDING(29, 0, StructuredBuffer, None, 0, "apLightClusters")
 NUMOS_PASS_BINDING(30, 0, SampledTexture, Tex2D, 0, "apTileDepth")
+NUMOS_PASS_BINDING(31, 0, SampledTexture, Tex2D, 0, "AtmosphereFogLightTable")
 NUMOS_PASS_BINDING(0, 0, ConstantBuffer, None, 0, "viewer")
 NUMOS_PASS_BINDING(1, 0, ConstantBuffer, None, 0, "camera")
 NUMOS_PASS_BINDING(2, 0, StorageTexture, Tex2D, 3, "linearViewZ")
