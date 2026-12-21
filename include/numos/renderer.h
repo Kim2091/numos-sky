@@ -299,6 +299,12 @@ struct FrameOutputs {
   // (shaders/numos/host/numos_host.slangh), and they read it instead of the full model. 0, with args.hazeFogLightTable
   // 0, when the setting is off or this frame wrote none; bind any 2D float4 texture then (nothing reads it).
   GpuHandle hazeFogLightTable = 0;
+  // Haze v3 rolling fog noise volume (rtx.atmosphere.hazeRollNoiseTexture; Texture3D, R8 unorm, lib/haze_v3_roll_noise.h):
+  // the rolling fog's noise, baked once, which this frame's lit medium read instead of the hashed noise. Bind it as
+  // AtmosphereHazeRollNoise and define ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE in the shaders that call numosApplyHaze
+  // (shaders/numos/host/numos_host.slangh), and the per-pixel lamp glow takes the same wisps. 0, with args.hazeRollNoise
+  // 0, when the setting is off; bind any 3D float texture then (nothing reads it).
+  GpuHandle hazeRollNoise = 0;
   // The light shaping atlas the haze reads (FrameInputs::lightShapingAtlas, or a 1x1 white stand-in), for
   // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
   GpuHandle hazeShapingAtlas = 0;

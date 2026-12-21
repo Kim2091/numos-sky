@@ -195,6 +195,8 @@ NUMOS_SETTING(bool, hazeFogLightTableCheck, false, "rtx.atmosphere.hazeFogLightT
   "For testing v3 haze with Fog Light Table on: compares the looked-up fog light with the full calculation at a fixed set of points around the camera every frame and writes the largest differences to the log.")
 NUMOS_SETTING(bool, hazeRollSkipThinFog, false, "rtx.atmosphere.hazeRollSkipThinFog", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "v3 haze: rolling fog. Skips the rolling fog's noise in near-field froxels where the fog is so thin that its wisps could only change the haze by less than the haze volumes can store. Saves a little GPU time in thin haze. The haze can change by a rounding step there, so it is off by default.")
+NUMOS_SETTING(bool, hazeRollNoiseTexture, false, "rtx.atmosphere.hazeRollNoiseTexture", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "v3 haze: rolling fog. Draws the rolling fog's wisps and banks from a small noise pattern made once at the start (16 MB of video memory) instead of working the noise out again for every spot of the near haze every frame. Faster with rolling fog on. The wisps look the same, but they are not the same wisps: they repeat every 32 times the Rolling Fog Feature Size (192 m at 6 m).")
 NUMOS_SETTING(float, hazeRollPatchiness, 0.0f, "rtx.atmosphere.hazeRollPatchiness", 0.0f, 1.0f, 0,
   "v3 haze: rolling fog. How far the fog breaks into banks with clear air between them, and how much the banks' tops rise and fall. At 1 the gaps are clear and the banks twice as dense, so the fog's mean density at the ground stays the same while the view inside a bank is half the fog's visibility. The banks are eight times the wisps' size.")
 NUMOS_SETTING(float, hazeRollFeatureMeters, 0.0f, "rtx.atmosphere.hazeRollFeatureMeters", 0.0f, NUMOS_NO_MAX, 0,

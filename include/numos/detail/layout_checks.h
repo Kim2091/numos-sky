@@ -198,7 +198,7 @@ static_assert(offsetof(AtmosphereArgs, apDebugRadianceScale) == 1428, "Atmospher
 static_assert(offsetof(AtmosphereArgs, apSkyHistoryWeightMin) == 1432, "AtmosphereArgs::apSkyHistoryWeightMin offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apSkyFilterRadius) == 1436, "AtmosphereArgs::apSkyFilterRadius offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, nightSkyIlluminance) == 1440, "AtmosphereArgs::nightSkyIlluminance offset differs from the shader");
-static_assert(offsetof(AtmosphereArgs, padNightSky0) == 1452, "AtmosphereArgs::padNightSky0 offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, hazeRollNoise) == 1452, "AtmosphereArgs::hazeRollNoise offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apLocalLightTileMaxCount) == 1456, "AtmosphereArgs::apLocalLightTileMaxCount offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, apUpsampleDepthTolerance) == 1460, "AtmosphereArgs::apUpsampleDepthTolerance offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudTemporalInCloudMinFrames) == 1464, "AtmosphereArgs::cloudTemporalInCloudMinFrames offset differs from the shader");

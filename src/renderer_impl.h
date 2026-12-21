@@ -23,6 +23,7 @@
 #include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/haze_v3_sun_map.h"
 #include "numos/lib/haze_v3_fog_light_table.h"
+#include "numos/lib/haze_v3_roll_noise.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -258,6 +259,10 @@ struct Renderer::Impl {
   void dispatchHazeFogLightTable(PassRecorder& rec);
   void releaseHazeFogLightTable(PassRecorder& rec);
   void dispatchHazeFogLightTableCheck(PassRecorder& rec, const AtmosphereArgs& args);
+  // Haze v3 rolling fog noise volume (hazeRollNoiseTexture): created and baked once while wanted, released otherwise;
+  // true when the lit medium reads it this frame.
+  bool ensureHazeRollNoise(PassRecorder& rec, bool wanted);
+  void releaseHazeRollNoise(PassRecorder& rec);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
@@ -439,6 +444,11 @@ struct Renderer::Impl {
   bool     m_hazeFltCheckPending[3] = {};
   uint32_t m_hazeFltCheckLast[HAZE_FLT_CHECK_COUNT] = {};
   uint32_t m_hazeFltCheckResults = 0u;      // check results read back (tests)
+  // Haze v3 rolling fog noise volume (hazeRollNoiseTexture, ensureHazeRollNoise). Allocated only while the setting is on.
+  Texture  m_hazeRollNoise;                  // R8 HAZE_ROLL_NOISE_SIZE^3 (lib/haze_v3_roll_noise.h)
+  bool     m_hazeRollNoiseUsed = false;      // the lit medium read it on m_hazeRollNoiseFrame (FrameOutputs::hazeRollNoise)
+  uint32_t m_hazeRollNoiseFrame = 0u;
+  uint32_t m_hazeRollNoiseBakes = 0u;        // volumes baked (tests)
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;

@@ -37,6 +37,14 @@
 //   Texture2D<float4>    AtmosphereFogLightTable;             // FrameOutputs::hazeFogLightTable (any texture while 0:
 //                                                             // args.hazeFogLightTable is 0 then and nothing reads it)
 //
+// The v3 haze's rolling fog noise volume (rtx.atmosphere.hazeRollNoiseTexture) one more, declared with
+// `#define ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE` (needs ATMOSPHERE_AVAILABLE and AtmosphereCloudNoise3DSampler, a linear
+// repeating sampler; without it the lamp glow takes the rolling fog from the hashed noise, which has the same look but
+// not the same wisps as the lit medium while the setting is on):
+//
+//   Texture3D<float>     AtmosphereHazeRollNoise;             // FrameOutputs::hazeRollNoise (any 3D texture while 0:
+//                                                             // args.hazeRollNoise is 0 then and nothing reads it)
+//
 // plus the frame's AtmosphereArgs (FrameOutputs::args) as a constant buffer, passed to every
 // helper as `args`. The composite helpers below take their resources as parameters instead.
 //
@@ -95,6 +103,14 @@
 #include "numos/lib/atmosphere_common.slangh"
 #include "numos/lib/atmosphere_sky.slangh"
 #include "numos/lib/aerial_perspective_lights.slangh"
+// The rolling fog's noise volume (rtx.atmosphere.hazeRollNoiseTexture) where the host binds it: the per-pixel lamp glow
+// (numosApplyHaze) then takes the rolling fog from the volume while args.hazeRollNoise is set, as the lit medium does.
+// Without the binding it keeps the hashed noise and compiles exactly as before.
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE)
+#define HAZE_ROLL_NOISE_SELECT
+#define HAZE_ROLL_NOISE_VOLUME AtmosphereHazeRollNoise
+#define HAZE_ROLL_NOISE_SAMPLER AtmosphereCloudNoise3DSampler
+#endif
 #include "numos/lib/haze_v3.slangh"
 #include "numos/lib/haze_v3_lights.slangh"
 

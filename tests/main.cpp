@@ -25,6 +25,7 @@
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/haze_v3_sun_map.h"
 #include "numos/lib/haze_v3_fog_light_table.h"
+#include "numos/lib/haze_v3_roll_noise.h"
 #include "numos/log.h"
 #include "numos/renderer.h"
 #include "numos/seed.h"
@@ -51,7 +52,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 291 + 7 * kMaxMoons);
+  CHECK(infos.size() == 292 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -311,7 +312,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 55);
+  CHECK(passCount() == 58);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -334,6 +335,7 @@ public:
   GpuHandle litLocalVisibility = 0;  // what the last haze_v3_lit_medium bound at HAZE_LIT_LOCAL_VISIBILITY
   GpuHandle litOutput = 0;           // ... at HAZE_LIT_OUTPUT
   GpuHandle litFogLightTable = 0;    // ... at HAZE_LIT_FOG_LIGHT_TABLE
+  GpuHandle litRollNoise = 0;        // ... at HAZE_LIT_ROLL_NOISE (the _roll variants)
   std::unordered_map<GpuHandle, TextureDesc> textures;  // every texture's description
   AtmosphereArgs litArgs {};         // the atmosphere args the last haze_v3_lit_medium bound
   uint32_t filterArgs[8] = {};       // the args the last aerial_perspective_froxel_filter bound
@@ -407,14 +409,20 @@ public:
       if (d.pass == uint32_t(PassId::haze_v3_lit_medium) && d.bindings[i].slot == HAZE_LIT_OUTPUT) {
         litOutput = d.bindings[i].resource;
       }
-      if (d.pass == uint32_t(PassId::haze_v3_lit_medium_table) && d.bindings[i].slot == HAZE_LIT_FOG_LIGHT_TABLE) {
+      if ((d.pass == uint32_t(PassId::haze_v3_lit_medium_table) || d.pass == uint32_t(PassId::haze_v3_lit_medium_table_roll))
+          && d.bindings[i].slot == HAZE_LIT_FOG_LIGHT_TABLE) {
         litFogLightTable = d.bindings[i].resource;
+      }
+      if ((d.pass == uint32_t(PassId::haze_v3_lit_medium_roll) || d.pass == uint32_t(PassId::haze_v3_lit_medium_table_roll))
+          && d.bindings[i].slot == HAZE_LIT_ROLL_NOISE) {
+        litRollNoise = d.bindings[i].resource;
       }
       const Binding& b = d.bindings[i];
       if (b.kind == BindingKind::ConstantBuffer && b.offset / 256u < constants.size()) {
         const std::vector<char>& c = constants[b.offset / 256u];
         boundConstants[(d.pass << 8) | b.slot].push_back(c);
-        if ((d.pass == uint32_t(PassId::haze_v3_lit_medium) || d.pass == uint32_t(PassId::haze_v3_lit_medium_table))
+        if ((d.pass == uint32_t(PassId::haze_v3_lit_medium) || d.pass == uint32_t(PassId::haze_v3_lit_medium_table)
+             || d.pass == uint32_t(PassId::haze_v3_lit_medium_roll) || d.pass == uint32_t(PassId::haze_v3_lit_medium_table_roll))
             && b.slot == HAZE_LIT_ATMOSPHERE_ARGS
             && c.size() >= sizeof(AtmosphereArgs)) {
           std::memcpy(&litArgs, c.data(), sizeof(AtmosphereArgs));
@@ -1077,6 +1085,79 @@ static void testHazeFogLightTable() {
   }
   renderer.releaseGpuResources(gpu);
   CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+}
+
+// The rolling fog's noise volume (hazeRollNoiseTexture). Off by default: no bake, the plain lit medium, nothing published.
+// On: the volume (R8 HAZE_ROLL_NOISE_SIZE^3) is created and baked once, before the first lit medium that reads it, and
+// never again while the setting stays on; every frame's lit medium is the _roll variant (_table_roll with the fog light
+// table) with the volume bound, and the frame publishes it with args.hazeRollNoise 1. Reference mode (the reference
+// march keeps the hashed noise, so both draw the same wisps), legacy haze or the setting off
+// again: released and nothing published; on once more: baked again. No leaks.
+static void testHazeRollNoise() {
+  auto count = [](const LifetimeGpu& gpu, size_t from, PassId p) {
+    return uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+  };
+  struct Case { const char* what; int hazeMode; bool noise, table; uint32_t bakes; };
+  const Case cases[] = {
+    { "default", 1, false, false, 0u },
+    { "on", 1, true, false, 1u },
+    { "on, table", 1, true, true, 0u },
+    { "reference", 2, true, false, 0u },
+    { "legacy", 0, true, false, 0u },
+    { "on after legacy", 1, true, false, 1u },
+    { "off", 1, false, false, 0u },
+    { "on again", 1, true, false, 1u },
+  };
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  uint32_t frame = 1;
+  for (const Case& c : cases) {
+    Settings s;
+    s.hazeMode = c.hazeMode;
+    s.hazeRollNoiseTexture = c.noise;
+    s.hazeFogLightTable = c.table;
+    s.hazeRollTurbulence = 1.0f;
+    s.hazeRollFeatureMeters = 6.0f;
+    s.fogVisibilityMeters = 300.0f;
+    renderer.setSettings(s);
+    const size_t first = gpu.passes.size();
+    for (uint32_t k = 0; k < 3; ++k, ++frame) {
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame);
+      const FrameOutputs& o = renderer.outputs();
+      const bool on = c.noise && c.hazeMode == 1;
+      CHECK((o.hazeRollNoise != 0) == on);
+      CHECK(o.args.hazeRollNoise == (on ? 1.0f : 0.0f));
+      if (c.hazeMode != 0) {
+        CHECK(count(gpu, before, PassId::haze_v3_lit_medium) == (!on && !c.table ? 1u : 0u));
+        CHECK(count(gpu, before, PassId::haze_v3_lit_medium_table) == (!on && c.table ? 1u : 0u));
+        CHECK(count(gpu, before, PassId::haze_v3_lit_medium_roll) == (on && !c.table ? 1u : 0u));
+        CHECK(count(gpu, before, PassId::haze_v3_lit_medium_table_roll) == (on && c.table ? 1u : 0u));
+        if (on) {
+          CHECK(gpu.litRollNoise == o.hazeRollNoise);
+        }
+      }
+      if (count(gpu, before, PassId::haze_v3_roll_noise_bake) != 0u) {
+        const auto bake = std::find(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::haze_v3_roll_noise_bake));
+        const auto lit = std::find(gpu.passes.begin() + before, gpu.passes.end(),
+                                   uint32_t(c.table ? PassId::haze_v3_lit_medium_table_roll : PassId::haze_v3_lit_medium_roll));
+        CHECK(bake < lit);
+      }
+      const std::vector<TextureDesc> t = gpu.liveTextures("Haze v3 Rolling Fog Noise");
+      CHECK(t.size() == (on ? 1u : 0u));
+      if (t.size() == 1u) {
+        CHECK(t[0].type == TextureType::Tex3D && t[0].format == Format::R8Unorm);
+        CHECK(t[0].width == HAZE_ROLL_NOISE_SIZE && t[0].height == HAZE_ROLL_NOISE_SIZE && t[0].depth == HAZE_ROLL_NOISE_SIZE);
+      }
+    }
+    // One bake when the volume comes into being, none while it lives.
+    CHECK(count(gpu, first, PassId::haze_v3_roll_noise_bake) == c.bakes);
+  }
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  CHECK(HAZE_ROLL_NOISE_SIZE == HAZE_ROLL_NOISE_PERIOD_CELLS * HAZE_ROLL_NOISE_TEXELS_PER_CELL);
+  CHECK(HAZE_ROLL_PERIOD_CELLS % HAZE_ROLL_NOISE_PERIOD_CELLS == 0u);
 }
 
 // hazeFarSunInterval (WP4 4c). At 1 (default) the far-sun pass is today's haze_v3_far_sun and the interval variant
@@ -2903,6 +2984,7 @@ int main(int argc, char** argv) {
   testHazeSkyCells();
   testHazeSunMap();
   testHazeFogLightTable();
+  testHazeRollNoise();
   testHazeLocalShadow();
   testHazePackedLayout();
   testFroxelGridOptions();

@@ -32,6 +32,10 @@
 // The fog light table (rtx.atmosphere.hazeFogLightTable; lib/haze_v3_fog_light_table.h), read while
 // AtmosphereArgs::hazeFogLightTable is set.
 #define HAZE_LIT_FOG_LIGHT_TABLE         20
+// The rolling fog's noise volume (rtx.atmosphere.hazeRollNoiseTexture; lib/haze_v3_roll_noise.h) and its linear,
+// repeating sampler, _roll variants only.
+#define HAZE_LIT_ROLL_NOISE              21
+#define HAZE_LIT_ROLL_NOISE_SAMPLER      22
 
 // haze_v3_far_sun: the sun's visibility of the air past the froxel range, per froxel column.
 #define HAZE_FAR_SUN_ATMOSPHERE_ARGS         0

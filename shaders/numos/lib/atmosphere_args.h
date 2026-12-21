@@ -392,7 +392,10 @@ struct AtmosphereArgs {
   // x radianceScale: the reference sun, the default sunIlluminance x sunIntensity, whatever the sun's
   // settings, so the night sky keeps its physical light.
   vec3 nightSkyIlluminance;
-  float padNightSky0;
+  // Haze v3 rolling fog noise volume (rtx.atmosphere.hazeRollNoiseTexture; lib/haze_v3_roll_noise.h): 1 while NUMOS
+  // published the volume this frame (FrameOutputs::hazeRollNoise), 0 otherwise. A float, the old pad's type, so the
+  // passes that do not read it compile as before. Host shaders that bind the volume read the rolling fog from it.
+  float hazeRollNoise;
 
   // Lights one screen tile's glow list may hold (rtx.atmosphere.aerialPerspectiveLocalLightTileMaxCount,
   // clamped to AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE by the cull pass).
