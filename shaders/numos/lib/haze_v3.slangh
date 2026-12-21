@@ -1426,7 +1426,8 @@ float hazeFogLightTableColumn(float fogAltitudeKm, AtmosphereArgs args) {
     return acos(clamp(1.0f - 2.0f * p, -1.0f, 1.0f)) * (1.0f / kPi) * float(HAZE_FLT_ABOVE - 1u);
   }
   const float below = apFogExtinctionAt(0.0f, args) * -fogAltitudeKm;
-  return float(HAZE_FLT_ABOVE - 1u) + min(below / HAZE_FLT_BELOW_MAX_TAU, 1.0f) * float(HAZE_FLT_BELOW - 1u);
+  const float u = log(1.0f + below * (1.0f / HAZE_FLT_BELOW_TAU0)) / log(1.0f + HAZE_FLT_BELOW_MAX_TAU / HAZE_FLT_BELOW_TAU0);
+  return float(HAZE_FLT_ABOVE - 1u) + min(u, 1.0f) * float(HAZE_FLT_BELOW - 1u);
 }
 
 // The fog height a column of the table stands for (the inverse of hazeFogLightTableColumn).
@@ -1438,9 +1439,21 @@ float hazeFogLightTableHeight(uint column, AtmosphereArgs args) {
     const float c0 = max(-args.fogBaseAltitudeKm, -30.0f * H);
     return max(args.fogBaseAltitudeKm + c0 - H * log(max(p, 1e-30f)), 0.0f);
   }
-  const float below = float(column - (HAZE_FLT_ABOVE - 1u)) / float(HAZE_FLT_BELOW - 1u) * HAZE_FLT_BELOW_MAX_TAU;
+  const float u = float(column - (HAZE_FLT_ABOVE - 1u)) / float(HAZE_FLT_BELOW - 1u);
+  const float below = HAZE_FLT_BELOW_TAU0 * (exp(u * log(1.0f + HAZE_FLT_BELOW_MAX_TAU / HAZE_FLT_BELOW_TAU0)) - 1.0f);
   const float ground = apFogExtinctionAt(0.0f, args);
   return ground > 0.0f ? -below / ground : 0.0f;
+}
+
+// The rate per unit of fog column above a point at which the diffused light from the top (hazeSkyDiffuseResponse's
+// top part, hazeSunDiffuse) falls deep in the fog: the two-stream's eigenvalue (hazeTwoStream's lambda) on the delta-
+// scaled column. The table stores those rows over exp(-rate x column) (haze_v3_fog_light_table).
+float hazeFogLightTableDiffuseRate(AtmosphereArgs args) {
+  const HazeFogLayer l = hazeFogLayerAt(0.0f, args);
+  const float w = min(l.omegaScaled, 0.99999f);
+  const float g1 = (7.0f - w * (4.0f + 3.0f * l.gScaled)) * 0.25f;
+  const float g2 = -(1.0f - w * (4.0f - 3.0f * l.gScaled)) * 0.25f;
+  return l.scale * sqrt(max(g1 * g1 - g2 * g2, 1e-12f));
 }
 
 // The rolling fog's column scale of a layer.
@@ -1505,6 +1518,28 @@ bool hazeFogLightFromTable<T : IHazeFogLightTable>(T table, HazeMedium m, vec3 s
     r4 = lerp(r4, hazeFogLightTableRow(table, next + 4u, x0, fx), fl);
     r5 = lerp(r5, hazeFogLightTableRow(table, next + 5u, x0, fx), fl);
   }
+  // The sky light through the fog above and below is stored over exp(-tau) of its column (rows 0-2); the point's own
+  // columns put it back. The light falls about as exp(-tau), steeply in a thick rolling bank, and interpolated as it
+  // was it read up to several times too bright there. The column down is the ground's column less the one above:
+  // apExponentialColumn's straight-down form overflows past ~87 scale heights.
+  const bool fog = args.fogExtinctionPerKm > 0.0f && args.hazeInterior == 0u;
+  const float s = layers > 1u ? layerScale : 1.0f;
+  const float columnUp = fog ? hazeFogColumn(m.fogAltitudeKm, 1.0f, kHazeInfiniteKm, args) : 0.0f;
+  const float columnDown = fog && m.fogAltitudeKm > 0.0f
+    ? max(hazeFogColumn(0.0f, 1.0f, kHazeInfiniteKm, args) - columnUp, 0.0f) : 0.0f;
+  const float keepUp = exp(-min(s * columnUp, 80.0f));
+  const float keepDown = exp(-min(s * columnDown, 80.0f));
+  r0.rgb *= keepUp;
+  r1.rgb *= keepUp;
+  r2 *= keepDown;
+  if (hazeFogDiffuses(args)) {
+    const float keepDiffuse = exp(-min(hazeFogLightTableDiffuseRate(args) * s * columnUp, 80.0f));
+    r3.xy *= keepDiffuse;
+    r4.xy *= keepDiffuse;
+  }
+  // The ground's bounce is stored as its log (haze_v3_fog_light_table).
+  r4.w = exp(r4.w);
+  r5.x = exp(r5.x);
   // The clouds' share and the deck's keep at the point's own altitude (hazeSkyRings).
   const float share = hazeCloudSkyShare(m.altitudeKm, args);
   const float deck = cloudDeckSkyKeepAt(m.altitudeKm, args);

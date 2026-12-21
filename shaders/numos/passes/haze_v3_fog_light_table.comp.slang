@@ -139,6 +139,22 @@ void main(uint2 id : SV_DispatchThreadID) {
   r4.w = bounce.x;
   r5.x = bounce.y;
 
+  // Rows 0-2's sky light over exp(-tau) of its column (hazeFogLightFromTable puts the point's own back): smooth in the
+  // column where the light itself falls steeply.
+  const float keepUp = exp(min(tauUp, 80.0f));
+  const float keepDown = exp(min(tauDown, 80.0f));
+  r0.rgb *= keepUp;
+  r1.rgb *= keepUp;
+  r2 *= keepDown;
+  // The diffused light from the top over exp(-rate x column above) (hazeFogLightTableDiffuseRate).
+  const float keepDiffuse = exp(min(hazeFogLightTableDiffuseRate(args) * tauUp, 80.0f));
+  r3.xy *= keepDiffuse;
+  r4.xy *= keepDiffuse;
+  // The ground's bounce as its log (read back with exp): below the ground level it falls as the diffuse light through
+  // the whole column above, at a rate of its own.
+  r4.w = log(max(r4.w, 1e-30f));
+  r5.x = log(max(r5.x, 1e-30f));
+
   const uint row = 1u + id.y * HAZE_FLT_ROWS;
   tableOutput[int2(id.x, row + 0u)] = r0;
   tableOutput[int2(id.x, row + 1u)] = r1;
