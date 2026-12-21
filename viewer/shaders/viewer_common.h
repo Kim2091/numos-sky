@@ -73,3 +73,4 @@ NUMOS_SHARED_END
 #define VIEWER_AP_LIGHT_CLUSTERS          29
 #define VIEWER_AP_TILE_DEPTH              30
 #define VIEWER_FOG_LIGHT_TABLE            31
+#define VIEWER_HAZE_SKY_FOG_LUT           32

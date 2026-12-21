@@ -23,6 +23,7 @@
 #include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/haze_v3_sun_map.h"
 #include "numos/lib/haze_v3_fog_light_table.h"
+#include "numos/lib/haze_v3_sky_fog_lut.h"
 #include "numos/lib/haze_v3_roll_noise.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
@@ -260,6 +261,10 @@ struct Renderer::Impl {
   void dispatchHazeFogLightTable(PassRecorder& rec);
   void releaseHazeFogLightTable(PassRecorder& rec);
   void dispatchHazeFogLightTableCheck(PassRecorder& rec, const AtmosphereArgs& args);
+  bool hazeSkyFogLutWanted(const AtmosphereArgs& args) const;
+  void dispatchHazeSkyFogLut(PassRecorder& rec);
+  void releaseHazeSkyFogLut(PassRecorder& rec);
+  void dispatchHazeSkyFogCheck(PassRecorder& rec, const AtmosphereArgs& args);
   // Haze v3 rolling fog noise volume (hazeRollNoiseTexture): created and baked once while wanted, released otherwise;
   // true when the lit medium reads it this frame.
   bool ensureHazeRollNoise(PassRecorder& rec, bool wanted);
@@ -449,6 +454,17 @@ struct Renderer::Impl {
   bool     m_hazeFltCheckPending[3] = {};
   uint32_t m_hazeFltCheckLast[HAZE_FLT_CHECK_COUNT] = {};
   uint32_t m_hazeFltCheckResults = 0u;      // check results read back (tests)
+  // Haze v3 sky fog LUT (hazeSkyFogLut, dispatchHazeSkyFogLut). Allocated only while it is used.
+  Texture  m_hazeSkyFogLut;                 // RGBA32F (W + 2) x 3 H
+  bool     m_hazeSkyFogLutValid = false;    // written this frame (FrameOutputs::hazeSkyFogLut)
+  AtmosphereArgs m_hazeSkyFogLutArgs {};    // the args it was written with (published only while o.args match)
+  uint32_t m_hazeSkyFogLutDispatches = 0u;  // LUTs written (tests)
+  bool     m_hazeSkyFogLutMismatchLogged = false;
+  // The check (hazeSkyFogLutCheck): counters, their readbacks, the last result.
+  Buffer   m_hazeSkyFogCheckStats;
+  Buffer   m_hazeSkyFogCheckReadback[3];
+  bool     m_hazeSkyFogCheckPending[3] = {};
+  uint32_t m_hazeSkyFogCheckResults = 0u;   // check results read back (tests)
   // Haze v3 rolling fog noise volume (hazeRollNoiseTexture, ensureHazeRollNoise). Allocated only while the setting is on.
   Texture  m_hazeRollNoise;                  // R8 HAZE_ROLL_NOISE_SIZE^3 (lib/haze_v3_roll_noise.h)
   bool     m_hazeRollNoiseUsed = false;      // the lit medium read it on m_hazeRollNoiseFrame (FrameOutputs::hazeRollNoise)

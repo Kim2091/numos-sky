@@ -860,6 +860,32 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
   return s_numosHazeSkyFog.rgb;
 }
 
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE)
+// The sky fog LUT (rtx.atmosphere.hazeSkyFogLut; FrameOutputs::hazeSkyFogLut, lib/haze_v3_sky_fog_lut.h), where the host
+// binds it as AtmosphereHazeSkyFogLut: numosHazeSkyFog from the near field's end (numosHazeSkyNearDistance) as one
+// lookup per pixel, with the transmittance in closed form and the phases toward the sun per pixel. False (nothing
+// read) when the bound texture is a stand-in (smaller than 3 x 6 texels: the host binds one while NUMOS publishes no
+// LUT); the caller then works the fog out as before.
+#include "numos/lib/haze_v3_sky_fog_lut.slangh"
+
+bool numosHazeSkyFogFromLut(vec3 dirYUp, float startWorld, AtmosphereArgs args, SamplerState apSampler, out vec3 fogS,
+                            out float fogT)
+{
+  uint width;
+  uint height;
+  AtmosphereHazeSkyFogLut.GetDimensions(width, height);
+  fogS = vec3(0.0f);
+  fogT = 1.0f;
+  if (width < 3u || height < 6u)
+  {
+    return false;
+  }
+  fogT = hazeSkyFogTransmittance(dirYUp, startWorld, args);
+  fogS = hazeSkyFogLutRead(AtmosphereHazeSkyFogLut, apSampler, dirYUp, 1.0f - fogT, args);
+  return true;
+}
+#endif
+
 #if defined(ATMOSPHERE_AVAILABLE) && (defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE) || defined(ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT))
 // With the fog light table on (numosHazeFogCloud's table form), or in a host shader built with
 // ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT (rtx.atmosphere.hazeCloudFogShortcut, FrameOutputs::hazeCloudFogShortcut;
@@ -921,6 +947,11 @@ vec3 numosHazeFogCloud(Camera camera, AtmosphereArgs args, Texture3D<float4> apF
   }
   else
   {
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE)
+    // The LUT holds the fog from the near field's end, which is the range unless the ray meets the ground level first.
+    if (!(numosHazeSkyNearDistance(dirYUp, rangeDistance, args) >= rangeDistance
+          && numosHazeSkyFogFromLut(dirYUp, rangeDistance, args, apSampler, fogS, fogT)))
+#endif
     fogS = numosHazeSkyFog(dirYUp, rangeDistance, args, apFarScatter, apFarTransmittance, apSampler, fogT);
   }
   vec3 farTRange;
@@ -1103,6 +1134,9 @@ NumosAirComposite numosEvaluateHazeWith<D : IHazeColumnDepth>(
   }
   else
   {
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE)
+    if (!numosHazeSkyFogFromLut(dirYUp, nearDistance, args, apSampler, c.fogS, c.fogT))
+#endif
     c.fogS = numosHazeSkyFog(dirYUp, nearDistance, args, apFarScatter, apFarTransmittance, apSampler, c.fogT);
   }
   if (!primaryMiss)

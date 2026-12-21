@@ -9,6 +9,18 @@
 //!variant viewer_composite_table_cfs.comp
 //!>       VIEWER_FOG_LIGHT_TABLE_ON
 //!>       VIEWER_CLOUD_FOG_SHORTCUT_ON
+//!variant viewer_composite_sfl.comp
+//!>       VIEWER_SKY_FOG_LUT_ON
+//!variant viewer_composite_table_sfl.comp
+//!>       VIEWER_FOG_LIGHT_TABLE_ON
+//!>       VIEWER_SKY_FOG_LUT_ON
+//!variant viewer_composite_cfs_sfl.comp
+//!>       VIEWER_CLOUD_FOG_SHORTCUT_ON
+//!>       VIEWER_SKY_FOG_LUT_ON
+//!variant viewer_composite_table_cfs_sfl.comp
+//!>       VIEWER_FOG_LIGHT_TABLE_ON
+//!>       VIEWER_CLOUD_FOG_SHORTCUT_ON
+//!>       VIEWER_SKY_FOG_LUT_ON
 //!end-variants
 
 // NUMOS viewer composite: what a host's lighting + composite would do with NUMOS outputs, reduced to
@@ -44,6 +56,11 @@ layout(binding = VIEWER_FOG_LIGHT_TABLE)         Texture2D<float4> AtmosphereFog
 // says so (FrameOutputs::hazeCloudFogShortcut).
 #ifdef VIEWER_CLOUD_FOG_SHORTCUT_ON
 #define ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT
+#endif
+// The sky fog LUT (rtx.atmosphere.hazeSkyFogLut) in the _sfl variants, which the viewer runs while NUMOS publishes one.
+#ifdef VIEWER_SKY_FOG_LUT_ON
+layout(binding = VIEWER_HAZE_SKY_FOG_LUT)        Texture2D<float4> AtmosphereHazeSkyFogLut;
+#define ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE
 #endif
 #define ATMOSPHERE_AVAILABLE
 #define ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE

@@ -1,0 +1,175 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Haze v3 sky fog LUT (rtx.atmosphere.hazeSkyFogLut): the sky's fog (numos_host's numosHazeSkyFog, table off) split by
+// the phase it takes toward the sun, for haze_v3_sky_fog_lut. The full model throughout (the far fog's nodes and the
+// fog along the ground level as hazeFarFog and hazeGroundLevelFogFar take them), so the LUT holds what the composite
+// would work out per pixel without it. Needs lib/haze_v3.slangh.
+//
+// Every fog source here has the form albedo x (beam x E x phase(dot(view, sun)) + the rest), with E the beam's share
+// through the fog column toward the sun: hazeFogSunLight's beam term when the fog diffuses, and hazeFogOctaves' single
+// order otherwise (the LUT is not built for several orders without diffusion, whose phases differ per order).
+
+struct HazeSkyFogSplit {
+  vec3 sun;    // per unit of the phase toward the sun
+  vec3 rest;
+  vec3 level;  // per unit of the level direction's phase (the fog along the ground)
+  float fogT;  // the fog's transmittance, as numosHazeSkyFog's
+};
+
+// hazeFogSourcePerExtinction's terms: returns the rest, `sun` the part per unit of the sun's phase.
+vec3 hazeSkyFogSourceSplit(HazeMedium m, float viewY, HazeSun sun, float sunFogTau, HazeSkyLight skyAbove, AtmosphereArgs args,
+                           out vec3 sunPart) {
+  const HazeSkyLight sky = hazeAddGroundLight(skyAbove, m, sun.diffuse, args);
+  const vec3 albedo = apFogAlbedo(args);
+  float beamShare;
+  float diffuseShare = 0.0f;
+  if (hazeFogDiffuses(args)) {
+    const HazeFogLayer l = hazeFogLayerAt(m.fogAltitudeKm, args);
+    beamShare = exp(-min(l.scale * sunFogTau, 80.0f));
+    diffuseShare = hazeFogDiffusionGain(m.fogAltitudeKm, args) * hazeSunDiffuse(m.fogAltitudeKm, viewY, args);
+  } else {
+    beamShare = exp(-sunFogTau);
+  }
+  sunPart = albedo * sun.beam * beamShare;
+  return albedo * (sun.diffuse * diffuseShare + hazeFogSkyIn(m, viewY, sky, args) + hazeAmbient(args));
+}
+
+// hazeFarFog (table off, sceneSun 1) split: from startWorld to endWorld along dirYUp. fogT its transmittance.
+vec3 hazeSkyFogFarSplit(vec3 dirYUp, float startWorld, float endWorld, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                        Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
+                        Texture3D<float2> cloudShadowMap, SamplerState cloudSampler, Texture3D<float4> farScatter,
+                        Texture3D<float4> farTransmittance, SamplerState farSampler, out vec3 sunPart, out float fogT) {
+  sunPart = vec3(0.0f);
+  const float tau = hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args);
+  fogT = exp(-min(tau, 80.0f));
+  const float opacity = 1.0f - fogT;
+  if (!(opacity > 1e-7f)) {
+    return vec3(0.0f);
+  }
+  const float startKm = numosWorldToAirKm(startWorld, args);
+  const float lengthKm = max(min(numosWorldToAirKm(endWorld, args), kHazeInfiniteKm) - startKm, 0.0f);
+  const float y0 = args.apCameraAltitudeKm + dirYUp.y * startKm;
+  const vec3 dirWorld = normalize(atmosphereYUpToWorld(dirYUp, args.isZUp != 0u, args.flipUpAxis != 0u));
+  static const float kNode = 0.2886751346f;  // 0.5 / sqrt(3)
+  const bool cloudVaries = args.cloudVoxelShadowsEnable != 0u && args.cloudShadowLive != 0u
+                        && args.hazeTestMedium == kHazeTestOff && args.hazeInterior == 0u && args.apFarSlices != 0u;
+  vec2 edgeMean[3];
+  vec2 edgeShare[3];
+  if (cloudVaries) {
+    const float tauStart = hazeFogColumn(args.apCameraAltitudeKm, dirYUp.y, startKm, args);
+    const float beamRate = hazeFarBeamRate(dirYUp, args);
+    [unroll]
+    for (uint e = 0u; e < 3u; ++e) {
+      const float t = e == 2u ? min(tau, 80.0f) : -log(max(1.0f - opacity * 0.5f * float(e), 1e-30f));
+      const float s = e == 0u ? 0.0f : (e == 2u ? lengthKm : hazeFogInvertColumn(t, y0, dirYUp.y, lengthKm, args));
+      edgeMean[e] = hazeEvalFarCloud(dirYUp, startKm + s, args, farScatter, farTransmittance, farSampler);
+      edgeShare[e] = hazeFarCloudShare(beamRate, tauStart + t);
+    }
+  }
+  vec3 rest = vec3(0.0f);
+  for (uint i = 0u; i < 2u; ++i) {
+    const float v = opacity * (i == 0u ? 0.5f - kNode : 0.5f + kNode);
+    const float s = hazeFogInvertColumn(-log(max(1.0f - v, 1e-30f)), y0, dirYUp.y, lengthKm, args);
+    const float km = startKm + s;
+    const HazeMedium m = hazeMediumAtRel(dirYUp * km, args);
+    vec2 cloudT;
+    if (cloudVaries) {
+      const bool first = i == 0u;
+      cloudT = hazeFarCloudSpan(first ? edgeMean[0] : edgeMean[1], first ? edgeShare[0] : edgeShare[1],
+                                first ? edgeMean[1] : edgeMean[2], first ? edgeShare[1] : edgeShare[2]);
+    } else {
+      const vec3 worldPos = args.cameraPosition + dirWorld * numosAirKmToWorld(km, args);
+      cloudT = vec2(apCloudSunTransmittance(worldPos, args, cloudShadowMap, cloudSampler));
+    }
+    const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT.x, cloudT.y);
+    const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler);
+    vec3 nodeSun;
+    rest += hazeSkyFogSourceSplit(m, dirYUp.y, sun, hazeSunFogTau(m, args), sky, args, nodeSun);
+    sunPart += nodeSun;
+  }
+  sunPart *= 0.5f * opacity;
+  return rest * (0.5f * opacity);
+}
+
+// hazeGroundLevelFogFar (table off) split: the level fog from where dirYUp comes down to the ground level (groundKm).
+// Returns the rest; `sunPart` per unit of the phase toward the sun (none: the level fog's view is not the ray's),
+// `levelPart` per unit of the level direction's phase. fogT its transmittance.
+vec3 hazeSkyFogGroundSplit(vec3 dirYUp, float groundKm, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                           Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
+                           Texture3D<float4> farScatter, Texture3D<float4> farTransmittance, SamplerState farSampler,
+                           out vec3 levelPart, out float fogT) {
+  levelPart = vec3(0.0f);
+  const bool cloudVaries = args.cloudVoxelShadowsEnable != 0u && args.cloudShadowLive != 0u && args.apFarSlices != 0u;
+  vec2 cloudT = vec2(apCloudShadowMean(args));
+  if (cloudVaries) {
+    cloudT = hazeEvalFarCloud(hazeLevelDirection(dirYUp), kHazeInfiniteKm, args, farScatter, farTransmittance, farSampler);
+    const float fade = hazeLevelFade(dirYUp);
+    if (fade > 0.0f) {
+      static const uint kTaps = 8u;
+      vec2 mean = vec2(0.0f);
+      for (uint i = 0u; i < kTaps; ++i) {
+        const float phi = 2.0f * kPi * (float(i) + 0.5f) / float(kTaps);
+        mean += hazeEvalFarCloud(vec3(cos(phi), 0.0f, sin(phi)), kHazeInfiniteKm, args, farScatter, farTransmittance,
+                                 farSampler);
+      }
+      cloudT = lerp(cloudT, mean / float(kTaps), fade);
+    }
+  }
+  // hazeGroundLevelFog
+  const HazeMedium m = hazeMediumAtRel(dirYUp * groundKm, args);
+  fogT = exp(-min(hazeFogExtinctionAt(m.fogAltitudeKm, args) * kHazeInfiniteKm, 80.0f));
+  const float opacity = 1.0f - fogT;
+  if (!(opacity > 1e-7f)) {
+    return vec3(0.0f);
+  }
+  const vec3 sunDir = normalize(args.sunDirection);
+  const float sunFlat = length(sunDir.xz);
+  const HazeSun sun = hazeSunLightAt(m, args, transmittanceLut, lutSampler, cloudT.x, cloudT.y);
+  const HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLut, cloudSkyLut, lutSampler);
+  const float sunFogTau = hazeSunFogTau(m, args);
+  vec3 beam;
+  vec3 rest = hazeSkyFogSourceSplit(m, 0.0f, sun, sunFogTau, sky, args, beam);  // the level view's y is 0
+  const float fade = hazeLevelFade(dirYUp);
+  if (fade > 0.0f) {
+    // The beam's mean around the horizon: the 16 taps' phases (hazeFogSunLight's x is phase x the same beam share).
+    static const uint kTaps = 16u;
+    float mean = 0.0f;
+    for (uint i = 0u; i < kTaps; ++i) {
+      const float c = sunFlat * cos(2.0f * kPi * (float(i) + 0.5f) / float(kTaps));
+      mean += hazeFogPhase(c, 1.0f, args);
+    }
+    rest += beam * (fade * mean / float(kTaps));
+  }
+  levelPart = beam * ((1.0f - fade) * opacity);
+  return rest * opacity;
+}
+
+// numosHazeSkyFog (table off) split, from startWorld (the composite's start: numosHazeSkyNearDistance).
+HazeSkyFogSplit hazeSkyFogSplit(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture2D<float4> transmittanceLut,
+                                Texture2D<float4> skyViewLut, Texture2D<float4> cloudSkyLut, SamplerState lutSampler,
+                                Texture3D<float2> cloudShadowMap, SamplerState cloudSampler, Texture3D<float4> farScatter,
+                                Texture3D<float4> farTransmittance, SamplerState farSampler) {
+  HazeSkyFogSplit r;
+  r.level = vec3(0.0f);
+  const float groundKm = hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args);
+  if (groundKm < kHazeInfiniteKm) {
+    float t;
+    r.rest = hazeSkyFogFarSplit(dirYUp, startWorld, numosAirKmToWorld(groundKm, args), args, transmittanceLut, skyViewLut,
+                                cloudSkyLut, lutSampler, cloudShadowMap, cloudSampler, farScatter, farTransmittance, farSampler,
+                                r.sun, t);
+    float groundT;
+    vec3 level;
+    const vec3 groundRest = hazeSkyFogGroundSplit(dirYUp, groundKm, args, transmittanceLut, skyViewLut, cloudSkyLut,
+                                                  lutSampler, farScatter, farTransmittance, farSampler, level, groundT);
+    r.rest += t * groundRest;
+    r.level = t * level;
+    r.fogT = t * groundT;  // numosHazeSkyFog's levelT is hazeGroundLevelFogFar's out
+  } else {
+    r.rest = hazeSkyFogFarSplit(dirYUp, startWorld, 1e30f, args, transmittanceLut, skyViewLut, cloudSkyLut, lutSampler,
+                                cloudShadowMap, cloudSampler, farScatter, farTransmittance, farSampler, r.sun, r.fogT);
+  }
+  return r;
+}

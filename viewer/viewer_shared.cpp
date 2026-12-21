@@ -235,6 +235,10 @@ ViewerPasses registerViewerPasses(vulkan::VulkanGpu& gpu, const std::string& roo
   p.compositeVariants[1] = p.compositeTable;
   p.compositeVariants[2] = reg("viewer_composite_cfs");
   p.compositeVariants[3] = reg("viewer_composite_table_cfs");
+  p.compositeVariants[4] = reg("viewer_composite_sfl");
+  p.compositeVariants[5] = reg("viewer_composite_table_sfl");
+  p.compositeVariants[6] = reg("viewer_composite_cfs_sfl");
+  p.compositeVariants[7] = reg("viewer_composite_table_cfs_sfl");
   p.depth = reg("viewer_depth");
   return p;
 }
@@ -346,10 +350,13 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   tex(VIEWER_NIGHT_SKY_MILKY_WAY, outs.nightSkyMilkyWay);
   tex(VIEWER_NIGHT_SKY_STARLIGHT_LOW, outs.nightSkyStarlightLow);
   tex(VIEWER_NIGHT_SKY_MOON, outs.nightSkyMoon);
-  // The variant: the fog light table (bit 0), the cloud fog shortcut (bit 1).
-  static const char* const kCompositeNames[4] = { "viewer_composite", "viewer_composite_table", "viewer_composite_cfs",
-                                                  "viewer_composite_table_cfs" };
-  const uint32_t variant = (fogLightTable ? 1u : 0u) | (outs.hazeCloudFogShortcut ? 2u : 0u);
+  // The variant: the fog light table (bit 0), the cloud fog shortcut (bit 1), the sky fog LUT (bit 2).
+  static const char* const kCompositeNames[8] = {
+    "viewer_composite", "viewer_composite_table", "viewer_composite_cfs", "viewer_composite_table_cfs",
+    "viewer_composite_sfl", "viewer_composite_table_sfl", "viewer_composite_cfs_sfl", "viewer_composite_table_cfs_sfl" };
+  tex(VIEWER_HAZE_SKY_FOG_LUT, outs.hazeSkyFogLut);
+  const uint32_t variant = (fogLightTable ? 1u : 0u) | (outs.hazeCloudFogShortcut ? 2u : 0u)
+                         | (outs.hazeSkyFogLut != 0 ? 4u : 0u);
   const PassInfo& pi = viewerPass(kCompositeNames[variant]);
   std::vector<Binding> b;
   for (uint32_t i = 0; i < pi.bindingCount; ++i) {

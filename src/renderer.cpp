@@ -1940,6 +1940,9 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   // the host's composite and secondary rays read it.
   dispatchHazeFogLightTable(rec);
 
+  // Haze v3 sky fog LUT: reads the far field, the cloud shadow map and the sky LUTs above; the host's composite reads it.
+  dispatchHazeSkyFogLut(rec);
+
   // All LUTs are written before the host's ray tracing reads them.
   rec.barrier();
 }
@@ -3512,6 +3515,148 @@ void Renderer::Impl::dispatchHazeFogLightTableCheck(PassRecorder& rec, const Atm
   rec.bindBuffer(HAZE_FLT_CHECK_STATS, m_hazeFltCheckStats);
   rec.setPass(PassId::haze_v3_fog_light_table_check);
   rec.dispatch(64u / 8u, 32u / 8u, 16u);
+}
+
+// Haze v3 sky fog LUT (rtx.atmosphere.hazeSkyFogLut; lib/haze_v3_sky_fog_lut.h). Built under v3 haze with the aerial
+// perspective's far field, outside an interior (whose air ends with the froxel range) and a test medium, and only where
+// the fog's sun light has one phase (lib/haze_v3_sky_fog_split.slangh): Fog Diffusion on, or a single scattering order.
+bool Renderer::Impl::hazeSkyFogLutWanted(const AtmosphereArgs& args) const {
+  if (!m_settings.hazeSkyFogLut || args.apHazeMode == 0u || args.hazeTestMedium != 0u || args.hazeInterior != 0u
+      || !m_settings.aerialPerspective || m_inputs.hostSkyOverride) {
+    return false;
+  }
+  return args.hazeFogOctaves <= 1u || args.hazeFogDiffusion > 0.0f || !(args.fogExtinctionPerKm > 0.0f);
+}
+
+void Renderer::Impl::releaseHazeSkyFogLut(PassRecorder& rec) {
+  replaceTexture(rec, m_hazeSkyFogLut, Texture {});
+  replaceBuffer(rec, m_hazeSkyFogCheckStats, Buffer {});
+  for (uint32_t i = 0; i < 3; ++i) {
+    replaceBuffer(rec, m_hazeSkyFogCheckReadback[i], Buffer {});
+    m_hazeSkyFogCheckPending[i] = false;
+  }
+}
+
+// The LUT pass, at the end of computeLuts: after the far field (dispatchAerialPerspective), the cloud shadow map and the
+// sky LUTs it reads, before the host's composite. Takes the args the frame publishes (getAtmosphereArgs; publishOutputs
+// publishes the LUT only while they still match) and this frame's camera.
+void Renderer::Impl::dispatchHazeSkyFogLut(PassRecorder& rec) {
+  m_hazeSkyFogLutValid = false;
+  const AtmosphereArgs args = getAtmosphereArgs();
+  if (!hazeSkyFogLutWanted(args) || !m_apFarValid || !m_apFarScatter.isValid() || !m_skyViewLut.isValid()
+      || !m_cloudSkyTransmittanceLut.isValid() || !m_transmittanceLut.isValid()) {
+    if (m_hazeSkyFogLut.isValid() || m_hazeSkyFogCheckStats.isValid()) {
+      releaseHazeSkyFogLut(rec);
+    }
+    return;
+  }
+  const uint32_t azimuths = uint32_t(std::clamp(m_settings.hazeSkyFogLutSize, HAZE_SKY_FOG_LUT_SIZE_MIN,
+                                                HAZE_SKY_FOG_LUT_SIZE_MAX)) & ~1u;
+  const uint32_t width = azimuths + 2u;
+  const uint32_t height = HAZE_SKY_FOG_LUT_BLOCKS * (azimuths / 2u);
+  if (!(m_hazeSkyFogLut.isValid() && m_hazeSkyFogLut.desc.width == width && m_hazeSkyFogLut.desc.height == height)) {
+    replaceTexture(rec, m_hazeSkyFogLut, createTexture(rec, "Haze v3 Sky Fog LUT", TextureType::Tex2D,
+      Format::RGBA32Float, width, height, 1, 1));
+  }
+  rec.barrier();
+  {
+    GpuZone zone(rec.gpu(), "Haze v3 Sky Fog LUT");
+    const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+    const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
+    rec.bindConstants(HAZE_SKY_FOG_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    rec.bindConstants(HAZE_SKY_FOG_CAMERA, &m_inputs.camera, sizeof(Camera));
+    rec.bindTexture(HAZE_SKY_FOG_TRANSMITTANCE, m_transmittanceLut);
+    rec.bindTexture(HAZE_SKY_FOG_SKY_VIEW, m_skyViewLut);
+    rec.bindTexture(HAZE_SKY_FOG_CLOUD_SKY, m_cloudSkyTransmittanceLut);
+    rec.bindSampler(HAZE_SKY_FOG_LUT_SAMPLER, lutSampler);
+    rec.bindTexture(HAZE_SKY_FOG_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+    rec.bindSampler(HAZE_SKY_FOG_CLOUD_SAMPLER, cloudSampler);
+    rec.bindTexture(HAZE_SKY_FOG_FAR_SCATTER, m_apFarScatter);
+    rec.bindTexture(HAZE_SKY_FOG_FAR_TRANSMITTANCE, m_apFarTransmittance);
+    rec.bindTexture(HAZE_SKY_FOG_OUTPUT, m_hazeSkyFogLut);
+    rec.setPass(PassId::haze_v3_sky_fog_lut);
+    rec.dispatch((width + 7u) / 8u, (azimuths / 2u + 7u) / 8u, 1u);
+  }
+  m_hazeSkyFogLutValid = true;
+  m_hazeSkyFogLutArgs = args;
+  ++m_hazeSkyFogLutDispatches;
+  if (m_settings.hazeSkyFogLutCheck) {
+    rec.barrier();
+    dispatchHazeSkyFogCheck(rec, args);
+  }
+}
+
+// The check (hazeSkyFogLutCheck, a test; runs after the LUT, so only where the LUT is built): the LUT and the cloud fog
+// shortcut against the full far fog over
+// this frame's screen. Takes in the counters of earlier frames that came back and logs the last, then copies last frame's
+// counters out, clears them and runs this frame's check.
+void Renderer::Impl::dispatchHazeSkyFogCheck(PassRecorder& rec, const AtmosphereArgs& args) {
+  if (!m_apFarScatter.isValid() || !m_skyViewLut.isValid() || !m_cloudSkyTransmittanceLut.isValid()) {
+    return;
+  }
+  const size_t bytes = sizeof(uint32_t) * HAZE_SKY_FOG_CHECK_COUNT;
+  if (!m_hazeSkyFogCheckStats.isValid()) {
+    replaceBuffer(rec, m_hazeSkyFogCheckStats, createBuffer(rec, "Haze v3 Sky Fog Check", BufferUsage::Structured, bytes));
+    for (Buffer& readback : m_hazeSkyFogCheckReadback) {
+      replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Sky Fog Check Readback", BufferUsage::Readback, bytes));
+    }
+  }
+  for (uint32_t i = 0; i < 3; ++i) {
+    std::vector<uint32_t> counts(HAZE_SKY_FOG_CHECK_COUNT);
+    if (m_hazeSkyFogCheckPending[i] && rec.gpu().readBuffer(m_hazeSkyFogCheckReadback[i].handle, counts.data(), bytes)) {
+      m_hazeSkyFogCheckPending[i] = false;
+      ++m_hazeSkyFogCheckResults;
+      static const char* const kNames[HAZE_SKY_FOG_CHECK_CATEGORIES] = { "lut", "lutPixel", "shortcut", "shortcutPixel",
+                                                                                 "shortcutT", "shortcutLutPixel" };
+      std::string line = format("[Haze sky fog] check lut=", m_hazeSkyFogLut.desc.width - 2u);
+      for (uint32_t c = 0; c < HAZE_SKY_FOG_CHECK_CATEGORIES; ++c) {
+        const uint32_t* s = counts.data() + c * HAZE_SKY_FOG_CHECK_STRIDE;
+        float maxRel = 0.0f;
+        float maxAbs = 0.0f;
+        float maxValue = 0.0f;
+        std::memcpy(&maxRel, &s[1], 4);
+        std::memcpy(&maxAbs, &s[6], 4);
+        std::memcpy(&maxValue, &s[7], 4);
+        // The screen cell with the largest error (x, y of HAZE_SKY_FOG_CHECK_CELLS_X x _Y, y down).
+        uint32_t worst = 0u;
+        for (uint32_t k = 1; k < HAZE_SKY_FOG_CHECK_CELLS_X * HAZE_SKY_FOG_CHECK_CELLS_Y; ++k) {
+          worst = s[HAZE_SKY_FOG_CHECK_HEADER + k] > s[HAZE_SKY_FOG_CHECK_HEADER + worst] ? k : worst;
+        }
+        line += format(" ", kNames[c], ": n=", s[0], " maxRel=", 100.0 * double(maxRel), "% over0.1%=", s[2],
+                       " over0.25%=", s[3], " over0.5%=", s[4], " over1%=", s[5], " maxAbs/maxValue=",
+                       100.0 * double(maxAbs) / std::max(double(maxValue), 1e-30), "% cell=",
+                       worst % HAZE_SKY_FOG_CHECK_CELLS_X, ",", worst / HAZE_SKY_FOG_CHECK_CELLS_X);
+      }
+      logInfo(line);
+    }
+  }
+  for (uint32_t i = 0; i < 3; ++i) {
+    if (!m_hazeSkyFogCheckPending[i]) {
+      rec.gpu().copyBuffer(m_hazeSkyFogCheckReadback[i].handle, 0, m_hazeSkyFogCheckStats.handle, 0, bytes);
+      m_hazeSkyFogCheckPending[i] = true;
+      break;
+    }
+  }
+  const std::vector<uint32_t> zero(HAZE_SKY_FOG_CHECK_COUNT, 0u);
+  rec.gpu().updateBuffer(m_hazeSkyFogCheckStats.handle, 0, bytes, zero.data());
+  rec.barrier();
+  GpuZone zone(rec.gpu(), "Haze v3 Sky Fog Check");
+  const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+  const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
+  rec.bindConstants(HAZE_SKY_FOG_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+  rec.bindConstants(HAZE_SKY_FOG_CAMERA, &m_inputs.camera, sizeof(Camera));
+  rec.bindTexture(HAZE_SKY_FOG_TRANSMITTANCE, m_transmittanceLut);
+  rec.bindTexture(HAZE_SKY_FOG_SKY_VIEW, m_skyViewLut);
+  rec.bindTexture(HAZE_SKY_FOG_CLOUD_SKY, m_cloudSkyTransmittanceLut);
+  rec.bindSampler(HAZE_SKY_FOG_LUT_SAMPLER, lutSampler);
+  rec.bindTexture(HAZE_SKY_FOG_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+  rec.bindSampler(HAZE_SKY_FOG_CLOUD_SAMPLER, cloudSampler);
+  rec.bindTexture(HAZE_SKY_FOG_FAR_SCATTER, m_apFarScatter);
+  rec.bindTexture(HAZE_SKY_FOG_FAR_TRANSMITTANCE, m_apFarTransmittance);
+  rec.bindTexture(HAZE_SKY_FOG_CHECK_LUT, m_hazeSkyFogLut);
+  rec.bindBuffer(HAZE_SKY_FOG_CHECK_STATS, m_hazeSkyFogCheckStats);
+  rec.setPass(PassId::haze_v3_sky_fog_check);
+  rec.dispatch((HAZE_SKY_FOG_CHECK_SAMPLES_X + 7u) / 8u, (HAZE_SKY_FOG_CHECK_SAMPLES_Y + 7u) / 8u, 1u);
 }
 
 // Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
@@ -5736,6 +5881,23 @@ void Renderer::Impl::publishOutputs() {
   o.args.hazeRollNoise = rollNoise ? 1.0f : 0.0f;
   // The cloud fog shortcut: the host runs its cloud composite in the version that takes the sky's fog over high clouds.
   o.hazeCloudFogShortcut = hazeV3 && m_settings.hazeCloudFogShortcut && o.args.hazeTestMedium == 0u;
+  // The sky fog LUT where this frame wrote one, with the args the host reads it with (a frame whose args changed after
+  // the LUT pass falls back to the full far fog).
+  bool skyFogLut = hazeV3 && m_hazeSkyFogLutValid && m_hazeSkyFogLut.isValid();
+  if (skyFogLut) {
+    // cloudScreenInterleave settles after the first frame's cloud history and never feeds the far fog, so it is left
+    // out of the comparison (it would drop the LUT on every first frame otherwise).
+    AtmosphereArgs now = getAtmosphereArgs();
+    now.cloudScreenInterleave = m_hazeSkyFogLutArgs.cloudScreenInterleave;
+    if (std::memcmp(&now, &m_hazeSkyFogLutArgs, sizeof(AtmosphereArgs)) != 0) {
+      skyFogLut = false;
+      if (!m_hazeSkyFogLutMismatchLogged) {
+        m_hazeSkyFogLutMismatchLogged = true;
+        logWarn("[Haze sky fog] the frame's args changed after the LUT pass; not published this frame");
+      }
+    }
+  }
+  o.hazeSkyFogLut = skyFogLut ? m_hazeSkyFogLut.handle : 0;
   o.apFarScatter = m_apFarScatter.handle;
   o.apFarTransmittance = m_apFarTransmittance.handle;
   // 0 under haze v3's packed layout, which has no lighting volume and takes no host injection (the sun's
