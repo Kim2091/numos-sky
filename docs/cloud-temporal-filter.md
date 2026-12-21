@@ -241,6 +241,21 @@ still holds over clear sky. Clear sky and terrain under the deck
 pay only the gather. A cloud that has just left a pixel can clear a frame sooner than through the
 filter.
 
+**Clear sky** (2026-12-21, always on, picture-identical). With no cloud to draw (clouds off, both layers'
+mean coverage under 0.01, or no view samples: the shaders' own clear-sky test) every schedule writes the
+same "no cloud" constants to every texel of the colour, depth and state targets. The renderer evaluates
+the same test on the same args (`cloudArgsClearSky`) and, from the third clear frame in a row on the
+same targets (both ping-pong copies then hold the constants), dispatches none of the screen passes; the
+history bookkeeping runs as if it had, so the first cloudy frame is the same as without the skip. The
+spatial denoise is skipped with it once its output was last written from a clear input (the output is a
+function of the two inputs alone). The dome bake (`cloud_secondary_lut`), without cirrus, writes its
+rows clear without a blend; once every row phase (mod 4) was written so since the last other write and
+the mip chain was built from it, it is skipped too, and the cloud sky-light LUT
+(`cloud_sky_transmittance_lut`, a function of the dome's mip 0 alone) with it. A resize, a new LUT, any
+cloud or cirrus brings every pass back on its first frame. In clear weather on an RTX 5080 (viewer, FO4
+options) the cloud passes went from 0.33 to 0.00 ms at 1080p and from 0.54 to 0.00 ms at 1440p; cloudy frames are
+unchanged (`testCloudClearSkip`; the byte-identity checks are in the 2026-12-21 cloud-cost notes).
+
 ## What it costs and what to check in game
 
 - One more RGBA16F pair at the cloud render resolution; per pixel a few more ALU in the resolve.
