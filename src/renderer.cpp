@@ -2651,6 +2651,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   m_hazeLocalShadowValid = false;
   m_hazeSkyShadowValid = false;
   m_hazeSkyUpsample = false;
+  m_hazeSkyFilteredValid = false;
   if (!m_apNearPending) {
     return;
   }
@@ -2687,6 +2688,9 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
       replaceTexture(rec, m_hazeSkyTileDepth[i], Texture {});
     }
     m_hazeSkyHistoryValid = false;
+  }
+  if (!(skyOnCells && m_settings.hazeSkyVisibilityCellFilter) && m_hazeSkyFiltered.isValid()) {
+    replaceTexture(rec, m_hazeSkyFiltered, Texture {});
   }
   if (hazeV3) {
     if (!hazeV3LocalShadow) {
@@ -2920,7 +2924,7 @@ void Renderer::Impl::dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereA
   rec.bindTexture(AP_FILTER_TILE_DEPTH, m_apTileDepth[current]);
   if (m_hazeSkyUpsample) {
     // Haze v3 with its sky on the cell grid (dispatchHazeSkyVisibility ran this frame): R from the cells.
-    rec.bindTexture(AP_FILTER_SKY_VISIBILITY, m_hazeSkyVis[m_hazeSkyIndex]);
+    rec.bindTexture(AP_FILTER_SKY_VISIBILITY, m_hazeSkyFilteredValid ? m_hazeSkyFiltered : m_hazeSkyVis[m_hazeSkyIndex]);
     rec.bindTexture(AP_FILTER_SKY_TILE_DEPTH, m_hazeSkyTileDepth[m_hazeSkyIndex]);
     rec.setPass(PassId::aerial_perspective_froxel_filter_sky_upsample);
   } else {
@@ -3095,6 +3099,31 @@ void Renderer::Impl::dispatchHazeSkyVisibility(PassRecorder& rec, const Atmosphe
   m_hazeSkyHistoryValid = true;
   m_hazeSkyLastFrame = m_apNearFrame;
   m_hazeSkyUpsample = true;
+  if (m_settings.hazeSkyVisibilityCellFilter) {
+    dispatchHazeSkyCellFilter(rec, cellArgs, cells);
+  }
+}
+
+// hazeSkyVisibilityCellFilter: an edge-aware 3x3 tent over this frame's cells (haze_v3_sky_cell_filter) into
+// m_hazeSkyFiltered, which the upsample then reads. The cells themselves stay unfiltered as the next frame's history.
+void Renderer::Impl::dispatchHazeSkyCellFilter(PassRecorder& rec, const AtmosphereArgs& cellArgs, const ApGrid& cells) {
+  const Texture& t = m_hazeSkyFiltered;
+  if (!(t.isValid() && t.desc.width == cells.x && t.desc.height == cells.y && t.desc.depth == cells.z)) {
+    replaceTexture(rec, m_hazeSkyFiltered, createTexture(rec, "Haze v3 Sky Visibility Filtered", TextureType::Tex3D,
+      Format::RG16Float, cells.x, cells.y, cells.z, 1));
+  }
+  GpuZone zone(rec.gpu(), "Haze v3 Sky Cell Filter");
+  // HazeSkyCellFilterParams (haze_v3_sky_cell_filter.comp.slang).
+  const uint32_t params[4] = { cells.x, cells.y, cells.z, m_settings.aerialPerspectiveEdgeAwareFilter ? 1u : 0u };
+  rec.bindConstants(HAZE_SKY_FILTER_ATMOSPHERE_ARGS, &cellArgs, sizeof(AtmosphereArgs));
+  rec.bindTexture(HAZE_SKY_FILTER_INPUT, m_hazeSkyVis[m_hazeSkyIndex]);
+  rec.bindTexture(HAZE_SKY_FILTER_TILE_DEPTH, m_hazeSkyTileDepth[m_hazeSkyIndex]);
+  rec.bindTexture(HAZE_SKY_FILTER_OUTPUT, m_hazeSkyFiltered);
+  rec.bindConstants(HAZE_SKY_FILTER_PARAMS, params, sizeof(params));
+  rec.setPass(PassId::haze_v3_sky_cell_filter);
+  rec.dispatch((cells.x + 7u) / 8u, (cells.y + 7u) / 8u, cells.z);
+  rec.barrier();
+  m_hazeSkyFilteredValid = true;
 }
 
 // Haze v3 sun shadow map (WP4 4a, rtx.atmosphere.hazeSunShadowMap; lib/haze_v3_sun_map.h). Mode 1 always, 2 for

@@ -50,7 +50,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 289 + 7 * kMaxMoons);
+  CHECK(infos.size() == 290 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -310,7 +310,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 52);
+  CHECK(passCount() == 53);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -344,6 +344,8 @@ public:
   std::unordered_map<GpuHandle, std::string> textureNames;
   // Every constant block bound, per (pass << 8 | slot), in dispatch order.
   std::unordered_map<uint32_t, std::vector<std::vector<char>>> boundConstants;
+  // The resource each (pass << 8 | slot) bound last, for textures and buffers.
+  std::unordered_map<uint32_t, GpuHandle> lastResource;
   template <class T>
   std::vector<T> bound(PassId pass, uint32_t slot) const {
     std::vector<T> out;
@@ -406,6 +408,9 @@ public:
         litOutput = d.bindings[i].resource;
       }
       const Binding& b = d.bindings[i];
+      if (b.kind != BindingKind::ConstantBuffer) {
+        lastResource[(d.pass << 8) | b.slot] = b.resource;
+      }
       if (b.kind == BindingKind::ConstantBuffer && b.offset / 256u < constants.size()) {
         const std::vector<char>& c = constants[b.offset / 256u];
         boundConstants[(d.pass << 8) | b.slot].push_back(c);
@@ -656,6 +661,7 @@ static void testHazeSunShadow() {
     // upsampling filter, no cell volumes.
     CHECK(count(PassId::haze_v3_sky_visibility) == 0);
     CHECK(count(PassId::aerial_perspective_froxel_filter_sky_upsample) == 0);
+    CHECK(count(PassId::haze_v3_sky_cell_filter) == 0);
     CHECK(gpu.liveTextures("Haze v3 Sky").empty());
     // No sun shadow map (hazeSunShadowMap 0, default): no map pass, no map variant, no map.
     CHECK(count(PassId::haze_v3_sun_map) == 0);
@@ -1120,6 +1126,95 @@ static void testHazeSkyCells() {
     renderer.releaseGpuResources(gpu);
     CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
   }
+}
+
+// hazeSkyVisibilityCellFilter: with the sky on cells, haze_v3_sky_cell_filter runs between the cell pass and the
+// upsample every frame, writes its own RG16F volume of the cells' size, and the upsample reads that volume. Turning
+// the option off (cells still on) or the cells off releases it; without the cells the option does nothing.
+static void testHazeSkyCellFilter() {
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();
+  Renderer renderer;
+  Settings s;
+  s.hazeMode = 1;
+  s.aerialPerspectiveFroxelSizePixels = 4;
+  s.aerialPerspectiveFroxelDepthSlices = 64;
+  s.hazeSkyVisibilityCellPixels = 12;
+  s.hazeSkyVisibilitySlices = 32;
+  s.hazeSkyVisibilityCellFilter = true;
+  renderer.setSettings(s);
+  const uint32_t frames = 4;
+  for (uint32_t f = 1; f <= frames; ++f) {
+    runHazeFrame(gpu, renderer, depth, f, 96, 48);
+  }
+  auto countFrom = [&](size_t from, PassId p) {
+    return uint32_t(std::count(gpu.passes.begin() + from, gpu.passes.end(), uint32_t(p)));
+  };
+  CHECK(countFrom(0, PassId::haze_v3_sky_cell_filter) == frames);
+  CHECK(countFrom(0, PassId::haze_v3_sky_visibility) == frames);
+  CHECK(countFrom(0, PassId::aerial_perspective_froxel_filter_sky_upsample) == frames);
+  const auto last = [&](PassId p) {
+    return std::find(gpu.passes.rbegin(), gpu.passes.rend(), uint32_t(p)).base() - gpu.passes.begin();
+  };
+  CHECK(last(PassId::haze_v3_sky_visibility) < last(PassId::haze_v3_sky_cell_filter));
+  CHECK(last(PassId::haze_v3_sky_cell_filter) < last(PassId::aerial_perspective_froxel_filter_sky_upsample));
+  // Its volume: the cells' size (8 x 4 x 32 at 96 x 48 with 12 px cells), RG16F; the cell pair stays.
+  const std::vector<TextureDesc> filtered = gpu.liveTextures("Haze v3 Sky Visibility Filtered");
+  CHECK(filtered.size() == 1);
+  CHECK(!filtered.empty() && filtered[0].type == TextureType::Tex3D && filtered[0].format == Format::RG16Float
+        && filtered[0].width == 8 && filtered[0].height == 4 && filtered[0].depth == 32);
+  CHECK(gpu.liveTextures("Haze v3 Sky Visibility").size() == 3);
+  // The filter reads the cells the cell pass just wrote and writes the volume the upsample reads.
+  const uint32_t filterPass = uint32_t(PassId::haze_v3_sky_cell_filter) << 8;
+  const uint32_t visPass = uint32_t(PassId::haze_v3_sky_visibility) << 8;
+  const uint32_t upPass = uint32_t(PassId::aerial_perspective_froxel_filter_sky_upsample) << 8;
+  CHECK(gpu.lastResource[filterPass | HAZE_SKY_FILTER_INPUT] == gpu.lastResource[visPass | HAZE_SKY_VIS_OUTPUT]);
+  CHECK(gpu.lastResource[filterPass | HAZE_SKY_FILTER_TILE_DEPTH] == gpu.lastResource[visPass | HAZE_SKY_VIS_TILE_DEPTH]);
+  CHECK(gpu.lastResource[upPass | AP_FILTER_SKY_VISIBILITY] == gpu.lastResource[filterPass | HAZE_SKY_FILTER_OUTPUT]);
+  CHECK(gpu.lastResource[filterPass | HAZE_SKY_FILTER_OUTPUT] != gpu.lastResource[visPass | HAZE_SKY_VIS_OUTPUT]);
+  // Its params (cells, edge-aware) and the cell grid's atmosphere args.
+  struct Params { uint32_t w[4]; };
+  const std::vector<Params> params = gpu.bound<Params>(PassId::haze_v3_sky_cell_filter, HAZE_SKY_FILTER_PARAMS);
+  CHECK(params.size() == frames && params.back().w[0] == 8u && params.back().w[1] == 4u && params.back().w[2] == 32u
+        && params.back().w[3] == (s.aerialPerspectiveEdgeAwareFilter ? 1u : 0u));
+  const std::vector<AtmosphereArgs> fa = gpu.bound<AtmosphereArgs>(PassId::haze_v3_sky_cell_filter,
+                                                                   HAZE_SKY_FILTER_ATMOSPHERE_ARGS);
+  CHECK(!fa.empty() && fa.back().apFroxelSizeX == 8u && fa.back().apFroxelSizeY == 4u && fa.back().apFroxelSlices == 32u);
+
+  // Option off, cells on: no filter pass, its volume goes, the upsample reads the cells again.
+  s.hazeSkyVisibilityCellFilter = false;
+  renderer.setSettings(s);
+  size_t before = gpu.passes.size();
+  runHazeFrame(gpu, renderer, depth, frames + 1, 96, 48);
+  CHECK(countFrom(before, PassId::haze_v3_sky_cell_filter) == 0);
+  CHECK(countFrom(before, PassId::aerial_perspective_froxel_filter_sky_upsample) == 1);
+  CHECK(gpu.liveTextures("Haze v3 Sky Visibility Filtered").empty());
+  CHECK(gpu.liveTextures("Haze v3 Sky Visibility").size() == 2);
+  CHECK(gpu.lastResource[upPass | AP_FILTER_SKY_VISIBILITY] == gpu.lastResource[visPass | HAZE_SKY_VIS_OUTPUT]);
+
+  // On again, then the cells off: the option alone does nothing and everything of the cells goes.
+  s.hazeSkyVisibilityCellFilter = true;
+  renderer.setSettings(s);
+  runHazeFrame(gpu, renderer, depth, frames + 2, 96, 48);
+  CHECK(gpu.liveTextures("Haze v3 Sky Visibility Filtered").size() == 1);
+  s.hazeSkyVisibilityCellPixels = 0;
+  s.hazeSkyVisibilitySlices = 0;
+  renderer.setSettings(s);
+  before = gpu.passes.size();
+  runHazeFrame(gpu, renderer, depth, frames + 3, 96, 48);
+  runHazeFrame(gpu, renderer, depth, frames + 4, 96, 48);
+  CHECK(countFrom(before, PassId::haze_v3_sky_cell_filter) == 0);
+  CHECK(countFrom(before, PassId::haze_v3_sky_visibility) == 0);
+  CHECK(countFrom(before, PassId::aerial_perspective_froxel_filter) == 2);
+  CHECK(gpu.liveTextures("Haze v3 Sky").empty());
+
+  // On with cells, then release: nothing left.
+  s.hazeSkyVisibilityCellPixels = 12;
+  renderer.setSettings(s);
+  runHazeFrame(gpu, renderer, depth, frames + 5, 96, 48);
+  CHECK(gpu.liveTextures("Haze v3 Sky Visibility Filtered").size() == 1);
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
 }
 
 // The v3 haze with local lights and a scene TLAS: with Local Light Shadows the froxel lighting pass traces one
@@ -2816,6 +2911,7 @@ int main(int argc, char** argv) {
   testHazeSunShadow();
   testHazeFarSunInterval();
   testHazeSkyCells();
+  testHazeSkyCellFilter();
   testHazeSunMap();
   testHazeLocalShadow();
   testHazePackedLayout();
