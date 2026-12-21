@@ -517,13 +517,14 @@ One participating medium, evaluated identically by both volumes:
       per kind in `[Haze fog light table] check` lines. Measured in the viewer (2026-12-21): the table's lit
       fog and fog source stay within 0.48 % of the full model for Clear, Haze, Fog, rolling fog, Rad Storm and
       Glowing Sea, sun -5 to 60 degrees, camera -50 m to 2 km; ground-level fog within 0.02 %; far fog and
-      segments within 0.15 % wherever the full model itself is sound (see the column note below); pictures
+      segments within 0.15 % (0.142 % and 0.129 %, every preset, sun and camera height of the gate, since the column fix below); pictures
       with the option off and on differ by at most 0.1 % per pixel. At 1080p on an RTX 5080 the table pass takes
       0.02 ms, the lit medium drops from 5.7-5.9 ms to 1.8-2.3 ms (grid 4/256) and from 1.6-1.75 ms to
       0.53-0.60 ms (grid 6/160), and the far fog in the composite from 1.4-1.8 ms to 0.94 ms in fog.
-      Known limit of the full model, not of the table: `apExponentialColumn` overflows for a straight-down
-      column from more than about 87 fog scale heights above the ground (2 km in Fog, 1.3 km in FO4 Clear),
-      so far fog and segments from such heights are wrong with the table on or off.
+      Until the column fix of 2026-12-21 (`lib/exponential_column.h`, "Transmittance is not stored" below) the
+      full model itself overflowed for a straight-down column from more than about 87 fog scale heights above
+      the ground (2 km in Fog, 1.3 km in FO4 Clear), so far fog and segments from such heights were wrong with
+      the table on or off; the check no longer leaves any points out for it.
     * `hazeRollNoiseTexture` (off by default): the rolling fog's noise from a baked volume. The banks' and wisps'
       gradient noise (`hazeNoise3`, eight lattice hashes per octave) was 75-85 % of rolling fog's cost in the lit
       medium: up to 6 depth taps x 3 octaves per froxel, ~238 M noise calls a frame at 4 px / 256 slices.

@@ -1572,7 +1572,8 @@ bool hazeFogLightFromTable<T : IHazeFogLightTable>(T table, HazeMedium m, vec3 s
   // The sky light through the fog above and below is stored over exp(-tau) of its column (rows 0-2); the point's own
   // columns put it back. The light falls about as exp(-tau), steeply in a thick rolling bank, and interpolated as it
   // was it read up to several times too bright there. The column down is the ground's column less the one above:
-  // apExponentialColumn's straight-down form overflows past ~87 scale heights.
+  // two upward columns, which stay in float range from any height (so does apExponentialColumn's downward form since
+  // its 2026-12-21 fix, lib/exponential_column.h).
   const bool fog = args.fogExtinctionPerKm > 0.0f && args.hazeInterior == 0u;
   const float s = layers > 1u ? layerScale : 1.0f;
   const float columnUp = fog ? hazeFogColumn(m.fogAltitudeKm, 1.0f, kHazeInfiniteKm, args) : 0.0f;
