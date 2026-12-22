@@ -32,6 +32,7 @@
 #include "celestial.h"
 #include "ground_field.h"
 #include "haze_roll.h"
+#include "haze_volumes.h"
 #include "night_gain.h"
 #include "pass_recorder.h"
 
@@ -212,6 +213,7 @@ struct Renderer::Impl {
   void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void buildHazeVolumes(PassRecorder& rec);
+  void dispatchHazeVolumeMask(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid);
   void advanceHazeRolling(float dt);
   float hazeRollFeatureKm() const;
   void dispatchAerialPerspective(PassRecorder& rec);
@@ -386,6 +388,16 @@ struct Renderer::Impl {
   // Local fog volumes (buildHazeVolumes) and the rolling fog's wind displacement (bank cells, Y-up, wrapped: haze_roll.h).
   Buffer   m_hazeVolumeBuffer;
   uint32_t m_hazeVolumeCount = 0u;
+  HazeVolumeSelection m_hazeVolumeSelection;
+  // The per-block volume mask (dispatchHazeVolumeMask), its capacity in blocks, and its counters with their
+  // readback ring: the blocks where the cap left a volume out, as last read back.
+  static constexpr uint32_t kHazeVolumeMaskStatSlots = 3u;
+  Buffer   m_hazeVolumeMask;
+  uint32_t m_hazeVolumeMaskCapacity = 0u;
+  Buffer   m_hazeVolumeMaskStats;
+  Buffer   m_hazeVolumeMaskStatsReadback[kHazeVolumeMaskStatSlots];
+  bool     m_hazeVolumeMaskStatsPending[kHazeVolumeMaskStatSlots] = {};
+  uint32_t m_hazeVolumeBlocksOverCap = 0u;
   double   m_hazeRollOffsetCells[3] = { 0.0, 0.0, 0.0 };
   bool     m_hazeTestVolumePlaced = false;
   Vector3  m_hazeTestVolumeCenter;

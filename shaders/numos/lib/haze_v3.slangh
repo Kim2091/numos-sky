@@ -377,16 +377,69 @@ vec2 hazeRollLight(vec3 worldPos, float fogAltitudeKm, float footprintWorld, flo
               hazeRollBankFactor(hazeRollBankShape(p, layerFootprint, args), amplitude, height).y);
 }
 
-// A local volume's weight at a point: 1 inside, fading to 0 across its soft edge.
-float hazeVolumeWeight(HazeFogVolume v, vec3 worldPos) {
-  const vec3 d = worldPos - v.center;
-  if (dot(d, d) > v.boundRadius * v.boundRadius) {
+// A local volume's weight at a point: 1 inside, fading to 0 across its soft edge. Reads volume i piece by piece:
+// the centre and bound first, the shape only for a point inside the bound.
+float hazeVolumeWeight(ConstantBuffer<HazeFogVolumeList> volumes, uint i, vec3 worldPos) {
+  const vec3 d = worldPos - volumes.volumes[i].center;
+  const float bound = volumes.volumes[i].boundRadius;
+  if (dot(d, d) > bound * bound) {
     return 0.0f;
   }
-  const vec3 q = vec3(dot(v.toUnitX, d), dot(v.toUnitY, d), dot(v.toUnitZ, d));
-  const float r = v.shape == HAZE_VOLUME_SHAPE_BOX ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
-  const float soft = clamp(v.softness, 1e-3f, 1.0f);
+  const vec3 q = vec3(dot(volumes.volumes[i].toUnitX, d), dot(volumes.volumes[i].toUnitY, d),
+                      dot(volumes.volumes[i].toUnitZ, d));
+  const float r = volumes.volumes[i].shape == HAZE_VOLUME_SHAPE_BOX ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
+  const float soft = clamp(volumes.volumes[i].softness, 1e-3f, 1.0f);
   return 1.0f - smoothstep(1.0f - soft, 1.0f, r);
+}
+
+// The share of the volumes' fog left at a forward distance: all of it, fading to none over the last fifth of
+// the froxel range, as the rolling fog fades (hazeRollFactor). Past the range the far field knows no volumes,
+// so a fog bank thins out toward the range's end instead of stopping at a plane that turns with the camera.
+float hazeVolumeRangeFade(float forwardWorld, AtmosphereArgs args) {
+  return 1.0f - smoothstep(0.8f * args.apFroxelRange, args.apFroxelRange, forwardWorld);
+}
+
+// The volumes' running sum at a point, added up in the list's order (the priority order, lowest first).
+struct HazeVolumeSum {
+  float fogFactor;   // the rolling fog's factor, times 1 - w of each replacing volume
+  float keep;        // share of the fog and the added volumes that subtracting volumes leave
+  vec3  scattering;
+  float extinction;
+  float g;
+  vec3  ambient;
+  vec3  emission;
+};
+
+HazeVolumeSum hazeVolumeSumBegin(float rollFactor) {
+  HazeVolumeSum s;
+  s.fogFactor = rollFactor;
+  s.keep = 1.0f;
+  s.scattering = vec3(0.0f);
+  s.extinction = 0.0f;
+  s.g = 0.0f;
+  s.ambient = vec3(0.0f);
+  s.emission = vec3(0.0f);
+  return s;
+}
+
+// Volume i at weight w > 0. Its medium is read only here, for a point really inside.
+void hazeVolumeSumAdd(inout HazeVolumeSum s, ConstantBuffer<HazeFogVolumeList> volumes, uint i, float w) {
+  const uint blend = volumes.volumes[i].blend;
+  const float extinction = volumes.volumes[i].extinction;
+  if (blend == HAZE_VOLUME_BLEND_SUBTRACT) {
+    s.keep *= 1.0f - w * saturate(extinction);
+    return;
+  }
+  if (blend == HAZE_VOLUME_BLEND_REPLACE) {
+    s.fogFactor *= 1.0f - w;
+  }
+  const float sigma = w * max(extinction, 0.0f);
+  const vec3 sc = sigma * saturate(volumes.volumes[i].albedo);
+  s.extinction += sigma;
+  s.scattering += sc;
+  s.g += hazeGrey(sc) * volumes.volumes[i].anisotropy;
+  s.ambient += sc * max(volumes.volumes[i].ambient, vec3(0.0f));
+  s.emission += w * max(volumes.volumes[i].emission, vec3(0.0f));
 }
 
 // Haze Near Clear Zone: the share of the fog and haze left at a distance from the camera. Only the camera's own
@@ -397,69 +450,98 @@ float hazeNearFade(float distanceKm, AtmosphereArgs args) {
     ? smoothstep(0.0f, args.hazeNearFadeKm, distanceKm) : 1.0f;
 }
 
-// The full medium at a world point (see above), with the rolling fog's density factor given. excessPerKm: its
-// grey extinction over the mean profile's (negative where rolling fog thins or a volume removes fog).
-HazeMedium hazeMediumRolled(vec3 worldPos, float rollFactor, StructuredBuffer<HazeFogVolume> volumes,
-                            AtmosphereArgs args, out float excessPerKm) {
+// The medium at a point before the volumes, with the clear zone applied. fogMeanScattering and fogMean are the
+// mean profile's fog there, which the rolling fog and the volumes scale.
+HazeMedium hazeMediumCleared(vec3 worldPos, AtmosphereArgs args, out vec3 fogMeanScattering, out float fogMean) {
   HazeMedium m = hazeMedium(worldPos, args);
-  excessPerKm = 0.0f;
-  if (args.hazeTestMedium != kHazeTestOff) {
-    return m;
-  }
   // The clear zone thins the fog and the air's haze, not the volumes the host placed there.
   const float nearFade = hazeNearFade(length(numosWorldToAirKmYUp(worldPos - args.cameraPosition, args)), args);
   m.rayleighScattering *= nearFade;
   m.mieScattering *= nearFade;
   m.extinction *= nearFade;
-  const vec3 fogMeanScattering = m.fogScattering * nearFade;
-  const float fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args) * nearFade;
-  float fogFactor = rollFactor;
-  vec3 volScattering = vec3(0.0f);
-  float volExtinction = 0.0f;
-  float volG = 0.0f;
-  vec3 volAmbient = vec3(0.0f);
-  vec3 volEmission = vec3(0.0f);
-  float keep = 1.0f;  // share of the fog and the added volumes that subtracting volumes leave
-  const uint count = min(args.hazeVolumeCount, HAZE_MAX_VOLUMES);
-  for (uint i = 0u; i < count; ++i) {
-    const HazeFogVolume v = volumes[i];
-    const float w = hazeVolumeWeight(v, worldPos);
-    if (!(w > 0.0f)) {
-      continue;
-    }
-    if (v.blend == HAZE_VOLUME_BLEND_SUBTRACT) {
-      keep *= 1.0f - w * saturate(v.extinction);
-      continue;
-    }
-    if (v.blend == HAZE_VOLUME_BLEND_REPLACE) {
-      fogFactor *= 1.0f - w;
-    }
-    const float sigma = w * max(v.extinction, 0.0f);
-    const vec3 s = sigma * saturate(v.albedo);
-    volExtinction += sigma;
-    volScattering += s;
-    volG += hazeGrey(s) * v.anisotropy;
-    volAmbient += s * max(v.ambient, vec3(0.0f));
-    volEmission += w * max(v.emission, vec3(0.0f));
-  }
-  const float fogScale = fogFactor * keep;
+  fogMeanScattering = m.fogScattering * nearFade;
+  fogMean = hazeFogExtinctionAt(m.fogAltitudeKm, args) * nearFade;
+  return m;
+}
+
+// The rolling fog and the volumes' sum applied to the cleared medium. excessPerKm: its grey extinction over the
+// mean profile's (negative where rolling fog thins or a volume removes fog).
+HazeMedium hazeMediumWithVolumes(HazeMedium m, vec3 fogMeanScattering, float fogMean, HazeVolumeSum s,
+                                 AtmosphereArgs args, out float excessPerKm) {
+  const float keep = s.keep;
+  const float fogScale = s.fogFactor * keep;
   m.fogScattering = fogMeanScattering * fogScale;
-  m.volumeScattering = volScattering * keep;
-  m.volumeAnisotropy = clamp(volG / max(hazeGrey(volScattering), 1e-12f), -0.95f, 0.95f);
-  m.emission += volEmission * keep;
-  const float excess = fogMean * (fogScale - 1.0f) + volExtinction * keep;
+  m.volumeScattering = s.scattering * keep;
+  m.volumeAnisotropy = clamp(s.g / max(hazeGrey(s.scattering), 1e-12f), -0.95f, 0.95f);
+  m.emission += s.emission * keep;
+  const float excess = fogMean * (fogScale - 1.0f) + s.extinction * keep;
   m.extinction += vec3(excess);
   m.ambientSource = (m.rayleighScattering + m.mieScattering + m.fogScattering + m.volumeScattering) * hazeAmbient(args)
-                  + volAmbient * keep;
+                  + s.ambient * keep;
   excessPerKm = excess;
   return m;
 }
 
+// The full medium at a world point (see above), with the rolling fog's density factor given; forwardWorld is
+// the point's forward distance (hazeVolumeRangeFade). Every volume in the list is tested: the reference passes,
+// which march per pixel and have no per-block mask.
+HazeMedium hazeMediumRolled(vec3 worldPos, float forwardWorld, float rollFactor, ConstantBuffer<HazeFogVolumeList> volumes,
+                            AtmosphereArgs args, out float excessPerKm) {
+  excessPerKm = 0.0f;
+  if (args.hazeTestMedium != kHazeTestOff) {
+    return hazeMedium(worldPos, args);
+  }
+  vec3 fogMeanScattering;
+  float fogMean;
+  const HazeMedium m = hazeMediumCleared(worldPos, args, fogMeanScattering, fogMean);
+  HazeVolumeSum s = hazeVolumeSumBegin(rollFactor);
+  const float rangeFade = hazeVolumeRangeFade(forwardWorld, args);
+  const uint count = rangeFade > 0.0f ? min(args.hazeVolumeCount, HAZE_MAX_VOLUMES) : 0u;
+  for (uint i = 0u; i < count; ++i) {
+    const float w = hazeVolumeWeight(volumes, i, worldPos) * rangeFade;
+    if (w > 0.0f) {
+      hazeVolumeSumAdd(s, volumes, i, w);
+    }
+  }
+  return hazeMediumWithVolumes(m, fogMeanScattering, fogMean, s, args, excessPerKm);
+}
+
+// The same, visiting only the volumes whose bit is on in the block's mask (haze_v3_volume_mask), from the
+// lowest bit up: the priority order. No bit on: no volume work at all.
+HazeMedium hazeMediumRolledMasked(vec3 worldPos, float forwardWorld, float rollFactor,
+                                  ConstantBuffer<HazeFogVolumeList> volumes, uint2 mask, AtmosphereArgs args,
+                                  out float excessPerKm) {
+  excessPerKm = 0.0f;
+  if (args.hazeTestMedium != kHazeTestOff) {
+    return hazeMedium(worldPos, args);
+  }
+  vec3 fogMeanScattering;
+  float fogMean;
+  const HazeMedium m = hazeMediumCleared(worldPos, args, fogMeanScattering, fogMean);
+  HazeVolumeSum s = hazeVolumeSumBegin(rollFactor);
+  const float rangeFade = hazeVolumeRangeFade(forwardWorld, args);
+  if (!(rangeFade > 0.0f)) {
+    mask = uint2(0u);
+  }
+  for (uint word = 0u; word < 2u; ++word) {
+    uint bits = word == 0u ? mask.x : mask.y;
+    while (bits != 0u) {
+      const uint i = word * 32u + firstbitlow(bits);
+      bits &= bits - 1u;
+      const float w = hazeVolumeWeight(volumes, i, worldPos) * rangeFade;
+      if (w > 0.0f) {
+        hazeVolumeSumAdd(s, volumes, i, w);
+      }
+    }
+  }
+  return hazeMediumWithVolumes(m, fogMeanScattering, fogMean, s, args, excessPerKm);
+}
+
 // The same at a point, with the rolling fog sampled there and band-limited to footprintWorld.
 HazeMedium hazeMediumFull(vec3 worldPos, float footprintWorld, float forwardWorld,
-                          StructuredBuffer<HazeFogVolume> volumes, AtmosphereArgs args, out float excessPerKm) {
+                          ConstantBuffer<HazeFogVolumeList> volumes, AtmosphereArgs args, out float excessPerKm) {
   const float roll = hazeRollFactor(worldPos, hazeMedium(worldPos, args).fogAltitudeKm, footprintWorld, forwardWorld, args);
-  return hazeMediumRolled(worldPos, roll, volumes, args, excessPerKm);
+  return hazeMediumRolled(worldPos, forwardWorld, roll, volumes, args, excessPerKm);
 }
 
 // ============================================================================

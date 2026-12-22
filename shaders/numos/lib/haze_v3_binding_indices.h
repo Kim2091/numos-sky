@@ -26,6 +26,14 @@
 #define HAZE_LIT_CLOUD_SKY_INPUT         16
 #define HAZE_LIT_SUN_VISIBILITY          17
 #define HAZE_LIT_LOCAL_VISIBILITY        18
+#define HAZE_LIT_VOLUME_MASK             19
+
+// haze_v3_volume_mask: which fog volumes may touch each block of the lit pass (lib/haze_v3_volume.h).
+#define HAZE_MASK_ATMOSPHERE_ARGS        0
+#define HAZE_MASK_CAMERA                 1
+#define HAZE_MASK_VOLUMES                2
+#define HAZE_MASK_OUTPUT                 3
+#define HAZE_MASK_STATS                  4
 
 // haze_v3_far_sun: the sun's visibility of the air past the froxel range, per froxel column.
 #define HAZE_FAR_SUN_ATMOSPHERE_ARGS         0

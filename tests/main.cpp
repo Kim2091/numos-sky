@@ -32,6 +32,7 @@
 
 #include "../src/ground_field.h"
 #include "../src/haze_roll.h"
+#include "../src/haze_volumes.h"
 #include "ground_host.h"
 #include "ground_scenarios.h"
 #include "../src/night_gain.h"
@@ -309,7 +310,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 47);
+  CHECK(passCount() == 48);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -887,6 +888,176 @@ static void testHazeInteriorDimLamps() {
   CHECK(o.apLocalLightCount == 37u);
   CHECK(gpu.litArgs.apLocalLightCount == 37u && gpu.litArgs.apLocalLightShadows == 1u);
   renderer.releaseGpuResources(gpu);
+}
+
+// Local fog volumes on the CPU (src/haze_volumes.h): the bounding sphere holds the shape, only volumes in view
+// are kept, the nearest HAZE_MAX_VOLUMES of them, uploaded in the host's (priority) order.
+static void testHazeVolumeSelection() {
+  const auto len = [](const Vector3& a) { return std::sqrt(dot(a, a)); };
+  // Bounds: a rotated box's farthest corner, an ellipsoid's longest axis, a skewed ellipsoid's points.
+  {
+    FogVolume box;
+    box.shape = FogVolume::Box;
+    const float c = std::cos(0.5f), s = std::sin(0.5f);
+    box.halfAxisX = Vector3(10.0f * c, 0.0f, 10.0f * s);
+    box.halfAxisY = Vector3(0.0f, 2.0f, 0.0f);
+    box.halfAxisZ = Vector3(-3.0f * s, 0.0f, 3.0f * c);
+    CHECK(std::fabs(hazeVolumeBoundRadius(box) - std::sqrt(100.0f + 4.0f + 9.0f)) < 1e-4f);
+    FogVolume ellipsoid = box;
+    ellipsoid.shape = FogVolume::Ellipsoid;
+    CHECK(std::fabs(hazeVolumeBoundRadius(ellipsoid) - 10.0f) < 1e-4f);
+    FogVolume skewed = ellipsoid;
+    skewed.halfAxisY = Vector3(6.0f, 2.0f, 6.0f);  // not at a right angle to X
+    const float bound = hazeVolumeBoundRadius(skewed);
+    float farthest = 0.0f;
+    for (int i = 0; i < 64; ++i) {
+      for (int j = 0; j < 32; ++j) {
+        const float phi = 6.2831853f * float(i) / 64.0f, theta = 3.14159265f * (float(j) + 0.5f) / 32.0f;
+        const Vector3 p = skewed.halfAxisX * (std::sin(theta) * std::cos(phi)) + skewed.halfAxisY * (std::sin(theta) * std::sin(phi))
+                        + skewed.halfAxisZ * std::cos(theta);
+        farthest = std::max(farthest, len(p));
+      }
+    }
+    CHECK(bound >= farthest && bound < 1.5f * farthest);
+    HazeFogVolume g;
+    FogVolume flat;
+    flat.halfAxisZ = Vector3(0.0f, 0.0f, 0.0f);
+    CHECK(!packHazeVolume(flat, g));
+    CHECK(packHazeVolume(box, g) && g.shape == HAZE_VOLUME_SHAPE_BOX && g.boundRadius == hazeVolumeBoundRadius(box));
+    // toUnit takes a half axis to a unit axis.
+    const Vector3 hx = box.halfAxisX;
+    CHECK(std::fabs(g.toUnitX.x * hx.x + g.toUnitX.y * hx.y + g.toUnitX.z * hx.z - 1.0f) < 1e-5f);
+    CHECK(std::fabs(g.toUnitY.x * hx.x + g.toUnitY.y * hx.y + g.toUnitY.z * hx.z) < 1e-5f);
+  }
+
+  // The camera at the origin looking along +Z, 90 degrees each way, a 1000 m range.
+  HazeVolumeView view;
+  view.position = Vector3(0.0f, 0.0f, 0.0f);
+  view.forward = Vector3(0.0f, 0.0f, 1.0f);
+  const float r = std::sqrt(0.5f);
+  view.planes[0] = Vector3(r, 0.0f, r);
+  view.planes[1] = Vector3(-r, 0.0f, r);
+  view.planes[2] = Vector3(0.0f, r, r);
+  view.planes[3] = Vector3(0.0f, -r, r);
+  view.range = 1000.0f;
+  auto sphere = [](float x, float y, float z, float radius) {
+    FogVolume v;
+    v.center = Vector3(x, y, z);
+    v.halfAxisX = Vector3(radius, 0.0f, 0.0f);
+    v.halfAxisY = Vector3(0.0f, radius, 0.0f);
+    v.halfAxisZ = Vector3(0.0f, 0.0f, radius);
+    return v;
+  };
+  std::vector<FogVolume> list = {
+    sphere(0.0f, 0.0f, 100.0f, 10.0f),     // 0: ahead
+    sphere(0.0f, 0.0f, -100.0f, 10.0f),    // 1: behind
+    sphere(0.0f, 0.0f, -5.0f, 10.0f),      // 2: around the camera
+    sphere(0.0f, 0.0f, 1200.0f, 100.0f),   // 3: past the range
+    sphere(0.0f, 0.0f, 1050.0f, 100.0f),   // 4: reaches into the range's end
+    sphere(-300.0f, 0.0f, 100.0f, 50.0f),  // 5: off to the left
+    sphere(-130.0f, 0.0f, 100.0f, 50.0f),  // 6: reaches in from the left
+  };
+  // 7: a long thin box lying across the view, its centre far outside the side planes but its end inside.
+  FogVolume bar = sphere(-400.0f, 0.0f, 300.0f, 1.0f);
+  bar.shape = FogVolume::Box;
+  bar.halfAxisX = Vector3(350.0f, 0.0f, 0.0f);
+  list.push_back(bar);
+  std::vector<HazeFogVolume> out;
+  HazeVolumeSelection sel = selectHazeVolumes(list.data(), list.size(), view, out);
+  CHECK(sel.offered == 8u && sel.inView == 5u && sel.used == 5u && out.size() == 5u);
+  if (out.size() == 5u) {
+    const float zs[5] = { 100.0f, -5.0f, 1050.0f, 100.0f, 300.0f };  // the host's order: 0, 2, 4, 6, 7
+    for (size_t i = 0; i < 5; ++i) {
+      CHECK(out[i].center.z == zs[i]);
+    }
+  }
+
+  // More than the limit in view: the nearest are kept, then handed over in the host's order.
+  std::vector<FogVolume> many;
+  for (uint32_t i = 0; i < HAZE_MAX_VOLUMES + 10u; ++i) {
+    // Far ones first in the list: the nearest are the last.
+    many.push_back(sphere(0.0f, 0.0f, 900.0f - 10.0f * float(i), 2.0f));
+  }
+  sel = selectHazeVolumes(many.data(), many.size(), view, out);
+  CHECK(sel.inView == HAZE_MAX_VOLUMES + 10u && sel.used == HAZE_MAX_VOLUMES && out.size() == HAZE_MAX_VOLUMES);
+  bool ordered = true;
+  for (size_t i = 0; i < out.size(); ++i) {
+    ordered = ordered && out[i].center.z == 900.0f - 10.0f * float(i + 10u);
+  }
+  CHECK(ordered);
+  // Ties (every volume the camera is inside is at distance 0): the host's order decides which stay.
+  std::vector<FogVolume> around;
+  for (uint32_t i = 0; i < HAZE_MAX_VOLUMES + 4u; ++i) {
+    around.push_back(sphere(0.0f, 0.0f, 0.0f, 20.0f + float(i)));
+  }
+  sel = selectHazeVolumes(around.data(), around.size(), view, out);
+  CHECK(out.size() == HAZE_MAX_VOLUMES && out.front().boundRadius == 20.0f && out.back().boundRadius == 20.0f + float(HAZE_MAX_VOLUMES - 1u));
+}
+
+// Fog volumes through the renderer: given from the first frame (the volume list existed only after its first
+// fill once), the mask pass runs only while one is in view, the lit pass sees the used count, and the
+// outputs report it.
+static void testHazeVolumes() {
+  LifetimeGpu gpu;
+  const GpuHandle depth = gpu.make();  // host-owned linear view Z
+  Renderer renderer;
+  Settings s;
+  s.hazeMode = 1;
+  renderer.setSettings(s);
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  auto volume = [](float z) {
+    FogVolume v;
+    v.center = Vector3(0.0f, 2.0f, z);
+    v.halfAxisX = Vector3(5.0f, 0.0f, 0.0f);
+    v.halfAxisY = Vector3(0.0f, 5.0f, 0.0f);
+    v.halfAxisZ = Vector3(0.0f, 0.0f, 5.0f);
+    return v;
+  };
+  const FogVolume both[2] = { volume(50.0f), volume(-50.0f) };
+  const FogVolume behind[1] = { volume(-50.0f) };
+  uint32_t frame = 0;
+  auto run = [&](const FogVolume* volumes, uint32_t count, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; ++i) {
+      ++frame;
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 1.0f / 60.0f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.hostUnitsPerMeter = 1.0f;
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      in.fogVolumes = volumes;
+      in.fogVolumeCount = count;
+      renderer.beginFrame(gpu, in);
+      renderer.dispatchPostDepth(gpu, depth, 1e9f);
+    }
+  };
+  auto count = [&](PassId p) { return std::count(gpu.passes.begin(), gpu.passes.end(), uint32_t(p)); };
+  run(both, 2u, 3u);
+  CHECK(count(PassId::haze_v3_volume_mask) == 3 && count(PassId::haze_v3_lit_medium) == 3);
+  CHECK(gpu.litArgs.hazeVolumeCount == 1u);
+  const FrameOutputs& o = renderer.outputs();
+  CHECK(o.fogVolumesOffered == 2u && o.fogVolumesInView == 1u && o.fogVolumesUsed == 1u && o.fogVolumeBlocksOverCap == 0u);
+  // Only a volume behind the camera: no mask pass, nothing for the lit pass.
+  run(behind, 1u, 2u);
+  CHECK(count(PassId::haze_v3_volume_mask) == 3 && count(PassId::haze_v3_lit_medium) == 5);
+  CHECK(gpu.litArgs.hazeVolumeCount == 0u);
+  CHECK(renderer.outputs().fogVolumesOffered == 1u && renderer.outputs().fogVolumesUsed == 0u);
+  // Legacy haze: volumes are not used at all.
+  s.hazeMode = 0;
+  renderer.setSettings(s);
+  run(both, 2u, 2u);
+  CHECK(count(PassId::haze_v3_volume_mask) == 3 && renderer.outputs().fogVolumesUsed == 0u);
+  renderer.releaseGpuResources(gpu);
+  CHECK(gpu.live.size() == 1 && gpu.live.count(depth) == 1);
 }
 
 // The rolling fog's wind offset (src/haze_roll.h): wrapped to the noise's period, it must stand for the same
@@ -2410,6 +2581,8 @@ int main(int argc, char** argv) {
   testHazeHostFog();
   testHazeInteriorDimLamps();
   testHazeRollWind();
+  testHazeVolumeSelection();
+  testHazeVolumes();
   testSkyLutsStayCached();
   testWorldScaleInvariance();
   testGroundField();

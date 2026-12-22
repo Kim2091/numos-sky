@@ -2305,7 +2305,7 @@ void Renderer::Impl::advanceHazeRolling(float dt) {
 }
 
 // Local fog volumes for the v3 haze: the host's (FrameInputs::fogVolumes) and the test volume, the
-// HAZE_MAX_VOLUMES nearest that reach into the froxel range, in the form the shaders test points with.
+// HAZE_MAX_VOLUMES nearest in view, in the host's order (src/haze_volumes.h). After setAerialPerspectiveCamera.
 void Renderer::Impl::buildHazeVolumes(PassRecorder& rec) {
   m_hazeVolumeCount = 0u;
   std::vector<FogVolume> all;
@@ -2337,60 +2337,25 @@ void Renderer::Impl::buildHazeVolumes(PassRecorder& rec) {
   } else {
     m_hazeTestVolumePlaced = false;
   }
+  // Created before the first fill (the v3 passes declare it whether or not any volume exists).
+  if (!m_hazeVolumeBuffer.isValid()) {
+    replaceBuffer(rec, m_hazeVolumeBuffer, createBuffer(rec, "Haze v3 Fog Volumes",
+      BufferUsage::Constant, sizeof(HazeFogVolumeList)));
+  }
+  m_hazeVolumeSelection = HazeVolumeSelection {};
+  m_hazeVolumeSelection.offered = static_cast<uint32_t>(all.size());
   if (all.empty() || m_settings.hazeMode == 0) {
     return;
   }
-  struct Ranked { float distance; HazeFogVolume gpu; };
-  std::vector<Ranked> ranked;
-  const float range = std::max(apGrid().range, 1.0f);
-  for (const FogVolume& v : all) {
-    // Columns: the half axes. The shader takes (p - centre) into the unit shape with the inverse.
-    const float m[3][3] = { { v.halfAxisX.x, v.halfAxisY.x, v.halfAxisZ.x },
-                            { v.halfAxisX.y, v.halfAxisY.y, v.halfAxisZ.y },
-                            { v.halfAxisX.z, v.halfAxisY.z, v.halfAxisZ.z } };
-    const float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-                    - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-                    + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-    if (!(std::abs(det) > 1e-12f)) {
-      continue;
-    }
-    const float inv = 1.0f / det;
-    HazeFogVolume g {};
-    g.center = vec3(v.center.x, v.center.y, v.center.z);
-    g.toUnitX = vec3((m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inv,
-                     (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv);
-    g.toUnitY = vec3((m[1][2] * m[2][0] - m[1][0] * m[2][2]) * inv, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv,
-                     (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inv);
-    g.toUnitZ = vec3((m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inv,
-                     (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv);
-    g.shape = v.shape == FogVolume::Box ? HAZE_VOLUME_SHAPE_BOX : HAZE_VOLUME_SHAPE_ELLIPSOID;
-    g.blend = std::min(v.blend, 2u);
-    g.softness = std::clamp(v.softness, 0.0f, 1.0f);
-    g.extinction = v.blend == FogVolume::Subtract ? std::clamp(v.subtractShare, 0.0f, 1.0f)
-                                                  : 3.912f / (std::max(v.visibilityMeters, 0.01f) * 0.001f);
-    g.albedo = vec3(v.albedo.x, v.albedo.y, v.albedo.z);
-    g.anisotropy = std::clamp(v.anisotropy, -0.95f, 0.95f);
-    // Emission per meter of the volume's fog, as radiance per haze km.
-    g.emission = vec3(v.emission.x * 1000.0f, v.emission.y * 1000.0f, v.emission.z * 1000.0f);
-    g.ambient = vec3(v.ambient.x, v.ambient.y, v.ambient.z);
-    const auto len = [](const Vector3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); };
-    g.boundRadius = v.shape == FogVolume::Box ? len(v.halfAxisX) + len(v.halfAxisY) + len(v.halfAxisZ)
-                                              : std::max(len(v.halfAxisX), std::max(len(v.halfAxisY), len(v.halfAxisZ)));
-    const Vector3 d = v.center - m_inputs.cameraPosition;
-    const float distance = std::max(len(d) - g.boundRadius, 0.0f);
-    if (distance > range * 2.0f) {
-      continue;  // the froxel range is forward depth; twice it covers the screen's corners
-    }
-    ranked.push_back({ distance, g });
-  }
-  const size_t keep = std::min(ranked.size(), static_cast<size_t>(HAZE_MAX_VOLUMES));
-  std::partial_sort(ranked.begin(), ranked.begin() + keep, ranked.end(),
-    [](const Ranked& a, const Ranked& b) { return a.distance < b.distance; });
+  HazeVolumeView view;
+  view.position = m_apCameraPosition;
+  view.forward = m_apCameraForward;
+  std::copy(std::begin(m_apFrustumPlanes), std::end(m_apFrustumPlanes), std::begin(view.planes));
+  view.range = std::max(apGrid().range, 1.0f);
   std::vector<HazeFogVolume> packed;
-  for (size_t i = 0; i < keep; ++i) {
-    packed.push_back(ranked[i].gpu);
-  }
+  m_hazeVolumeSelection = selectHazeVolumes(all.data(), all.size(), view, packed);
   if (!packed.empty()) {
+    // A partial write (the buffer has a tail pad), so a host may update it in place.
     rec.gpu().updateBuffer(m_hazeVolumeBuffer.handle, 0, sizeof(HazeFogVolume) * packed.size(), packed.data());
   }
   m_hazeVolumeCount = static_cast<uint32_t>(packed.size());
@@ -2565,11 +2530,6 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
     replaceBuffer(rec, m_apLightClusterBuffer, createBuffer(rec, "Atmosphere AP Light Clusters",
       BufferUsage::Structured, sizeof(uint32_t) * requiredUints));
     m_apLightClusterCapacity = requiredUints;
-  }
-  if (!m_hazeVolumeBuffer.isValid()) {
-    // Fixed capacity; the v3 passes declare it whether or not any volume exists.
-    replaceBuffer(rec, m_hazeVolumeBuffer, createBuffer(rec, "Haze v3 Fog Volumes",
-      BufferUsage::Structured, sizeof(HazeFogVolume) * HAZE_MAX_VOLUMES));
   }
   if (!m_apLightBuffer.isValid()) {
     // The lighting pass declares the buffer whether or not any light survived.
@@ -2898,6 +2858,60 @@ void Renderer::Impl::dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, cons
   m_hazeFarSunValid = true;
 }
 
+// The per-block fog volume mask (haze_v3_volume_mask): for every block of the lit pass, which volumes may touch
+// it, at most HAZE_VOLUME_BLOCK_CAP. Runs only while a volume is in view; the lit pass reads no mask otherwise.
+// The pass counts the blocks where the cap left a volume out; the count comes back a few frames late
+// (FrameOutputs::fogVolumeBlocksOverCap).
+void Renderer::Impl::dispatchHazeVolumeMask(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid) {
+  const uint32_t blocks = args.apLocalLightTilesX * args.apLocalLightTilesY * grid.z;
+  if (!m_hazeVolumeMask.isValid() || m_hazeVolumeMaskCapacity < blocks) {
+    // The lit pass declares it whether or not a volume is in view.
+    replaceBuffer(rec, m_hazeVolumeMask, createBuffer(rec, "Haze v3 Volume Mask",
+      BufferUsage::Structured, sizeof(uint32_t) * 2u * std::max(blocks, 1u)));
+    m_hazeVolumeMaskCapacity = blocks;
+  }
+  if (!m_hazeVolumeMaskStats.isValid()) {
+    replaceBuffer(rec, m_hazeVolumeMaskStats, createBuffer(rec, "Haze v3 Volume Mask Stats",
+      BufferUsage::Structured, sizeof(uint32_t) * HAZE_VOLUME_MASK_STATS_COUNT));
+    for (Buffer& readback : m_hazeVolumeMaskStatsReadback) {
+      replaceBuffer(rec, readback, createBuffer(rec, "Haze v3 Volume Mask Stats Readback",
+        BufferUsage::Readback, sizeof(uint32_t) * HAZE_VOLUME_MASK_STATS_COUNT));
+    }
+  }
+  for (uint32_t i = 0; i < kHazeVolumeMaskStatSlots; ++i) {
+    uint32_t counts[HAZE_VOLUME_MASK_STATS_COUNT];
+    if (m_hazeVolumeMaskStatsPending[i] && rec.gpu().readBuffer(m_hazeVolumeMaskStatsReadback[i].handle, counts, sizeof(counts))) {
+      m_hazeVolumeMaskStatsPending[i] = false;
+      m_hazeVolumeBlocksOverCap = counts[HAZE_VOLUME_MASK_STATS_BLOCKS_OVER_CAP];
+    }
+  }
+  if (args.hazeVolumeCount == 0u) {
+    m_hazeVolumeBlocksOverCap = 0u;
+    return;
+  }
+  GpuZone inner(rec.gpu(), "Haze v3 Volume Mask");
+  // A partial write (the buffer has a tail pad), so a host may update it in place.
+  const uint32_t zero[HAZE_VOLUME_MASK_STATS_COUNT] = {};
+  rec.gpu().updateBuffer(m_hazeVolumeMaskStats.handle, 0, sizeof(zero), zero);
+  rec.bindConstants(HAZE_MASK_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+  rec.bindConstants(HAZE_MASK_CAMERA, &m_inputs.camera, sizeof(Camera));
+  rec.bindBuffer(HAZE_MASK_VOLUMES, m_hazeVolumeBuffer);
+  rec.bindBuffer(HAZE_MASK_OUTPUT, m_hazeVolumeMask);
+  rec.bindBuffer(HAZE_MASK_STATS, m_hazeVolumeMaskStats);
+  rec.setPass(PassId::haze_v3_volume_mask);
+  rec.dispatch((args.apLocalLightTilesX + 3u) / 4u, (args.apLocalLightTilesY + 3u) / 4u, (grid.z + 3u) / 4u);
+  rec.barrier();
+  // Without a free readback slot this frame's count is dropped.
+  for (uint32_t i = 0; i < kHazeVolumeMaskStatSlots; ++i) {
+    if (!m_hazeVolumeMaskStatsPending[i]) {
+      rec.gpu().copyBuffer(m_hazeVolumeMaskStatsReadback[i].handle, 0, m_hazeVolumeMaskStats.handle, 0,
+                           sizeof(uint32_t) * HAZE_VOLUME_MASK_STATS_COUNT);
+      m_hazeVolumeMaskStatsPending[i] = true;
+      break;
+    }
+  }
+}
+
 // Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
 // in dispatchPostDepth, as the sampling rule and the reference read this frame's linear view Z.
 // sunShadow: the froxel lighting pass traced the sun's visibility this frame (m_apFroxelLighting at
@@ -2918,6 +2932,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   const GpuHandle shapingSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::ClampToEdge, SamplerDesc::kLodClampNone);
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
 
+  dispatchHazeVolumeMask(rec, args, grid);
   {
     GpuZone inner(rec.gpu(), "Haze v3 Lit Medium");
     AtmosphereArgs litArgs = args;
@@ -2941,6 +2956,7 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
     rec.bindTexture(HAZE_LIT_SHAPING_ATLAS, hazeShapingAtlas());
     rec.bindSampler(HAZE_LIT_SHAPING_SAMPLER, shapingSampler);
     rec.bindBuffer(HAZE_LIT_VOLUMES, m_hazeVolumeBuffer);
+    rec.bindBuffer(HAZE_LIT_VOLUME_MASK, m_hazeVolumeMask);
     rec.bindTexture(HAZE_LIT_SUN_VISIBILITY, m_apFroxelLighting[m_apHistoryIndex]);
     rec.bindTexture(HAZE_LIT_LOCAL_VISIBILITY, m_apFroxelAux[m_apAuxOutputIndex]);
     rec.setPass(PassId::haze_v3_lit_medium);
@@ -5152,6 +5168,10 @@ void Renderer::Impl::publishOutputs() {
   o.moonDiscGain = m_nightGains.moonDisc;
   o.groundLevelMeasured = m_groundLevelMeasured;
   o.cloudMarchStride = cloudMarchStride();
+  o.fogVolumesOffered = m_hazeVolumeSelection.offered;
+  o.fogVolumesInView = m_hazeVolumeSelection.inView;
+  o.fogVolumesUsed = m_hazeVolumeCount;
+  o.fogVolumeBlocksOverCap = m_hazeVolumeBlocksOverCap;
   o.apLights = m_apLightBuffer.handle;
   o.apLightClusters = m_apLightClusterBuffer.handle;
   o.cloudNvdfSdf = m_cloudNvdfSdf[m_cloudNvdfSdfFront].handle;

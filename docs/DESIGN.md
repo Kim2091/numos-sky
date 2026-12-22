@@ -300,6 +300,28 @@ maps, lightning placement and the far fog's analytic column. The field would rea
 system and it was not made blind: it needs GPU runs to validate. The CPU field above is already
 world-anchored and is exactly the input it would use.
 
+**Local fog volumes** (`FrameInputs::fogVolumes`, v3 haze only) are boxes and ellipsoids with a soft edge that
+add fog, keep it out or replace it, each with its own colour, glow and ambient light. The host gives them in
+priority order, lowest first. Their cost is bounded (measured on an RTX 5080 Laptop GPU at 1080p and froxel
+size 4, the zones plan's phase 0b):
+
+* only volumes in view are used: the bounding sphere against the froxel grid's frustum, then the
+  `kFogVolumeLimit` (64) nearest, handed to the shaders in the host's order (`src/haze_volumes.h`);
+* a small pass (`haze_v3_volume_mask`) writes, for every block of 8 x 8 froxels by one slice, 64 bits: one per
+  volume that may touch the block, by its bounding sphere and then by its own shape widened by the block's
+  size. The lit pass visits only those volumes, from the lowest bit up. The pass runs only while a volume is
+  in view; without one the haze costs what it did before;
+* at most `kFogVolumeBlockCap` (8) volumes per block, the highest in priority. A volume that fills the view
+  costs about 0.12 ms, so 8 stacked everywhere stay within 1 ms. Where more stack, the lowest-priority ones are
+  left out of that block, never thinned, so a "keep out" or "replace" volume still keeps the outdoor fog out.
+  The pass counts such blocks (`FrameOutputs::fogVolumeBlocksOverCap`, a few frames late) so the host can warn;
+* the volume list is a constant block, which cut the time per volume by about a third.
+
+The far field knows no volumes, so their fog fades out over the last fifth of the froxel range
+(`hazeVolumeRangeFade`, as the rolling fog fades) instead of stopping at a plane that turns with the camera.
+The reference haze tests every volume per sample, with the same fade. Overlapping volumes add up; a "keep out"
+volume keeps out every other volume's fog too, whatever the order.
+
 ## Night gain
 
 `rtx.atmosphere.nightGainStops` (default 0 = physical, range 0-16) multiplies the natural light of the night
