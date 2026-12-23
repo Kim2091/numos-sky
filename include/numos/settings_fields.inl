@@ -478,7 +478,7 @@ NUMOS_SETTING(bool, cloudShadowMapEnable, true, "rtx.atmosphere.cloudShadowMapEn
 NUMOS_SETTING(float, cloudShadowMapWindowKm, 6.0f, "rtx.atmosphere.cloudShadowMapWindowKm", 1.0f, 50.0f, 0,
   "The half-width, in kilometers, of the most detailed cloud shadow map level around the camera. Each further level is about 3.3 times wider, and the last reaches the horizon.")
 NUMOS_SETTING(float, cloudShadowMapRebakeDegrees, 0.1f, "rtx.atmosphere.cloudShadowMapRebakeDegrees", 0.0f, 10.0f, 0,
-  "How many degrees the sun has to move before the cloud shadow map is rebuilt. The map is also rebuilt when the camera moves a quarter of its width or the clouds change. 0 rebuilds it continuously.")
+  "How many degrees the sun has to move before the finest level of the cloud shadow map is rebuilt. The wider and coarser levels wait longer, up to Shadow Map Max Lag. The map is also rebuilt when the camera moves a quarter of its width or the clouds change. 0 rebuilds it continuously.")
 NUMOS_SETTING(int32_t, cloudShadowMapBakeRowsPerFrame, 32, "rtx.atmosphere.cloudShadowMapBakeRowsPerFrame", 8, 256, 0,
   "Cloud shadow map rebuilds are spread over several frames, this many rows (out of 256) per frame. Lower values make frames cheaper but follow a moving sun or camera more slowly.")
 NUMOS_SETTING(float, cloudShadowMapMaxLagDegrees, 0.25f, "rtx.atmosphere.cloudShadowMapMaxLagDegrees", 0.0f, 10.0f, 0,

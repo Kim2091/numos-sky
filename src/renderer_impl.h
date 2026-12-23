@@ -470,6 +470,7 @@ struct Renderer::Impl {
     float   centerU = 0.0f, halfU = 1.0f, centerV = 0.0f, halfV = 1.0f;
     Vector2 bakeCameraCloudXZ { 0.0f, 0.0f };
     uint32_t slot = 0;
+    uint32_t bake = 0;  // CloudShadowMapState::bakes when it was baked
   };
   struct CloudShadowMapState {
     CloudShadowCascade cascade[2][kCloudShadowMapCascades];  // [0] sun map, [1] horizon map
@@ -480,6 +481,7 @@ struct Renderer::Impl {
     bool     jobActive = false;
     uint32_t jobMap = 0, jobCascade = 0, jobRow = 0;
     CloudShadowCascade jobParams;
+    uint32_t bakes = 0;  // finished so far, all cascades
     // The sun's turn per frame, smoothed, for the re-bake rate (cloudShadowMapMaxLagDegrees).
     Vector3  lastSunDir { 0.0f, 0.0f, 0.0f };
     float    sunDegreesPerFrame = 0.0f;
