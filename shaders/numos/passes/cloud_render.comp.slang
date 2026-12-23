@@ -349,6 +349,9 @@ groupshared vec4 gs_cloudFresh[CLOUD_GROUP_Y][CLOUD_GROUP_X];
 groupshared vec4 gs_cloudFreshDepth[CLOUD_GROUP_Y][CLOUD_GROUP_X];
 groupshared float gs_cloudFreshFlash[CLOUD_GROUP_Y][CLOUD_GROUP_X];  // g_cloudFlashAccum of each march
 groupshared float gs_cloudFreshLayer2[CLOUD_GROUP_Y][CLOUD_GROUP_X];  // g_cloudLayer2Share of each march
+// Whether any pixel of the group can see cloud (cloudReachable). A group of which none can is written empty,
+// before the sky ring, the march, the gather and the resolve.
+groupshared uint gs_cloudWithinReach;
 
 // History for the temporal filter, reprojected through the point the cloud actually sits at (the
 // fresh transmittance-weighted mean depth), with the camera's translation, not just its rotation:
@@ -462,6 +465,28 @@ float cloudSurfaceDistanceKm(uint2 pixelCoord, CloudViewRay ray, AtmosphereArgs 
   // pixel's depth is its virtual distance, the eyepiece distance plus the distance from the
   // objective, so the march ends the eyepiece distance short of it.
   return max(numosWorldToKm(abs(linearViewZ) / ray.cosToForward, args) - ray.eyeDistanceKm, 0.0f);
+}
+
+// Whether the ray enters a cloud layer before its surface. The margin covers the march's sub-pixel ray offsets.
+bool cloudReachable(CloudViewRay ray, float tSurfaceKm, AtmosphereArgs args) {
+  const vec3 direction = worldToAtmosphereYUp(ray.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0);
+  const vec3 planetCenterKm = getCloudPlanetCenter(args);
+  const uint layers = args.cloudLayer2Enable != 0u ? 2u : 1u;
+  for (uint layer = 0u; layer < layers; ++layer) {
+    CloudSlab slab = cloudPrimarySlab(args);
+    if (layer != 0u) {
+      slab = cloudSecondSlab(args);
+    }
+    float tEntry;
+    float tExit;
+    // The far crossing always lies behind the near one, so it only counts where there is no near one.
+    if ((cloudSlabSpan(direction, planetCenterKm, args.planetRadius, slab.altitudeKm, slab.thicknessKm, 0, tEntry, tExit)
+         || cloudSlabSpan(direction, planetCenterKm, args.planetRadius, slab.altitudeKm, slab.thicknessKm, 1, tEntry, tExit))
+        && tEntry < tSurfaceKm * 1.01f + 0.01f) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Projects `worldPoint` to the previous frame's screen UV, unjittered: the history holds
@@ -1159,6 +1184,83 @@ void cloudFallbackPass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, A
 }
 #endif
 
+#if CLOUD_SCREEN_MARCH_ONLY
+// Writes the samples of a group's cells empty and returns true when none of their pixels can see cloud.
+bool cloudCellMarchOutOfReach(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, AtmosphereArgs args) {
+  const bool sixteenth = (args.cloudScreenInterleave & 0x80000u) != 0u;
+  const uint cellSize = sixteenth ? 4u : 2u;
+  const uint2 pixelCoord = dispatchId.xy * cellSize + (sixteenth ? cloudSixteenthPhase(args.cloudRenderFrameIdx)
+                                                                 : cloudQuarterPhase(args.cloudRenderFrameIdx));
+  if (all(groupThreadId.xy == uint2(0u))) {
+    gs_cloudWithinReach = 0u;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const bool inBounds = all(pixelCoord < outputDim);
+  float surfaceKm = kNoSurfaceKm;
+  if (inBounds) {
+    const CloudViewRay ray = cloudViewRay(pixelCoord, outputDim, vec2(0.0f), cloudLensSlotAtPixel(pixelCoord), args);
+    surfaceKm = cloudSurfaceDistanceKm(pixelCoord, ray, args);
+    if (cloudReachable(ray, surfaceKm, args)) {
+      InterlockedOr(gs_cloudWithinReach, 1u);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (gs_cloudWithinReach != 0u) {
+    return false;
+  }
+  if (all(dispatchId.xy < (outputDim + cellSize - 1u) / cellSize)) {
+    cloudFreshColor[dispatchId.xy] = vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    // w < 0: no sample, for a cell whose pixel lies outside the image.
+    cloudFreshDepth[dispatchId.xy] = vec4(-1.0f, 0.0f, surfaceKm, inBounds ? 0.0f : -1.0f);
+    cloudFreshAux[dispatchId.xy] = vec2(0.0f);
+  }
+  return true;
+}
+#endif
+
+#if CLOUD_SCREEN_REBUILD
+// Writes the group's pixels empty and returns true when none of them can see cloud.
+// The values are those of the empty-pixel skip: the history length carries over and the pixel is flagged empty.
+bool cloudRebuildOutOfReach(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, AtmosphereArgs args) {
+  if (all(groupThreadId.xy == uint2(0u))) {
+    gs_cloudWithinReach = 0u;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  float surfaceKm[4];
+  bool reachable = false;
+  for (uint sub = 0u; sub < 4u; ++sub) {
+    const uint2 pixelCoord = dispatchId.xy * 2u + uint2(sub & 1u, sub >> 1u);
+    surfaceKm[sub] = 0.0f;
+    if (all(pixelCoord < outputDim) && !reachable) {
+      const CloudViewRay ray = cloudViewRay(pixelCoord, outputDim, vec2(0.0f), cloudLensSlotAtPixel(pixelCoord), args);
+      surfaceKm[sub] = cloudSurfaceDistanceKm(pixelCoord, ray, args);
+      reachable = cloudReachable(ray, surfaceKm[sub], args);
+    }
+  }
+  if (reachable) {
+    InterlockedOr(gs_cloudWithinReach, 1u);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (gs_cloudWithinReach != 0u) {
+    return false;
+  }
+  const bool historyValid = (args.cloudScreenInterleave & 0x20000u) != 0u;
+  for (uint sub = 0u; sub < 4u; ++sub) {
+    const uint2 pixelCoord = dispatchId.xy * 2u + uint2(sub & 1u, sub >> 1u);
+    if (all(pixelCoord < outputDim)) {
+      const float historyLength = historyValid ? PrevCloudState.Load(int3(pixelCoord, 0)).x : 0.0f;
+      cloudRenderOutput[pixelCoord] = vec4(0.0f, 0.0f, 0.0f, 1.0f);
+      cloudDepthOutput[pixelCoord] = vec4(-1.0f, 0.0f, surfaceKm[sub], 0.0f);
+      cloudStateOutput[pixelCoord] = vec4(historyLength, 0.0f, 1.0f, 1.0f);
+    }
+  }
+  if (all(groupThreadId.xy == uint2(0u))) {
+    cloudFallbackTiles[dispatchId.xy * uint(kCloudRebuildBlock) / uint(kCloudFallbackTilePixels)] = 0u;
+  }
+  return true;
+}
+#endif
+
 [shader("compute")]
 [numthreads(CLOUD_GROUP_X, CLOUD_GROUP_Y, 1)]
 void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_GroupThreadID) {
@@ -1216,6 +1318,16 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
   // horizon, and a cut at y = 0 would draw a hard line along its far edge. cloudSlabSpan
   // (cloud_march_common.slangh) ends these rays on the planet instead, so the deck stops at the
   // horizon on its own.
+
+#if CLOUD_SCREEN_MARCH_ONLY
+  if (cloudCellMarchOutOfReach(dispatchId, groupThreadId, outputDim, args)) {
+    return;
+  }
+#elif CLOUD_SCREEN_REBUILD
+  if (cloudRebuildOutOfReach(dispatchId, groupThreadId, outputDim, args)) {
+    return;
+  }
+#endif
 
 #if !CLOUD_SCREEN_REBUILD
   // The sky ring is sampled once per group (buildCloudShadeContextGroup); every lane gets here.
