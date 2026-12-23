@@ -9,6 +9,7 @@
 #include "renderer_impl.h"
 #include "blue_noise_128x128x64.h"
 #include "celestial.h"
+#include "cloud_shadow_schedule.h"
 #include "night_gain.h"
 
 #include <algorithm>
@@ -4066,9 +4067,10 @@ void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
 // Cloud shadow maps (lib/cloud_shadow_map.slangh, cloud_shadow_map.comp.slang): the sun map and the
 // horizon map, four cascades each. Both live in the cloud frame, where the body field does not move,
 // so wind costs nothing. A cascade is re-baked when the sun (for the horizon map, its azimuth) has
-// turned past cloudShadowMapRebakeDegrees, the camera has drifted a quarter of the cascade's window,
-// or the cloud field changed; one cascade at a time, cloudShadowMapBakeRowsPerFrame rows per frame,
-// into its map's spare slot, which it takes over when done. Lookups read the old slot meanwhile.
+// turned past the cascade's limit (cloudShadowTurnLimit), the camera has drifted a quarter of its
+// window, or the cloud field changed. The cascade that is due the longest goes first, one at a time,
+// cloudShadowMapBakeRowsPerFrame rows per frame, into its map's spare slot, which it takes over when
+// done. Lookups read the old slot meanwhile.
 Renderer::Impl::CloudShadowCascade Renderer::Impl::cloudShadowCascadeFor(uint32_t map, uint32_t k,
                                                                          const AtmosphereArgs& current) const {
   Vector3 sun { current.sunDirection.x, current.sunDirection.y, current.sunDirection.z };
@@ -4318,34 +4320,38 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
       dispatchCloudShadowMapRows(rec, m, k, params, k, 0u, kCloudShadowMapSize);
       cc = params;
       cc.slot = k;
+      cc.bake = sm.bakes++;
       sm.spare[m] = kCloudShadowMapCascades;
     }
   }
 
-  // Start the next re-bake: the first cascade (sun map first, finest first) that is out of date.
+  // Start the next re-bake: the cascade that is due the longest.
   if (!sm.jobActive) {
-    const float rebakeDeg = m_settings.cloudShadowMapRebakeDegrees;
-    const float cosLimit = std::cos(rebakeDeg * kDegreesToRadians);
-    const CloudShadowCascade now0 = cloudShadowCascadeFor(0u, 0u, current);
-    const CloudShadowCascade now1 = cloudShadowCascadeFor(1u, 0u, current);
-    for (uint32_t m = 0; m < 2 && !sm.jobActive; ++m) {
-      const Vector3 dirNow = m == 0u ? now0.dir : now1.dir;
-      for (uint32_t k = 0; k < kCloudShadowMapCascades && !sm.jobActive; ++k) {
-        const CloudShadowCascade& cc = sm.cascade[m][k];
-        const float cosTurn = dirNow.x * cc.dir.x + dirNow.y * cc.dir.y + dirNow.z * cc.dir.z;
-        const float driftX = now0.bakeCameraCloudXZ.x - cc.bakeCameraCloudXZ.x;
-        const float driftZ = now0.bakeCameraCloudXZ.y - cc.bakeCameraCloudXZ.y;
-        const float radiusKm = cc.halfU;
-        const bool due = cc.stale || rebakeDeg <= 0.0f || cosTurn < cosLimit
-                      || std::sqrt(driftX * driftX + driftZ * driftZ) > 0.25f * radiusKm;
-        if (due) {
-          sm.jobActive = true;
-          sm.jobMap = m;
-          sm.jobCascade = k;
-          sm.jobRow = 0u;
-          sm.jobParams = cloudShadowCascadeFor(m, k, current);
-        }
-      }
+    constexpr uint32_t kCascades = 2u * kCloudShadowMapCascades;
+    const CloudShadowCascade now[2] = { cloudShadowCascadeFor(0u, 0u, current), cloudShadowCascadeFor(1u, 0u, current) };
+    CloudShadowLevelAge ages[kCascades];
+    for (uint32_t i = 0; i < kCascades; ++i) {
+      const uint32_t m = i / kCloudShadowMapCascades;
+      const CloudShadowCascade& cc = sm.cascade[m][i % kCloudShadowMapCascades];
+      // The chord between the two directions, since the cosine of a small angle has too few digits.
+      const Vector3 turn { now[m].dir.x - cc.dir.x, now[m].dir.y - cc.dir.y, now[m].dir.z - cc.dir.z };
+      const float chord = std::sqrt(turn.x * turn.x + turn.y * turn.y + turn.z * turn.z);
+      const float driftX = now[0].bakeCameraCloudXZ.x - cc.bakeCameraCloudXZ.x;
+      const float driftZ = now[0].bakeCameraCloudXZ.y - cc.bakeCameraCloudXZ.y;
+      ages[i].turnDegrees = 2.0f * std::asin(std::min(0.5f * chord, 1.0f)) / kDegreesToRadians;
+      ages[i].driftShare = std::sqrt(driftX * driftX + driftZ * driftZ) / (0.25f * cc.halfU);
+      ages[i].halfWidthKm = cc.halfU;
+      ages[i].stale = cc.stale;
+      ages[i].bakesSince = sm.bakes - cc.bake;
+    }
+    const int next = nextCloudShadowLevel(ages, int(kCascades), now[0].halfU, m_settings.cloudShadowMapRebakeDegrees,
+                                          m_settings.cloudShadowMapMaxLagDegrees);
+    if (next >= 0) {
+      sm.jobActive = true;
+      sm.jobMap = uint32_t(next) / kCloudShadowMapCascades;
+      sm.jobCascade = uint32_t(next) % kCloudShadowMapCascades;
+      sm.jobRow = 0u;
+      sm.jobParams = cloudShadowCascadeFor(sm.jobMap, sm.jobCascade, current);
     }
   }
 
@@ -4381,6 +4387,7 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
       const uint32_t oldSlot = cc.slot;
       cc = sm.jobParams;
       cc.slot = sm.spare[sm.jobMap];
+      cc.bake = sm.bakes++;
       sm.spare[sm.jobMap] = oldSlot;
       sm.jobActive = false;
     }

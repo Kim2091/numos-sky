@@ -36,6 +36,7 @@
 #include "numos/shaders.h"
 #include "numos/weather.h"
 
+#include "../src/cloud_shadow_schedule.h"
 #include "../src/ground_field.h"
 #include "../src/haze_roll.h"
 #include "ground_host.h"
@@ -1949,6 +1950,76 @@ static void testHazeInteriorDimLamps() {
 
 // The rolling fog's wind offset (src/haze_roll.h): wrapped to the noise's period, it must stand for the same
 // fog as the unwrapped distance in every octave, and still move every frame after days of wind.
+// The levels of the cloud shadow maps under a turning sun, as Renderer::updateCloudShadowMap bakes them:
+// 32 of a level's 256 rows per frame. No level may be left out, however fast the sun turns.
+static void testCloudShadowSchedule() {
+  constexpr int kLevels = 8;
+  constexpr float kWider[4] = { 1.0f, 3.3f, 11.0f, 40.0f };
+  constexpr float kRebake = 0.1f, kMaxLag = 0.25f;
+  // Degrees per frame: a day in 24 hours, in 72 minutes and in 48 minutes at 60 fps.
+  for (const float perFrame : { 0.00007f, 0.0014f, 0.0021f }) {
+    CloudShadowLevelAge ages[kLevels];
+    for (int i = 0; i < kLevels; ++i) {
+      ages[i].halfWidthKm = 6.0f * kWider[i % 4];
+    }
+    int bakes[kLevels] = {}, total = 0;
+    float longest[kLevels] = {}, turnOfJob = 0.0f;
+    const int frames = int(10.0f / perFrame);  // ten degrees
+    for (int frame = 0, job = -1, row = 0; frame < frames; ++frame) {
+      for (int i = 0; i < kLevels; ++i) {
+        ages[i].turnDegrees += perFrame;
+        longest[i] = std::max(longest[i], ages[i].turnDegrees);
+      }
+      turnOfJob += perFrame;
+      if (job < 0) {
+        job = nextCloudShadowLevel(ages, kLevels, ages[0].halfWidthKm, kRebake, kMaxLag);
+        row = 0;
+        turnOfJob = 0.0f;
+      }
+      if (job >= 0 && (row += 32) >= 256) {
+        ages[job].turnDegrees = turnOfJob;
+        ++bakes[job];
+        ++total;
+        job = -1;
+      }
+    }
+    for (int i = 0; i < kLevels; ++i) {
+      CHECK(bakes[i] >= 30);
+      CHECK(longest[i] < (i % 4 == 0 ? 0.25f : 0.4f));
+    }
+    CHECK(total < 480);  // all eight at the finest level's rate would be 800
+  }
+
+  // Changed clouds: every level gets its turn, also with a still sun.
+  CloudShadowLevelAge ages[kLevels];
+  bool seen[kLevels] = {};
+  for (int i = 0; i < kLevels; ++i) {
+    ages[i].stale = true;
+    ages[i].bakesSince = 1;
+  }
+  CHECK(nextCloudShadowLevel(ages, kLevels, 1.0f, kRebake, kMaxLag) == 0);
+  for (int n = 0; n < kLevels; ++n) {
+    const int next = nextCloudShadowLevel(ages, kLevels, 1.0f, kRebake, kMaxLag);
+    CHECK(next >= 0);
+    seen[next] = true;
+    for (CloudShadowLevelAge& age : ages) {
+      ++age.bakesSince;
+    }
+    ages[next].bakesSince = 1;
+  }
+  for (const bool s : seen) {
+    CHECK(s);
+  }
+
+  // Nothing changed: nothing to bake. A setting of 0 bakes all the same.
+  CloudShadowLevelAge fresh[kLevels];
+  for (CloudShadowLevelAge& age : fresh) {
+    age.bakesSince = 1;
+  }
+  CHECK(nextCloudShadowLevel(fresh, kLevels, 1.0f, kRebake, kMaxLag) == -1);
+  CHECK(nextCloudShadowLevel(fresh, kLevels, 1.0f, 0.0f, kMaxLag) == 0);
+}
+
 static void testHazeRollWind() {
   const double period = double(HAZE_ROLL_PERIOD_CELLS);
   CHECK((HAZE_ROLL_PERIOD_CELLS & (HAZE_ROLL_PERIOD_CELLS - 1u)) == 0u);  // the shader wraps the lattice with a mask
@@ -3673,6 +3744,7 @@ int main(int argc, char** argv) {
   testHazeOpenness();
   testHazeHostFog();
   testHazeInteriorDimLamps();
+  testCloudShadowSchedule();
   testHazeRollWind();
   testSkyLutsStayCached();
   testWorldScaleInvariance();
