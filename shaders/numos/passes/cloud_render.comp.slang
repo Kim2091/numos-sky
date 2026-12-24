@@ -1187,10 +1187,16 @@ void cloudFallbackPass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, A
 #if CLOUD_SCREEN_MARCH_ONLY
 // Writes the samples of a group's cells empty and returns true when none of their pixels can see cloud.
 bool cloudCellMarchOutOfReach(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, AtmosphereArgs args) {
+  // The same cell and pixel as cloudCellMarchPass.
+#if CLOUD_SCREEN_HALF
+  const uint2 cellSize = uint2(kCloudHalfCell);
+  const uint2 pixelCoord = uint2(cloudHalfFreshPixel(int2(dispatchId.xy), args.cloudRenderFrameIdx));
+#else
   const bool sixteenth = (args.cloudScreenInterleave & 0x80000u) != 0u;
-  const uint cellSize = sixteenth ? 4u : 2u;
+  const uint2 cellSize = uint2(sixteenth ? 4u : 2u);
   const uint2 pixelCoord = dispatchId.xy * cellSize + (sixteenth ? cloudSixteenthPhase(args.cloudRenderFrameIdx)
                                                                  : cloudQuarterPhase(args.cloudRenderFrameIdx));
+#endif
   if (all(groupThreadId.xy == uint2(0u))) {
     gs_cloudWithinReach = 0u;
   }
