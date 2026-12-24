@@ -270,7 +270,7 @@ struct FrameOutputs {
   GpuHandle transmittanceLut = 0, multiscatteringLut = 0, skyViewLut = 0;
   GpuHandle cloudSkyTransmittanceLut = 0;
   GpuHandle cloudShadowMap = 0;  // the cloud sun-space shadow map (Texture3D, RG16F); see numos_host.slangh
-  GpuHandle cloudSecondaryLut = 0;  // with mips
+  GpuHandle cloudSecondaryLut = 0;
   GpuHandle cloudRender = 0, cloudDepth = 0;
   // Aerial perspective (docs/aerial-perspective-v2.md): near-field in-scatter, far-field LUT, the
   // near field's radiance cache (for numosAirSegment) and the host's local-light injection target.

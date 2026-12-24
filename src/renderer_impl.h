@@ -22,7 +22,6 @@
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/cloud_nvdf.h"
-#include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/multiscattering_lut_binding_indices.h"
@@ -274,7 +273,6 @@ struct Renderer::Impl {
   void ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout);
   void dispatchCloudSampleStatistics(PassRecorder& rec);
   void dispatchCloudSecondaryLut(PassRecorder& rec);
-  void generateMipmapGaussian(PassRecorder& rec, const Texture& texture);
   void resolveCloudInterleave(bool cloudInputsChanged);
 
   // Resource helpers.
@@ -305,7 +303,6 @@ struct Renderer::Impl {
   static constexpr uint32_t kCloudDetailNoise3DMipLevels = 8;
   static constexpr uint32_t kCloudSecondaryLutWidth  = 256;
   static constexpr uint32_t kCloudSecondaryLutHeight = 256;
-  static constexpr uint32_t kCloudSecondaryLutMipLevels = 6;
   static constexpr uint32_t kCloudPlacementMapSize = 512;
   // Must match lib/cloud_shadow_map.slangh.
   static constexpr uint32_t kCloudShadowMapSize = 256;
@@ -545,7 +542,7 @@ struct Renderer::Impl {
   uint32_t m_cloudRenderExtentWidth = 0u;
   uint32_t m_cloudRenderExtentHeight = 0u;
 
-  Texture m_cloudSecondaryLut;  // kCloudSecondaryLutMipLevels mips
+  Texture m_cloudSecondaryLut;
   Texture m_cloudPlacementMap;
   Texture m_blueNoise;  // 128x128x64 R8 fallback when FrameInputs::blueNoise is 0
   GpuHandle blueNoise() const { return m_inputs.blueNoise ? m_inputs.blueNoise : m_blueNoise.handle; }

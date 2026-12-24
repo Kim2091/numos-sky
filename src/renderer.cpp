@@ -1764,7 +1764,7 @@ void Renderer::Impl::createLutResources(PassRecorder& rec) {
   // read by evalSkyRadiance's non-primary branch. The sky-from-clouds bleed samples a coarse mip as
   // a wide blur; the 6 levels (256 to 8) are filled with a Gaussian chain after each bake.
   replaceTexture(rec, m_cloudSecondaryLut, createTexture(rec, "Atmosphere Cloud Secondary LUT", TextureType::Tex2D,
-    Format::RGBA16Float, kCloudSecondaryLutWidth, kCloudSecondaryLutHeight, 1, kCloudSecondaryLutMipLevels));
+    Format::RGBA16Float, kCloudSecondaryLutWidth, kCloudSecondaryLutHeight, 1, 1));
 
   // Cloud placement map (512x512 RGBA8): R = cluster field, G = top-height jitter, B = base lift,
   // tiled at cloudNoiseTileKm. Baked at init and again when cloudCellSizeKm or cloudNoiseTileKm
@@ -4840,7 +4840,7 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
   rec.bindConstants(0, &args, sizeof(AtmosphereArgs));
   rec.bindSampler(2, cloudSampler);
   rec.bindTexture(5, blueNoise());
-  rec.bindTexture(6, m_cloudSecondaryLut, 0);  // mip 0 storage write
+  rec.bindTexture(6, m_cloudSecondaryLut);
   rec.bindTexture(7, m_skyViewLut);
   rec.bindSampler(9, skyViewSampler);
   rec.bindTexture(10, m_transmittanceLut);
@@ -4859,22 +4859,13 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
   // The shader declares [numthreads(4, 4, 1)]: the march is latency-bound (its time follows the
   // longest rays), and small groups schedule those best (8x8 measured 0.29 ms, 4x4 0.25 ms).
   // With an interleave period P the dispatch covers 1/P of the rows and the shader maps each
-  // thread onto row P * y + phase; the mip chain below still rebuilds from all of mip 0.
+  // thread onto row P * y + phase.
   const uint32_t period = std::max(args.cloudDomeInterleave & 0xFFu, 1u);
   const uint32_t groupsX = (kCloudSecondaryLutWidth  + 3u) / 4u;
   const uint32_t groupsY = (kCloudSecondaryLutHeight / period + 3u) / 4u;
   rec.dispatch(groupsX, groupsY, 1);
-
-  // Blur mip 0 down the chain so the sky-from-clouds bleed can sample a coarse, wide-blurred level.
-  rec.barrier();
-  {
-    GpuZone innerZone(rec.gpu(), "Atmosphere Cloud Secondary LUT Mipmap");
-    generateMipmapGaussian(rec, m_cloudSecondaryLut);
-  }
 }
 
-// Gaussian mip chain: each level from the previous one with the generate_mipmap pass (3x3
-// Gaussian), a linear/clamp sampler and 16x16 groups, with a barrier between levels.
 // The cirrus layered with the filtered cloud render, into its own texture: m_cloudRenderRT is next frame's
 // history and may be what the host would composite, so it is never written. Off, none of this runs
 // and the host composites the cloud render itself.
@@ -4911,24 +4902,6 @@ void Renderer::Impl::dispatchCloudCirrusComposite(PassRecorder& rec, GpuHandle l
   rec.pushConstants(&missLinearViewZ, sizeof(missLinearViewZ));
   rec.dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
   m_cloudCirrusThisFrame = true;
-}
-
-void Renderer::Impl::generateMipmapGaussian(PassRecorder& rec, const Texture& texture) {
-  const GpuHandle linearClamp = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
-  for (uint32_t i = 1; i < texture.desc.mipLevels; i++) {
-    const uint32_t width = std::max(texture.desc.width >> i, 1u);
-    const uint32_t height = std::max(texture.desc.height >> i, 1u);
-    GenerateMipmapArgs pushArgs = {};
-    pushArgs.resolution = { width, height };
-    pushArgs.method = MipmapMethod::Gaussian;
-    rec.pushConstants(&pushArgs, sizeof(pushArgs));
-    rec.bindTexture(GENERATE_MIPMAP_INPUT, texture, i - 1);
-    rec.bindSampler(GENERATE_MIPMAP_INPUT, linearClamp);
-    rec.bindTexture(GENERATE_MIPMAP_OUTPUT, texture, i);
-    rec.setPass(PassId::generate_mipmap);
-    rec.dispatch((width + 15u) / 16u, (height + 15u) / 16u, 1u);
-    rec.barrier();
-  }
 }
 
 void Renderer::Impl::dispatchCloudPlacementMapBake(PassRecorder& rec) {

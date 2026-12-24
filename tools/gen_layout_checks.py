@@ -25,7 +25,6 @@ STRUCTS = {
     'AerialPerspectiveLight': 'aerial_perspective_light_cull.comp.spv',
     'CloudNvdfJfaArgs': 'cloud_nvdf_jfa.comp.spv',
     'GroundProbeArgs': 'ground_probe.comp.spv',
-    'GenerateMipmapArgs': 'generate_mipmap.comp.spv',
     'HazeFogVolume': 'haze_v3_lit_medium.comp.spv',
 }
 
@@ -92,7 +91,6 @@ def generate(spirv_dir):
            '#include "numos/lib/haze_v3_volume.h"',
            '#include "numos/lib/cloud_nvdf.h"',
            '#include "numos/util/camera.h"',
-           '#include "numos/lib/generate_mipmap.h"',
            '#include "numos/lib/ground_probe.h"',
            '#include "numos/lib/cloud_lens.h"',
            '',

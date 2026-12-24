@@ -10,7 +10,6 @@
 #include "numos/lib/haze_v3_volume.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/util/camera.h"
-#include "numos/lib/generate_mipmap.h"
 #include "numos/lib/ground_probe.h"
 #include "numos/lib/cloud_lens.h"
 
@@ -382,12 +381,6 @@ static_assert(offsetof(GroundProbeArgs, groundMask) == 100, "GroundProbeArgs::gr
 static_assert(offsetof(GroundProbeArgs, pad0) == 104, "GroundProbeArgs::pad0 offset differs from the shader");
 static_assert(offsetof(GroundProbeArgs, pad1) == 108, "GroundProbeArgs::pad1 offset differs from the shader");
 static_assert(sizeof(GroundProbeArgs) >= 112, "GroundProbeArgs is smaller than the shader layout");
-
-// GenerateMipmapArgs: 3 members, 16 bytes in the shader layout
-static_assert(offsetof(GenerateMipmapArgs, resolution) == 0, "GenerateMipmapArgs::resolution offset differs from the shader");
-static_assert(offsetof(GenerateMipmapArgs, method) == 8, "GenerateMipmapArgs::method offset differs from the shader");
-static_assert(offsetof(GenerateMipmapArgs, padding) == 12, "GenerateMipmapArgs::padding offset differs from the shader");
-static_assert(sizeof(GenerateMipmapArgs) >= 16, "GenerateMipmapArgs is smaller than the shader layout");
 
 // HazeFogVolume: 14 members, 112 bytes in the shader layout
 static_assert(offsetof(HazeFogVolume, center) == 0, "HazeFogVolume::center offset differs from the shader");

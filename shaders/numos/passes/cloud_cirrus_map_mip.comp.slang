@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Cirrus map mip chain. Fills mip N from mip N-1 with a 2x2 box: one linear tap at the destination
-// texel's centre lands between four source texels, and the repeat sampler wraps the tiling edges
-// (generate_mipmap clamps, which would show the tile's seam at a distance).
+// texel's centre lands between four source texels. The repeat sampler wraps the tiling edges, so the tile shows
+// no seam at a distance.
 
 #include "numos/util/shader_types.h"
 
