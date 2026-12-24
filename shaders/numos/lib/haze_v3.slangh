@@ -1908,8 +1908,12 @@ HazeColumnTaps hazeColumnTaps<D : IHazeColumnDepth>(D columnDepth, AtmosphereArg
     // - overshoot: reject a background-only column when shading a foreground post or roof edge (nearest >> forward).
     //   Use a deadzone of `tolerance` on overshoot so gentle floor/wall slopes stay on the 1-tap bilinear fast path
     //   instead of triggering 4x 3D fetches across the whole screen.
+    // The pixel's own distance ends at the grid's range, so the columns' surfaces do too: a sky pixel is then not in
+    // front of a column that sees only sky. Without this it left the sky's columns out next to every outline and took
+    // the outline's own column alone, a flat band one froxel wide along the horizon and around every roof and post.
+    const float nearest = min(range.y, args.apFroxelRange);
     const float shortfallRaw = max(forward - range.x, 0.0f) / max(forward, 1e-6f);
-    const float overshootRaw = range.y > 0.0f ? max(range.y - forward, 0.0f) / max(range.y, 1e-6f) : 0.0f;
+    const float overshootRaw = nearest > 0.0f ? max(nearest - forward, 0.0f) / max(nearest, 1e-6f) : 0.0f;
     // Deadzone of 0.5*tolerance on shortfall and 1.0*tolerance on overshoot so gentle floor/wall slopes stay on the
     // 1-tap hardware bilinear fast path instead of triggering 4x 3D fetches across the whole screen.
     const float err = max(max(shortfallRaw - 0.5f * tolerance, 0.0f) * 2.0f,
