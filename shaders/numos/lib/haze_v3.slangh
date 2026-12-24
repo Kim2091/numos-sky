@@ -248,12 +248,14 @@ float hazeOctaveKeep(float lambdaKm, float footprintKm) {
 }
 
 // The rolling fog's fields take a point in feature cells: its absolute position (Y up) over the feature size
-// (hazeRollCells). `footprint` is in feature cells as well. The wind's offset moves the noise (hazeRollWind):
-// it is in cells of the coarsest octave, the banks' (8 features), wrapped to the lattice's period. Every
+// (hazeRollCells). worldPos is relative to the host's render origin, so that origin is added (hazeRollOrigin*), and
+// the fog stays where it is when the origin moves. `footprint` is in feature cells as well. The wind's offset moves
+// the noise (hazeRollWind): it is in cells of the coarsest octave, the banks' (8 features), wrapped to the lattice's period. Every
 // octave moves by a whole multiple of it (the banks 1 and 2, the wisps kHazeRollWispDrift), so a wrap of the
 // offset is a whole number of each octave's own periods and never shows.
 vec3 hazeRollCells(vec3 worldPos, AtmosphereArgs args) {
-  return numosWorldToAirKmYUp(worldPos, args) / max(args.hazeRollFeatureKm, 1e-6f);
+  return numosWorldToAirKmYUp(worldPos, args) / max(args.hazeRollFeatureKm, 1e-6f)
+       + vec3(args.hazeRollOriginX, args.hazeRollOriginY, args.hazeRollOriginZ);
 }
 
 vec3 hazeRollWind(AtmosphereArgs args) {

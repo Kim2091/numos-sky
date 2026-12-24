@@ -267,7 +267,9 @@ visibility and faint in one of 300 m.
 
 The wind's offset is kept on the CPU in cells of the noise's coarsest octave and wrapped to the noise's
 period of 256 cells (src/haze_roll.h), so the float the shaders read never loses precision; every octave
-moves by a whole multiple of it, so the wrap does not show. With `rtx.atmosphere.hazeRollNoiseTexture` the lit medium reads the noise
+moves by a whole multiple of it, so the wrap does not show. A host that renders around a moving origin passes it
+in `FrameInputs::worldOrigin`; the shaders add it in feature sizes, wrapped the same way, so the fog stays in its
+place in the world when the origin moves. With `rtx.atmosphere.hazeRollNoiseTexture` the lit medium reads the noise
 from a volume baked once (lib/haze_v3_roll_noise.h; docs/aerial-perspective-v2.md): the same noise with a period
 of 32 cells, so the wisps look the same but are other wisps and repeat every 32 feature sizes; the lamp glow takes
 them only where the host binds the volume, and the reference mode keeps the hashed noise.

@@ -1486,6 +1486,15 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeRollOffsetX = static_cast<float>(m_hazeRollOffsetCells[0]);
     args.hazeRollOffsetY = static_cast<float>(m_hazeRollOffsetCells[1]);
     args.hazeRollOffsetZ = static_cast<float>(m_hazeRollOffsetCells[2]);
+    if (m_inputs.hasWorldOrigin) {
+      const Vector3& origin = m_inputs.worldOrigin;
+      const double originYUp[3] = { origin.x, args.isZUp != 0u ? origin.z : origin.y, args.isZUp != 0u ? origin.y : origin.z };
+      const double kmPerUnit = 1.0 / std::max(double(args.apWorldUnitsPerKm), 1e-6);
+      const double featureKm = args.hazeRollFeatureKm;
+      args.hazeRollOriginX = static_cast<float>(hazeRollOriginCells(originYUp[0] * kmPerUnit, featureKm));
+      args.hazeRollOriginY = static_cast<float>(hazeRollOriginCells((args.flipUpAxis != 0u ? -originYUp[1] : originYUp[1]) * kmPerUnit, featureKm));
+      args.hazeRollOriginZ = static_cast<float>(hazeRollOriginCells(originYUp[2] * kmPerUnit, featureKm));
+    }
     if (args.hazeInterior != 0u) {
       args.hazeRollTurbulence = args.hazeRollPatchiness = 0.0f;
     }

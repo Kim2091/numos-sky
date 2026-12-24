@@ -26,6 +26,8 @@ namespace numos {
   // The cells each octave of the rolling fog moves per cell of the offset: the banks' two octaves, then the
   // wisps' three (lib/haze_v3.slangh: hazeRollBank, kHazeRollWispDrift).
   inline constexpr double kHazeRollOctaveDrift[5] = { 1.0, 2.0, 8.0, 24.0, 40.0 };
+  // The cells of each of those octaves in one feature size.
+  inline constexpr double kHazeRollOctaveCells[5] = { 0.125, 0.25, 1.0, 2.0, 4.0 };
 
   inline double hazeRollWrap(double cells) {
     const double period = double(HAZE_ROLL_PERIOD_CELLS);
@@ -33,6 +35,16 @@ namespace numos {
     // fmod keeps the sign; a negative remainder so small that adding the period rounds to it wraps to 0.
     const double positive = wrapped < 0.0 ? wrapped + period : wrapped;
     return positive < period ? positive : 0.0;
+  }
+
+  // The host's world origin along one axis (Y up, haze km) in feature cells, wrapped, for the shader's hazeRollCells.
+  // A feature is 1/8 and 1/4 of a cell in the banks' two octaves and 1, 2 and 4 cells in the wisps' three
+  // (kHazeRollOctaveCells), so a wrap at 8 periods moves every octave by a whole number of its own periods.
+  inline double hazeRollOriginCells(double originKm, double featureKm) {
+    if (!(featureKm > 0.0)) {
+      return 0.0;
+    }
+    return kHazeRollBankFeatures * hazeRollWrap(originKm / (kHazeRollBankFeatures * featureKm));
   }
 
   // Moves the offset (bank cells, Y up, wrapped) by a wind of `speedMetersPerSecond` toward `directionRadians`
