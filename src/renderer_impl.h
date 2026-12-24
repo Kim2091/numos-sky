@@ -235,6 +235,7 @@ struct Renderer::Impl {
   void buildHazeVolumes(PassRecorder& rec);
   void dispatchHazeVolumeMask(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid);
   void advanceHazeRolling(float dt);
+  void holdHazeRolling();
   float hazeRollFeatureKm() const;
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
@@ -530,6 +531,10 @@ struct Renderer::Impl {
   bool     m_hazeVolumeMaskStatsPending[kHazeVolumeMaskStatSlots] = {};
   uint32_t m_hazeVolumeBlocksOverCap = 0u;
   double   m_hazeRollOffsetCells[3] = { 0.0, 0.0, 0.0 };
+  // What keeps the rolling fog still at the camera while its feature size changes (feature cells, Y-up, wrapped), and the
+  // last frame's feature size in world units, 0 before the first frame.
+  double   m_hazeRollHoldFeatures[3] = { 0.0, 0.0, 0.0 };
+  double   m_hazeRollFeatureUnits = 0.0;
   bool     m_hazeTestVolumePlaced = false;
   Vector3  m_hazeTestVolumeCenter;
   Vector3  m_hazeTestVolumeOffsetPlaced;
