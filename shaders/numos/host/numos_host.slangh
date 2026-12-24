@@ -30,6 +30,21 @@
 //   Texture2D<float4>        NightSkyStarlightLow;  // ::nightSkyStarlightLow
 //   Texture2D<float4>        NightSkyMoon;          // ::nightSkyMoon
 //
+// The v3 haze's fog light table (rtx.atmosphere.hazeFogLightTable) reads one more, declared with
+// `#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE` (needs ATMOSPHERE_AVAILABLE; without it the far fog, the fog along the
+// ground level and numosHazeSegment take the full fog light model, as with the setting off):
+//
+//   Texture2D<float4>    AtmosphereFogLightTable;             // FrameOutputs::hazeFogLightTable (any texture while 0:
+//                                                             // args.hazeFogLightTable is 0 then and nothing reads it)
+//
+// The v3 haze's rolling fog noise volume (rtx.atmosphere.hazeRollNoiseTexture) one more, declared with
+// `#define ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE` (needs ATMOSPHERE_AVAILABLE and AtmosphereCloudNoise3DSampler, a linear
+// repeating sampler; without it the lamp glow takes the rolling fog from the hashed noise, which has the same look but
+// not the same wisps as the lit medium while the setting is on):
+//
+//   Texture3D<float>     AtmosphereHazeRollNoise;             // FrameOutputs::hazeRollNoise (any 3D texture while 0:
+//                                                             // args.hazeRollNoise is 0 then and nothing reads it)
+//
 // plus the frame's AtmosphereArgs (FrameOutputs::args) as a constant buffer, passed to every
 // helper as `args`. The composite helpers below take their resources as parameters instead.
 //
@@ -88,8 +103,41 @@
 #include "numos/lib/atmosphere_common.slangh"
 #include "numos/lib/atmosphere_sky.slangh"
 #include "numos/lib/aerial_perspective_lights.slangh"
+// The rolling fog's noise volume (rtx.atmosphere.hazeRollNoiseTexture) where the host binds it: the per-pixel lamp glow
+// (numosApplyHaze) then takes the rolling fog from the volume while args.hazeRollNoise is set, as the lit medium does.
+// Without the binding it keeps the hashed noise and compiles exactly as before.
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE)
+#define HAZE_ROLL_NOISE_SELECT
+#define HAZE_ROLL_NOISE_VOLUME AtmosphereHazeRollNoise
+#define HAZE_ROLL_NOISE_SAMPLER AtmosphereCloudNoise3DSampler
+#endif
 #include "numos/lib/haze_v3.slangh"
 #include "numos/lib/haze_v3_lights.slangh"
+
+// The fog light table the v3 haze helpers below read when the host binds it. Without the binding they call the
+// table-free functions (hazeFarFog, hazeGroundLevelFogFar, hazeSegment), which compile exactly as before the table.
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+HazeFogLightTableTexture numosHazeFogLightTable()
+{
+  HazeFogLightTableTexture t;
+  t.table = AtmosphereFogLightTable;
+  return t;
+}
+#endif
+
+// True when the v3 haze helpers below (numosHazeSegment, numosHazeFarFog, numosHazeSkyFog) read the fog light
+// table this frame: the host bound it (ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE) and NUMOS built it
+// (args.hazeFogLightTable != 0, set by rtx.atmosphere.hazeFogLightTable). A host with a cheap/full switch for haze
+// on secondary rays (the runtime's rtx.skyProvider.indirectHaze mode 1) can keep the full haze when this is true,
+// since the table makes it cheap; a uniform branch on a constant.
+bool numosHazeFogLightTableActive(AtmosphereArgs args)
+{
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+  return hazeV3Active(args) && args.hazeFogLightTable != 0.0f && args.hazeTestMedium == kHazeTestOff;
+#else
+  return false;
+#endif
+}
 
 // ============================================================================
 // Aerial perspective (docs/aerial-perspective-v2.md)
@@ -253,6 +301,40 @@ vec2 numosNearFieldEdgeVisibility(AtmosphereArgs args, Texture3D<float4> apFroxe
   return weightSum > 1e-6f ? sum / weightSum : vec2(1.0f);
 }
 
+vec2 numosNearFieldEdgeVisibility(AtmosphereArgs args, Texture3D<float4> apFroxelAux, Texture2D<float2> apTileDepth,
+                                  vec2 screenUV)
+{
+  const vec2 grid = vec2(max(args.apFroxelSizeX, 1u), max(args.apFroxelSizeY, 1u));
+  const int lastSlice = int(max(args.apFroxelSlices, 1u)) - 1;
+  const vec2 g = screenUV * grid - 0.5f;
+  const vec2 center = round(g);
+  const float tolerance = max(args.apUpsampleDepthTolerance, 1e-3f);
+  vec2 sum = vec2(0.0f);
+  float weightSum = 0.0f;
+  for (int dy = -kNumosEdgeFilterRadius; dy <= kNumosEdgeFilterRadius; ++dy)
+  {
+    for (int dx = -kNumosEdgeFilterRadius; dx <= kNumosEdgeFilterRadius; ++dx)
+    {
+      const vec2 column = center + vec2(float(dx), float(dy));
+      if (any(column < vec2(0.0f)) || any(column >= grid))
+      {
+        continue;
+      }
+      const vec2 d = abs(column - g);
+      const float deepest = apTileDepth.Load(int3(int2(column), 0)).x;
+      const float shortfall = max(args.apFroxelRange - deepest, 0.0f) / max(args.apFroxelRange, 1e-6f);
+      const float w = max(2.5f - d.x, 0.0f) * max(2.5f - d.y, 0.0f) * saturate(1.0f - shortfall / tolerance);
+      if (w > 0.0f)
+      {
+        const vec4 aux = apFroxelAux.Load(int4(int2(column), lastSlice, 0));
+        sum += w * vec2(saturate(aux.a), saturate(aux.r));
+        weightSum += w;
+      }
+    }
+  }
+  return weightSum > 1e-6f ? sum / weightSum : vec2(1.0f);
+}
+
 // Lights the fog and air past the range with the near field's visibility at its far end.
 void numosCarryEdgeVisibility(inout NumosAirComposite c, AtmosphereArgs args, vec2 edgeVisibility)
 {
@@ -350,6 +432,34 @@ NumosAirComposite numosEvaluateAir(
   AtmosphereArgs args,
   Texture3D<float4> apNearScatter,
   Texture2D<float> apTileDepth,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> apFroxelAux,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance)
+{
+  float forward;
+  const vec2 screenUV = numosAirNearCoord(camera, pixelCoordinate, primaryMiss, viewDistance, forward);
+  const vec3 nearS = apSampleNear(apNearScatter, apTileDepth, apSampler, screenUV, forward, args).rgb;
+  NumosAirComposite c = numosEvaluateAirImpl(camera, args, nearS, apFarScatter, apFarTransmittance,
+                                             apFroxelAux, apLights, apLightClusters, apSampler, pixelCoordinate,
+                                             primaryMiss, viewDistance);
+  if (numosCarriesEdgeVisibility(c, args))
+  {
+    numosCarryEdgeVisibility(c, args, numosNearFieldEdgeVisibility(args, apFroxelAux, apTileDepth, screenUV));
+  }
+  return c;
+}
+
+NumosAirComposite numosEvaluateAir(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> apNearScatter,
+  Texture2D<float2> apTileDepth,
   Texture3D<float4> apFarScatter,
   Texture3D<float4> apFarTransmittance,
   Texture3D<float4> apFroxelAux,
@@ -522,6 +632,44 @@ vec3 apDebugViewColor(
   return apDebugVisibilityColor(saturate(sun ? aux.a : aux.r));
 }
 
+// Lays an evaluated composite (numosEvaluateAir with the tile depth) over `radianceOutput`, then the debug
+// view (rtx.atmosphere.aerialPerspectiveDebugView) over its result. A host with several layers of one pixel
+// (the same ray and distance) evaluates once and calls this per layer: the lamp glow in the air, which walks
+// every lamp near the ray, is the dear part. The host skips both while args.apFroxelSizeX is 0 or it overrides
+// the sky, as numosApplyAerialPerspective does.
+void numosApplyEvaluatedAir(
+  NumosAirComposite c,
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> apFroxelAux,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput)
+{
+  vec3 airInScatter;
+  vec3 airTransmittance;
+  numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
+  if (args.apDebugView == kApDebugViewFarCarry)
+  {
+    // The sun visibility the fog past the range takes; pixels whose surface lies inside the range show black.
+    vec3 legend;
+    const bool inLegend = apDebugLegend(args.apDebugView, cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate)), legend);
+    radianceOutput = (inLegend ? legend : (c.mode == kNumosAirNear ? vec3(0.0f) : apDebugVisibilityColor(c.edgeVisibility.x)))
+                   * args.apDebugRadianceScale;
+  }
+  else if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
+  {
+    radianceOutput = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss,
+                                      viewDistance, airInScatter, airTransmittance)
+                   * args.apDebugRadianceScale;
+  }
+}
+
 // The composite with the depth-aware near-field upsample (FrameOutputs::apTileDepth), then the debug
 // view (rtx.atmosphere.aerialPerspectiveDebugView) over its result.
 void numosApplyAerialPerspective(
@@ -548,6 +696,37 @@ void numosApplyAerialPerspective(
   {
     return;
   }
+  const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apTileDepth, apFarScatter,
+                                               apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler,
+                                               pixelCoordinate, primaryMiss, viewDistance);
+  numosApplyEvaluatedAir(c, camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss, viewDistance,
+                         volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput);
+}
+
+void numosApplyAerialPerspective(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> apNearScatter,
+  Texture2D<float2> apTileDepth,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> apFroxelAux,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput)
+{
+  if (args.apFroxelSizeX == 0u || hostSkyOverride)
+  {
+    return;
+  }
   vec3 airInScatter;
   vec3 airTransmittance;
   const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apTileDepth, apFarScatter,
@@ -556,7 +735,6 @@ void numosApplyAerialPerspective(
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
   if (args.apDebugView == kApDebugViewFarCarry)
   {
-    // The sun visibility the fog past the range takes; pixels whose surface lies inside the range show black.
     vec3 legend;
     const bool inLegend = apDebugLegend(args.apDebugView, cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate)), legend);
     radianceOutput = (inLegend ? legend : (c.mode == kNumosAirNear ? vec3(0.0f) : apDebugVisibilityColor(c.edgeVisibility.x)))
@@ -628,9 +806,16 @@ vec3 numosHazeFarFog(vec3 dirYUp, float startWorld, float endWorld, AtmosphereAr
                      Texture3D<float4> apFarTransmittance, SamplerState apSampler, float sceneSun, out float fogT)
 {
 #ifdef ATMOSPHERE_AVAILABLE
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+  return hazeFarFogWith(numosHazeFogLightTable(), dirYUp, startWorld, endWorld, args, AtmosphereTransmittanceLut,
+                        AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler,
+                        AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, apFarScatter, apFarTransmittance, apSampler,
+                        sceneSun, fogT);
+#else
   return hazeFarFog(dirYUp, startWorld, endWorld, args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut,
                     AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler,
                     apFarScatter, apFarTransmittance, apSampler, sceneSun, fogT);
+#endif
 #else
   fogT = exp(-min(hazeFogOpticalDepth(dirYUp, startWorld, endWorld, args), 80.0f));
   return vec3(0.0f);
@@ -674,9 +859,15 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
                             apSampler, t);
       float levelT = exp(-min(apFogExtinctionAt(0.0f, args) * kHazeInfiniteKm, 80.0f));
 #ifdef ATMOSPHERE_AVAILABLE
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+      fog += t * hazeGroundLevelFogFarWith(numosHazeFogLightTable(), dirYUp, groundKm, args, AtmosphereTransmittanceLut,
+                                           AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler,
+                                           apFarScatter, apFarTransmittance, apSampler, levelT);
+#else
       fog += t * hazeGroundLevelFogFar(dirYUp, groundKm, args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut,
                                        AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler, apFarScatter,
                                        apFarTransmittance, apSampler, levelT);
+#endif
 #endif
       t *= levelT;
     }
@@ -691,6 +882,62 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
   fogT = s_numosHazeSkyFog.a;
   return s_numosHazeSkyFog.rgb;
 }
+
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE)
+// The sky fog LUT (rtx.atmosphere.hazeSkyFogLut; FrameOutputs::hazeSkyFogLut, lib/haze_v3_sky_fog_lut.h), where the host
+// binds it as AtmosphereHazeSkyFogLut: numosHazeSkyFog from the near field's end (numosHazeSkyNearDistance) as one
+// lookup per pixel, with the transmittance in closed form and the phases toward the sun per pixel. False (nothing
+// read) when the bound texture is a stand-in (smaller than 3 x 6 texels: the host binds one while NUMOS publishes no
+// LUT) or for the sliver of directions just under the horizon the LUT leaves out (hazeSkyFogLutCovers); the caller then
+// works the fog out as before.
+#include "numos/lib/haze_v3_sky_fog_lut.slangh"
+
+bool numosHazeSkyFogFromLut(vec3 dirYUp, float startWorld, AtmosphereArgs args, SamplerState apSampler, out vec3 fogS,
+                            out float fogT)
+{
+  uint width;
+  uint height;
+  AtmosphereHazeSkyFogLut.GetDimensions(width, height);
+  fogS = vec3(0.0f);
+  fogT = 1.0f;
+  if (width < 3u || height < 6u || !hazeSkyFogLutCovers(dirYUp, args))
+  {
+    return false;
+  }
+  float farT;
+  float levelT;
+  hazeSkyFogTransmittances(dirYUp, startWorld, args, farT, levelT);
+  fogS = hazeSkyFogLutRead(AtmosphereHazeSkyFogLut, apSampler, dirYUp, farT, levelT, args);
+  fogT = farT * levelT;
+  return true;
+}
+#endif
+
+#if defined(ATMOSPHERE_AVAILABLE) && (defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE) || defined(ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT))
+// With the fog light table on (numosHazeFogCloud's table form), or in a host shader built with
+// ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT (rtx.atmosphere.hazeCloudFogShortcut, FrameOutputs::hazeCloudFogShortcut;
+// table on or off): the share of the fog's optical depth past a cloud
+// below which the fog over the cloud is taken as the sky's (numosHazeSkyFog from the same start). That fog is then
+// computed once per sky pixel instead of twice (once to the cloud, once to the end of the fog for the sky's share).
+// A cloud lies far above the fog, so on a climbing ray nearly all of the fog is in front of it: the in-scatter and
+// transmittance differ by about this share of the fog's own (1e-4: under a tenth of an 8-bit step).
+static const float kNumosHazeFogPastCloudShare = 1e-4f;
+
+bool numosHazeFogCloudTakesSkyFog(vec3 dirYUp, float rangeDistance, float cloudWorld, AtmosphereArgs args)
+{
+#if defined(ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT)
+  // The host runs this shader only while the shortcut is on: with or without the table.
+  if (!hazeV3Active(args) || args.hazeTestMedium != kHazeTestOff || !(dirYUp.y > 0.0f))
+#else
+  if (!numosHazeFogLightTableActive(args) || !(dirYUp.y > 0.0f))
+#endif
+  {
+    return false;
+  }
+  const float past = hazeFogOpticalDepth(dirYUp, cloudWorld, 1e30f, args);
+  return past <= kNumosHazeFogPastCloudShare * hazeFogOpticalDepth(dirYUp, rangeDistance, 1e30f, args);
+}
+#endif
 
 // The v3 far fog over a cloud pixel of the cloud render (numosApplyCloudComposite): returns cloud.rgb with
 // the fog between the froxel range and the cloud laid over it. `meanKm` is the pixel's cloud depth
@@ -715,12 +962,23 @@ vec3 numosHazeFogCloud(Camera camera, AtmosphereArgs args, Texture3D<float4> apF
   }
   float fogT;
   vec3 fogS;
+#if defined(ATMOSPHERE_AVAILABLE) && (defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE) || defined(ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT))
+  // Table on (or the cloud fog shortcut): past a cloud high above the fog, the sky's fog (shared with
+  // numosEvaluateHaze through its cache).
+  if (hasDepth && !numosHazeFogCloudTakesSkyFog(dirYUp, rangeDistance, meanWorld, args))
+#else
   if (hasDepth)
+#endif
   {
     fogS = numosHazeFarFog(dirYUp, rangeDistance, meanWorld, args, apFarScatter, apFarTransmittance, apSampler, fogT);
   }
   else
   {
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE)
+    // The LUT holds the fog from the near field's end, which is the range unless the ray meets the ground level first.
+    if (!(numosHazeSkyNearDistance(dirYUp, rangeDistance, args) >= rangeDistance
+          && numosHazeSkyFogFromLut(dirYUp, rangeDistance, args, apSampler, fogS, fogT)))
+#endif
     fogS = numosHazeSkyFog(dirYUp, rangeDistance, args, apFarScatter, apFarTransmittance, apSampler, fogT);
   }
   vec3 farTRange;
@@ -748,9 +1006,15 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
   const vec3 originRel = numosWorldToAirKmYUp(originWorld - args.cameraPosition, args);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
   const float lengthKm = min(numosWorldToAirKm(min(lengthWorld, 3.0e38f), args), kHazeInfiniteKm);
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE)
+  return hazeSegmentWith(numosHazeFogLightTable(), originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir,
+                         args, AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
+                         AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
+#else
   return hazeSegment(originRel, originWorld, dirYUp, dirWorld, lengthKm, nodes, includeAir, args,
                      AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
                      AtmosphereSkyViewSampler, AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, transmittance);
+#endif
 #else
   return vec3(0.0f);
 #endif
@@ -769,7 +1033,9 @@ float numosHazeLightTransmittance(vec3 worldPos, vec3 dirToLightWorld, Atmospher
     return 1.0f;
   }
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirToLightWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
-  return hazeFogTransmittanceOut(hazeMedium(worldPos, args).fogAltitudeKm, dirYUp, args);
+  // The point's fog height alone (hazeMediumAtRel's fogAltitudeKm), not the whole medium.
+  const float fogAltitudeKm = args.apCameraAltitudeKm + numosWorldToAirKmYUp(worldPos - args.cameraPosition, args).y;
+  return hazeFogTransmittanceOut(fogAltitudeKm, dirYUp, args);
 }
 
 // The scene's visibility of the sun (x) and the sky (y) at a surface pixel's froxel: the air in front of the
@@ -814,7 +1080,8 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
 // `hazeFarSun` is FrameOutputs::hazeFarSun, read when farSunBound is set: past the froxel range the sun light
 // of a surface pixel's fog and air takes the scene's shadow from it (hazeFarSunVisibility). Sky pixels and
 // clouds keep the far field's unshadowed light.
-NumosAirComposite numosEvaluateHaze(
+NumosAirComposite numosEvaluateHazeWith<D : IHazeColumnDepth>(
+  D columnDepth,
   Camera camera,
   AtmosphereArgs args,
   Texture3D<float4> hazeIntegrated,
@@ -843,8 +1110,8 @@ NumosAirComposite numosEvaluateHaze(
   const float nearDistance = !primaryMiss ? min(viewDistance, rangeDistance)
                                           : numosHazeSkyNearDistance(dirYUp, rangeDistance, args);
 
-  const HazeNear near = hazeNearLookup(hazeIntegrated, apSampler, args, screenUV, dirYUp, forwardPerDistance,
-                                       nearDistance);
+  const HazeNear near = hazeNearLookupWith(columnDepth, hazeIntegrated, apSampler, args, screenUV, pixelCoordinate,
+                                           dirYUp, forwardPerDistance, nearDistance);
   v3NearInScatter = near.inScatter + glow;
 
   NumosAirComposite c;
@@ -894,6 +1161,9 @@ NumosAirComposite numosEvaluateHaze(
   }
   else
   {
+#if defined(ATMOSPHERE_AVAILABLE) && defined(ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE)
+    if (!numosHazeSkyFogFromLut(dirYUp, nearDistance, args, apSampler, c.fogS, c.fogT))
+#endif
     c.fogS = numosHazeSkyFog(dirYUp, nearDistance, args, apFarScatter, apFarTransmittance, apSampler, c.fogT);
   }
   if (!primaryMiss)
@@ -909,6 +1179,31 @@ NumosAirComposite numosEvaluateHaze(
     }
   }
   return c;
+}
+
+// Without the columns' depths: plain bilinear across the screen.
+NumosAirComposite numosEvaluateHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  SamplerState apSampler,
+  Texture3D<float4> hazeFarSun,
+  bool farSunBound,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 glow,
+  float missCloudOpacity,  // the cloud render's opacity over a sky pixel (cloudOverPixel.a), 0 when unknown
+  out vec3 v3NearInScatter)
+{
+  HazeNoColumnDepth none;
+  return numosEvaluateHazeWith(none, camera, args, hazeIntegrated, hazeReference, useReference, apFarScatter,
+                               apFarTransmittance, apSampler, hazeFarSun, farSunBound, pixelCoordinate, primaryMiss,
+                               viewDistance, glow, missCloudOpacity, v3NearInScatter);
 }
 
 NumosAirComposite numosEvaluateHaze(
@@ -969,6 +1264,12 @@ NumosAirComposite numosEvaluateHaze(
                            apSampler, pixelCoordinate, primaryMiss, viewDistance, glow, 0.0f, v3NearInScatter);
 }
 
+// The last per-pixel lamp glow numosApplyHaze computed in this invocation, for the layers of the same pixel that end
+// at the same distance (one invocation is one pixel in Remix's composite and particle shaders).
+static uint2 s_numosGlowPixel = uint2(0xffffffffu, 0xffffffffu);
+static float s_numosGlowEnd = -1.0f;
+static vec3 s_numosGlow = vec3(0.0f);
+
 // The haze v3 composite over `radianceOutput` (see numosApplyAerialPerspective for the arguments).
 // airInScatter and airTransmittance report what it laid over the pixel; v3NearInScatter is the real-time
 // near field's in-scatter at the pixel even when the reference replaced it, for the error view.
@@ -977,7 +1278,9 @@ NumosAirComposite numosEvaluateHaze(
 // apFroxelAux is FrameOutputs::apFroxelAux, whose B the per-pixel lamp glow takes as the scene's shadowing of
 // the local lights while args.hazeLocalShadow is set (Local Light Shadows). The overloads without it leave the
 // glow unshadowed (the froxels' own local light is shadowed either way).
-void numosApplyHaze(
+void numosApplyHazeWith<V : IHazeVolumes, D : IHazeColumnDepth>(
+  V hazeVolumes,
+  D columnDepth,
   Camera camera,
   AtmosphereArgs args,
   bool hostSkyOverride,
@@ -1018,13 +1321,29 @@ void numosApplyHaze(
   const float rangeDistance = args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
   const vec3 dirWorld = normalize(ray.worldDirection);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
-  const vec3 glow = hazeGlow(apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeIntegrated,
-                             apFroxelAux, froxelAuxBound && args.hazeLocalShadow != 0u, apSampler, args, screenUV, dirWorld, dirYUp, max(abs(ray.viewDirection.z), 1e-6f),
-                             primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
-  const NumosAirComposite c = numosEvaluateHaze(camera, args, hazeIntegrated, hazeReference, useReference,
-                                                apFarScatter, apFarTransmittance, apSampler, hazeFarSun, farSunBound,
-                                                pixelCoordinate, primaryMiss, viewDistance, glow,
-                                                saturate(cloudOverPixel.a), v3NearInScatter);
+  // The glow depends only on the pixel's ray and where it ends, so a layer of the same pixel that ends at the same
+  // distance reuses it (s_numosGlow*): the sky layer the host tracks beside each radiance layer, and the PSR
+  // layers that all end at the reflecting surface. Up to 8 copies of the per-light tap loop per pixel became one
+  // or two, with an identical result.
+  const float glowEnd = primaryMiss ? rangeDistance : min(viewDistance, rangeDistance);
+  vec3 glow;
+  if (all(pixelCoordinate == s_numosGlowPixel) && glowEnd == s_numosGlowEnd)
+  {
+    glow = s_numosGlow;
+  }
+  else
+  {
+    glow = hazeGlowWith(hazeVolumes, apLights, apLightClusters, hazeShapingAtlas, hazeShapingSampler, hazeIntegrated,
+                        apFroxelAux, froxelAuxBound && args.hazeLocalShadow != 0u, apSampler, args, screenUV, dirWorld,
+                        dirYUp, max(abs(ray.viewDirection.z), 1e-6f), glowEnd);
+    s_numosGlowPixel = pixelCoordinate;
+    s_numosGlowEnd = glowEnd;
+    s_numosGlow = glow;
+  }
+  const NumosAirComposite c = numosEvaluateHazeWith(columnDepth, camera, args, hazeIntegrated, hazeReference,
+                                                    useReference, apFarScatter, apFarTransmittance, apSampler,
+                                                    hazeFarSun, farSunBound, pixelCoordinate, primaryMiss, viewDistance,
+                                                    glow, saturate(cloudOverPixel.a), v3NearInScatter);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter,
                 airTransmittance);
   // The visibility debug views (rtx.atmosphere.aerialPerspectiveDebugView 1, 2, 6 and 7) under v3: the
@@ -1045,6 +1364,137 @@ void numosApplyHaze(
     }
     radianceOutput = color * args.apDebugRadianceScale;
   }
+}
+
+// Without the local fog volumes: the per-pixel lamp glow ignores them (hazeGlow).
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> hazeFarSun,
+  bool farSunBound,
+  Texture3D<float4> apFroxelAux,
+  bool froxelAuxBound,
+  SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  HazeNoVolumes none;
+  HazeNoColumnDepth noDepth;
+  numosApplyHazeWith(none, noDepth, camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter, apFarTransmittance,
+                     hazeFarSun, farSunBound, apFroxelAux, froxelAuxBound, apSampler, apLights, apLightClusters,
+                     hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+                     radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
+}
+
+// The full set with the local fog volumes (FrameOutputs::hazeVolumes and hazeVolumeMask, bind them whenever haze v3
+// runs; with args.hazeVolumeCount 0 they are not read), so the per-pixel lamp glow agrees with the froxels inside fog and
+// clearing volumes, and the columns' deepest surfaces (FrameOutputs::apTileDepth), so the near field does not
+// bleed across outlines (hazeColumnTaps, args.apUpsampleDepthTolerance) and can take the dither
+// (args.hazeNearJitter). Remix's sky composite.
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> hazeFarSun,
+  Texture3D<float4> apFroxelAux,
+  SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
+  ConstantBuffer<HazeFogVolumeList> hazeVolumeList,
+  StructuredBuffer<uint2> hazeVolumeMask,
+  Texture2D<float> apTileDepth,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  HazeBufferVolumes volumes;
+  volumes.list = hazeVolumeList;
+  volumes.blockMask = hazeVolumeMask;
+  HazeTileColumnDepth columnDepth;
+  columnDepth.tileDepth = apTileDepth;
+  const bool farSunBound = true;
+  const bool froxelAuxBound = true;
+  numosApplyHazeWith(volumes, columnDepth, camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter, apFarTransmittance,
+                     hazeFarSun, farSunBound, apFroxelAux, froxelAuxBound, apSampler, apLights, apLightClusters,
+                     hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+                     radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
+}
+
+// Overload for hosts binding FrameOutputs::apTileDepth as RG32F (x = deepest, y = nearest) for two-sided bilateral
+// column rejection (both foreground-onto-background and background-onto-foreground).
+void numosApplyHaze(
+  Camera camera,
+  AtmosphereArgs args,
+  bool hostSkyOverride,
+  Texture3D<float4> hazeIntegrated,
+  Texture2D<float4> hazeReference,
+  bool useReference,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  Texture3D<float4> hazeFarSun,
+  Texture3D<float4> apFroxelAux,
+  SamplerState apSampler,
+  StructuredBuffer<AerialPerspectiveLight> apLights,
+  StructuredBuffer<uint> apLightClusters,
+  Texture2DArray<float4> hazeShapingAtlas,
+  SamplerState hazeShapingSampler,
+  ConstantBuffer<HazeFogVolumeList> hazeVolumeList,
+  StructuredBuffer<uint2> hazeVolumeMask,
+  Texture2D<float2> apTileDepth,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput,
+  out vec3 airInScatter,
+  out vec3 airTransmittance,
+  out vec3 v3NearInScatter)
+{
+  HazeBufferVolumes volumes;
+  volumes.list = hazeVolumeList;
+  volumes.blockMask = hazeVolumeMask;
+  HazeTileColumnDepth2 columnDepth;
+  columnDepth.tileDepth = apTileDepth;
+  const bool farSunBound = true;
+  const bool froxelAuxBound = true;
+  numosApplyHazeWith(volumes, columnDepth, camera, args, hostSkyOverride, hazeIntegrated, hazeReference, useReference, apFarScatter, apFarTransmittance,
+                     hazeFarSun, farSunBound, apFroxelAux, froxelAuxBound, apSampler, apLights, apLightClusters,
+                     hazeShapingAtlas, hazeShapingSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+                     radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance, v3NearInScatter);
 }
 
 // With the far-sun volume and the froxel aux volume (the full set; Remix's sky composite).

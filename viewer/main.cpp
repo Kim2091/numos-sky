@@ -8,7 +8,7 @@
 //
 //   numos_viewer [--conf rtx.conf] [--sun-elevation deg] [--sun-azimuth deg] [--yaw deg] [--pitch deg]
 //                [--eye-height m] [--width w] [--height h] [--frames n] [--exposure e]
-//                [--set key=value]... [--fov-y DEG] [--accumulate n] [--secondary-sky] [--timings] [--out file.ppm]
+//                [--set key=value]... [--fov-y DEG] [--accumulate n] [--secondary-sky] [--timings] [--composite-repeat n] [--out file.ppm]
 //                [--night-sky dir] [--no-ground] [--sky-ambient-check n]
 //                [--light x,y,z,r,g,b,radius]...   (sphere light in metres, radiance in viewer units)
 //                [--weather Preset] [--lightning-at frame]... [--lightning-pos x,y,z]  (strike there, metres)
@@ -16,8 +16,11 @@
 //                [--seed NUMOS1-...] (the whole configuration from a seed; --set still applies over it)
 //                [--print-seed]      (print the seed of the configuration, weather and clocks at the end)
 //                [--sun-speed deg/s] (sun elevation changes by this much per second of 60 fps frames)
+//                [--fly-speed m/s] [--yaw-speed deg/s] (camera moves forward / turns per second of 60 fps frames)
 //                [--lens MAG[,RADIUS]] (a magnifier on the view axis, eyepiece radius in metres)
 //                [--interactive]     (window, free camera and settings UI; needs NUMOS_BUILD_VIEWER_UI)
+//                [--occluders]       (headless: a test scene in a TLAS, so the traced passes run; test_occluders.h)
+//                [--occluders-town]  (the same plus a 1.2 km town with thin poles and rails, for ray costs)
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +39,7 @@
 #include "numos/settings.h"
 #include "numos/weather.h"
 #include "numos_vulkan.h"
+#include "test_occluders.h"
 #include "viewer_shared.h"
 #if NUMOS_VIEWER_UI
 #include "app.h"
@@ -134,6 +138,23 @@ int main(int argc, char** argv) try {
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
   dci.pEnabledFeatures = &features;
+  // --occluders: acceleration structures and ray queries, for the traced passes.
+  VkPhysicalDeviceVulkan12Features features12 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
+  VkPhysicalDeviceRayQueryFeaturesKHR rqFeatures { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+  if (opt.occluders) {
+    if (!testOccludersSupported(pd)) {
+      throw std::runtime_error("--occluders: the GPU has no ray query support");
+    }
+    features12.bufferDeviceAddress = VK_TRUE;
+    asFeatures.accelerationStructure = VK_TRUE;
+    rqFeatures.rayQuery = VK_TRUE;
+    features12.pNext = &asFeatures;
+    asFeatures.pNext = &rqFeatures;
+    dci.pNext = &features12;
+    dci.enabledExtensionCount = uint32_t(testOccluderExtensions().size());
+    dci.ppEnabledExtensionNames = testOccluderExtensions().data();
+  }
   VkDevice device;
   check(vkCreateDevice(pd, &dci, nullptr, &device), "vkCreateDevice");
   VkQueue queue;
@@ -158,8 +179,14 @@ int main(int argc, char** argv) try {
     check(vkCreateFence(device, &fci, nullptr, &f), "vkCreateFence");
   }
 
+  TestOccluders occluders;
+  if (opt.occluders) {
+    occluders = buildTestOccluders(pd, device, queue, pool, opt.occludersTown);
+  }
+
   {
     vulkan::VulkanGpuCreateInfo gci;
+    gci.rayQuerySupported = opt.occluders;
     gci.physicalDevice = pd;
     gci.device = device;
     gci.spirvDirectory = opt.root + "/build/spirv";
@@ -222,6 +249,14 @@ int main(int argc, char** argv) try {
     auto eyeAt = [&](uint32_t f) {
       const float d = opt.flySpeed * float(f) / 60.0f;
       return Vector3(eye0.x + forward.x * d, eye0.y + forward.y * d, eye0.z + forward.z * d);
+    };
+    // --yaw-speed turns the view about the vertical axis each frame (degrees per second at 60 fps).
+    auto forwardAt = [&](uint32_t f) {
+      if (opt.yawSpeed == 0.0f) {
+        return forward;
+      }
+      const float y = (opt.yaw + opt.yawSpeed * float(f) / 60.0f) * kDegreesToRadians;
+      return Vector3(std::cos(pitch) * std::sin(y), std::sin(pitch), std::cos(pitch) * std::cos(y));
     };
 
     GpuHandle depth = 0, output = 0, accum = 0;
@@ -306,8 +341,9 @@ int main(int argc, char** argv) try {
       }
 
       const Vector3 eye = eyeAt(frame);
-      const Mat4 view = lookTo(eye, forward, Vector3(0.0f, 1.0f, 0.0f));
-      const Mat4 prevView = lookTo(eyeAt(frame > 1 ? frame - 1 : frame), forward, Vector3(0.0f, 1.0f, 0.0f));
+      const Mat4 view = lookTo(eye, forwardAt(frame), Vector3(0.0f, 1.0f, 0.0f));
+      const Mat4 prevView = lookTo(eyeAt(frame > 1 ? frame - 1 : frame), forwardAt(frame > 1 ? frame - 1 : frame),
+                                   Vector3(0.0f, 1.0f, 0.0f));
       const Camera camera = makeCamera(view.m, proj.m, prevView.m, proj.m, 0.0f, 0.0f, opt.width, opt.height, 0.1f, false);
       Mat4 viewToWorld = Mat4::identity();
       std::memcpy(viewToWorld.m, &camera.viewToWorld, sizeof(viewToWorld.m));
@@ -322,7 +358,7 @@ int main(int argc, char** argv) try {
       in.camera = camera;
       in.cameraPosition = eye;
       in.cameraPositionGame = eye;
-      in.cameraForward = forward;
+      in.cameraForward = forwardAt(frame);
       std::memcpy(in.viewToWorld, viewToWorld.m, sizeof(in.viewToWorld));
       std::memcpy(in.projectionToView, projectionToView.m, sizeof(in.projectionToView));
       in.zUp = false;
@@ -331,6 +367,8 @@ int main(int argc, char** argv) try {
       in.weather = useWeather ? &blender.current() : nullptr;
       in.renderWidth = opt.width;
       in.renderHeight = opt.height;
+      in.opaqueTlas = opt.occluders ? reinterpret_cast<GpuHandle>(occluders.tlas) : 0;
+      in.hostReadsSunLobe = opt.hazeComposite;
       in.localLights = opt.lights.empty() ? nullptr : opt.lights.data();
       in.localLightCount = uint32_t(opt.lights.size());
       in.lightningStrike = std::find(opt.lightningAt.begin(), opt.lightningAt.end(), frame) != opt.lightningAt.end();
@@ -373,6 +411,7 @@ int main(int argc, char** argv) try {
       vp.height = opt.height;
       vp.secondarySky = opt.secondarySky;
       vp.skyAmbientCheck = opt.skyAmbientCheck;
+      vp.hazeComposite = opt.hazeComposite;
       {
         const uint32_t firstAccumFrame = opt.frames - std::min(opt.accumulate, opt.frames) + 1;
         vp.accumFrames = opt.accumulate && frame >= firstAccumFrame ? frame - firstAccumFrame + 1 : 0;
@@ -389,7 +428,7 @@ int main(int argc, char** argv) try {
       dispatchViewerDepth(gpu, viewerPasses, va, camera, depth, opt.width, opt.height);
       renderer.dispatchPostDepth(gpu, depth, kMissLinearViewZ);
       dispatchViewerComposite(gpu, viewerPasses, va, camera, renderer.outputs(), depth, output, accum,
-                              opt.width, opt.height);
+                              opt.width, opt.height, opt.compositeRepeat);
 
       gpu.endFrame();
       check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
@@ -509,6 +548,7 @@ int main(int argc, char** argv) try {
     renderer.releaseGpuResources(gpu);
   }
 
+  destroyTestOccluders(device, occluders);
   for (VkFence f : fences) vkDestroyFence(device, f, nullptr);
   vkDestroyCommandPool(device, pool, nullptr);
   vkDestroyDevice(device, nullptr);

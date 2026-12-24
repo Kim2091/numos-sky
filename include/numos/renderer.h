@@ -234,6 +234,11 @@ struct FrameInputs {
   // The host writes FrameOutputs::apLightInjection each frame (its own local-light sampling, e.g.
   // Remix's volume ReSTIR); NUMOS adds it to the near field the next frame. See numos_host.slangh.
   bool     hostLocalLightInjection = false;
+  // The host reads FrameOutputs::apNearScatter under haze v3 only through the shader helpers (hazeNearLookup,
+  // numosEvaluateHaze/numosApplyHaze, hazeGlow, hazeIntegratedRead), never as a plain texture. Only then does
+  // rtx.atmosphere.hazeSunPhasePerPixel take effect: it doubles the volume's depth and puts the sun's lobes,
+  // without their phase, into its second half (args.hazeSunLobe).
+  bool     hostReadsSunLobe = false;
   bool     debugViewActive = false; // keep the cloud screen pass running for host debug views
 
   // Magnifier lenses by slot. A lens keeps its slot while it exists, and a lens that disappeared
@@ -286,16 +291,52 @@ struct FrameOutputs {
   GpuHandle apTileDepth = 0;
   // Haze v3 reference mode (Texture2D, RGBA32F, render resolution): per pixel, the reference's summed
   // in-scatter over the near field in rgb and the frames summed in a. 0 outside the reference mode.
-  // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh).
+  // In v3 and reference modes apNearScatter names the v3 integrated volume (lib/haze_v3.slangh). While
+  // args.hazeSunLobe is set it is twice as deep (the sun's lobes in the second half): read it only through
+  // the helpers (hazeIntegratedZ, hazeIntegratedRead), see FrameInputs::hostReadsSunLobe.
   GpuHandle hazeReference = 0;
   // Haze v3 with Scene Shadows and a TLAS (Texture3D, RGBA16F, froxel columns x (HAZE_FAR_SUN_SAMPLES + 1)):
   // the sun's visibility of the air past the froxel range, which numosApplyHaze's hazeFarSun takes. 0, with
   // args.hazeFarSunShadow 0, when this frame's dispatchPostDepth did not write it.
   GpuHandle hazeFarSun = 0;
+  // Haze v3 fog light table (rtx.atmosphere.hazeFogLightTable; Texture2D, RGBA32F, lib/haze_v3_fog_light_table.h):
+  // the sky and diffusion part of the fog's light per fog height, written this frame by computeLuts. Bind it as
+  // AtmosphereFogLightTable and define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE in the shaders that call numosHazeFarFog,
+  // numosHazeSkyFog, numosHazeFogCloud, numosEvaluateHaze / numosApplyHaze or numosHazeSegment
+  // (shaders/numos/host/numos_host.slangh), and they read it instead of the full model. 0, with args.hazeFogLightTable
+  // 0, when the setting is off or this frame wrote none; bind any 2D float4 texture then (nothing reads it).
+  GpuHandle hazeFogLightTable = 0;
+  // Haze v3 rolling fog noise volume (rtx.atmosphere.hazeRollNoiseTexture; Texture3D, R8 unorm, lib/haze_v3_roll_noise.h):
+  // the rolling fog's noise, baked once, which this frame's lit medium read instead of the hashed noise. Bind it as
+  // AtmosphereHazeRollNoise and define ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE in the shaders that call numosApplyHaze
+  // (shaders/numos/host/numos_host.slangh), and the per-pixel lamp glow takes the same wisps. 0, with args.hazeRollNoise
+  // 0, when the setting is off; bind any 3D float texture then (nothing reads it).
+  GpuHandle hazeRollNoise = 0;
+  // Haze v3 cloud fog shortcut (rtx.atmosphere.hazeCloudFogShortcut): true while the setting is on under v3 haze. A host
+  // then runs the shaders that call numosApplyCloudComposite in a version built with ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT
+  // defined (shaders/numos/host/numos_host.slangh): a cloud far above the fog takes the sky's fog (numosHazeSkyFog), which
+  // the haze composite then reuses, instead of the fog to the cloud worked out again. Without the define (and while
+  // this is false) the cloud composite compiles and runs as before. With the fog light table bound the table form does
+  // this already, so the define changes nothing while the table is on.
+  bool hazeCloudFogShortcut = false;
+  // Haze v3 sky fog LUT (rtx.atmosphere.hazeSkyFogLut; Texture2D, RGBA32F, lib/haze_v3_sky_fog_lut.h): the fog past the
+  // froxel range per direction for this frame's camera, written this frame by computeLuts. Bind it as
+  // AtmosphereHazeSkyFogLut and define ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE in the shaders that call numosEvaluateHaze
+  // / numosApplyHaze or numosApplyCloudComposite (shaders/numos/host/numos_host.slangh), and sky pixels and the fog over
+  // clouds read it instead of the far fog's nodes. 0 when the setting is off or this frame wrote none: bind a 1x1
+  // stand-in then (the readers see its size and work the fog out as before), or run a version without the define.
+  GpuHandle hazeSkyFogLut = 0;
   // The light shaping atlas the haze reads (FrameInputs::lightShapingAtlas, or a 1x1 white stand-in), for
   // the composite's per-pixel glow (numosApplyHaze), and a linear, clamped, mipmapped sampler for it.
   GpuHandle hazeShapingAtlas = 0;
   GpuHandle hazeShapingSampler = 0;
+  // Haze v3: the local fog volumes (a constant buffer, ConstantBuffer<HazeFogVolumeList>, args.hazeVolumeCount of
+  // them) and which of them may touch each block of the haze grid (StructuredBuffer<uint2>, lib/haze_v3_volume.h),
+  // for the composite's per-pixel lamp glow (the numosApplyHaze overloads that take them), so lamp halos agree with
+  // the froxels inside fog and clearing volumes. The mask is written by dispatchPostDepth while args.hazeVolumeCount
+  // is not 0, and read only then. Both 0 outside haze v3; bind any constant and any structured buffer then.
+  GpuHandle hazeVolumes = 0;
+  GpuHandle hazeVolumeMask = 0;
   GpuHandle cloudNvdfSdf = 0, cloudDetailNoise3D = 0; // for debug views
   // Samplers.
   GpuHandle skyViewSampler = 0;     // linear, clamp
@@ -345,6 +386,9 @@ struct FrameOutputs {
   // the lowest-priority ones are left out, as last read back from the GPU (a few frames late). Over 0, the
   // host should tell the author that too many fog volumes stack in one place.
   uint32_t fogVolumeBlocksOverCap = 0;
+  // The half march (cloudMarchRate 4, or Auto with cloudMarchHalfAuto): every other pixel in a
+  // checkerboard each frame. cloudMarchStride is 1 then.
+  bool cloudMarchHalf = false;
 };
 
 // The night sky's data (assets/nightsky/*.bin, built by tools/build_nightsky_assets.py). The host

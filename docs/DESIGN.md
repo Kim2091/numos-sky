@@ -280,7 +280,10 @@ visibility and faint in one of 300 m.
 
 The wind's offset is kept on the CPU in cells of the noise's coarsest octave and wrapped to the noise's
 period of 256 cells (src/haze_roll.h), so the float the shaders read never loses precision; every octave
-moves by a whole multiple of it, so the wrap does not show.
+moves by a whole multiple of it, so the wrap does not show. With `rtx.atmosphere.hazeRollNoiseTexture` the lit medium reads the noise
+from a volume baked once (lib/haze_v3_roll_noise.h; docs/aerial-perspective-v2.md): the same noise with a period
+of 32 cells, so the wisps look the same but are other wisps and repeat every 32 feature sizes; the lamp glow takes
+them only where the host binds the volume, and the reference mode keeps the hashed noise.
 
 The datum is the field evaluated under the resolved camera anchor, and everything that has an
 altitude hangs off that one value. That is what keeps the clouds, their shadows, the dome, layer 2,
@@ -312,10 +315,14 @@ size 4, the zones plan's phase 0b):
   size. The lit pass visits only those volumes, from the lowest bit up. The pass runs only while a volume is
   in view; without one the haze costs what it did before;
 * at most `kFogVolumeBlockCap` (8) volumes per block, the highest in priority. A volume that fills the view
-  costs about 0.12 ms, so 8 stacked everywhere stay within 1 ms. Where more stack, the lowest-priority ones are
+  costs about 0.12 ms with one sample a slice, so 8 stacked everywhere stay within 1 ms. (The lit pass has since
+  taken each volume's mean over the slice from 4 samples, evaluated together; that has not been timed yet.) Where more stack, the lowest-priority ones are
   left out of that block, never thinned, so a "keep out" or "replace" volume still keeps the outdoor fog out.
   The pass counts such blocks (`FrameOutputs::fogVolumeBlocksOverCap`, a few frames late) so the host can warn;
 * the volume list is a constant block, which cut the time per volume by about a third.
+
+The lamp glow drawn per pixel reads the same list and mask (`FrameOutputs::hazeVolumes`,
+`FrameOutputs::hazeVolumeMask`), so a lamp inside a "keep out" volume has no halo there.
 
 The far field knows no volumes, so their fog fades out over the last fifth of the froxel range
 (`hazeVolumeRangeFade`, as the rolling fog fades) instead of stopping at a plane that turns with the camera.

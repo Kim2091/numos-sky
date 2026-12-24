@@ -392,7 +392,10 @@ struct AtmosphereArgs {
   // x radianceScale: the reference sun, the default sunIlluminance x sunIntensity, whatever the sun's
   // settings, so the night sky keeps its physical light.
   vec3 nightSkyIlluminance;
-  float padNightSky0;
+  // Haze v3 rolling fog noise volume (rtx.atmosphere.hazeRollNoiseTexture; lib/haze_v3_roll_noise.h): 1 while NUMOS
+  // published the volume this frame (FrameOutputs::hazeRollNoise), 0 otherwise. A float, the old pad's type, so the
+  // passes that do not read it compile as before. Host shaders that bind the volume read the rolling fog from it.
+  float hazeRollNoise;
 
   // Lights one screen tile's glow list may hold (rtx.atmosphere.aerialPerspectiveLocalLightTileMaxCount,
   // clamped to AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE by the cull pass).
@@ -403,7 +406,7 @@ struct AtmosphereArgs {
   // The screen clouds' in-cloud history floor, in frames (rtx.atmosphere.cloudTemporalInCloudMinFrames):
   // the motion-ambiguity lag cap never goes below it. 0 = no floor.
   float cloudTemporalInCloudMinFrames;
-  uint  padAp2;
+  uint  hazeFarSunHalfRays;          // 1: haze_v3_far_sun traces one sun ray per pair of samples (rtx.atmosphere.hazeFarSunHalfRays)
   // Cirrus (lib/cloud_cirrus.slangh): a thin textured shell above the volumetric layers.
   uint  cloudCirrusEnable;
   float cloudCirrusAltitude;       // km
@@ -427,8 +430,8 @@ struct AtmosphereArgs {
 
   float cloudCirrusShadowCenterZ;
   float cloudCirrusHaloStrength;   // the 22 degree halo; 0: none
-  float padCirrus1;
-  float padCirrus2;
+  uint  hazeRollThinFogSkip;       // 1: froxels whose fog extinction is under 1/2048 of the medium's take the even fog (hazeRollFroxelFactor)
+  uint  hazeSunLobe;               // 1: the lit medium and integrated volumes hold the sun's lobes in a second half (rtx.atmosphere.hazeSunPhasePerPixel)
 
   // Height fog colour: the fog's single-scattering albedo per channel is fogAlbedo times this tint.
   float fogTintR;
@@ -443,7 +446,10 @@ struct AtmosphereArgs {
   float fogMultiScatterR;
   float fogMultiScatterG;
   float fogMultiScatterB;
-  float padFogMs;
+  // Haze v3 fog light table (rtx.atmosphere.hazeFogLightTable; lib/haze_v3_fog_light_table.h): its layer count this
+  // frame, 0 without one (a whole number held as a float: the old float pad's type, so passes that do not read it
+  // compile exactly as before). The readers take the sky and diffusion part of the fog's light from it.
+  float hazeFogLightTable;
 
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh). 0 legacy, 1 v3, 2 reference.
   uint  apHazeMode;
@@ -489,8 +495,9 @@ struct AtmosphereArgs {
   uint  hazeLocalShadow;             // 1: FrameOutputs::apFroxelAux B holds this frame's traced local-light visibility (haze v3, Local Light Shadows)
   uint  hazeSkyShadow;               // 1: FrameOutputs::apFroxelAux R holds this frame's traced sky visibility (filtered) and A the sun's (haze v3, Scene Shadows)
   uint  hazeSealed;                  // 1: no sun or sky reaches the haze (an interior the host reports sealed, or an interior with nothing to measure the light by)
+  uint  hazeSkipHidden;              // 1: froxels past the hidden depth (aerialPerspectiveSkipHiddenFroxels) are not lit; the integration carries the last visible slice past them
+  float hazeNearJitter;              // the near-field lookup's screen dither, in froxels (rtx.atmosphere.hazeNearJitter; 0 = none)
   float hazeNearFadeKm;              // the fog and haze fade in from nothing at the camera to full here; 0: off (hazeNearFade)
-  uint  padHaze7;
 
 };
 

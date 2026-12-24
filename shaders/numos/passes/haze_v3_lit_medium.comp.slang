@@ -1,6 +1,28 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
+//!variant haze_v3_lit_medium.comp
+//!variant haze_v3_lit_medium_table.comp
+//!>       HAZE_FOG_LIGHT_TABLE
+//!variant haze_v3_lit_medium_roll.comp
+//!>       HAZE_ROLL_NOISE_TEXTURE
+//!variant haze_v3_lit_medium_table_roll.comp
+//!>       HAZE_FOG_LIGHT_TABLE
+//!>       HAZE_ROLL_NOISE_TEXTURE
+//!variant haze_v3_lit_medium_interval.comp
+//!>       HAZE_LIT_INTERVAL
+//!variant haze_v3_lit_medium_table_interval.comp
+//!>       HAZE_FOG_LIGHT_TABLE
+//!>       HAZE_LIT_INTERVAL
+//!variant haze_v3_lit_medium_roll_interval.comp
+//!>       HAZE_ROLL_NOISE_TEXTURE
+//!>       HAZE_LIT_INTERVAL
+//!variant haze_v3_lit_medium_table_roll_interval.comp
+//!>       HAZE_FOG_LIGHT_TABLE
+//!>       HAZE_ROLL_NOISE_TEXTURE
+//!>       HAZE_LIT_INTERVAL
+//!end-variants
+
 // Haze v3, lit medium: per froxel, medium() and its light, every frame and without history.
 // It lights the medium with the sun, the isotropic sky light and the local lights of the froxel's
 // cluster, each integrated in closed form over the froxel's view segment (lib/haze_v3_lights.slangh).
@@ -17,8 +39,19 @@
 //   * the surface lies in front of the froxel: the sample stays at its true position, where it stands
 //     for the air the tile's other pixels see.
 
-#include "numos/lib/haze_v3_lights.slangh"
 #include "numos/lib/haze_v3_binding_indices.h"
+#ifdef HAZE_ROLL_NOISE_TEXTURE
+// The rolling fog's noise volume (rtx.atmosphere.hazeRollNoiseTexture; lib/haze_v3_roll_noise.h) and its linear,
+// repeating sampler, read instead of the hashed noise. Only the _roll variants have it; the others compile exactly as
+// before the volume.
+layout(binding = HAZE_LIT_ROLL_NOISE)
+Texture3D<float> hazeRollNoiseVolume;
+layout(binding = HAZE_LIT_ROLL_NOISE_SAMPLER)
+SamplerState hazeRollNoiseSampler;
+#define HAZE_ROLL_NOISE_VOLUME hazeRollNoiseVolume
+#define HAZE_ROLL_NOISE_SAMPLER hazeRollNoiseSampler
+#endif
+#include "numos/lib/haze_v3_lights.slangh"
 
 layout(binding = HAZE_LIT_ATMOSPHERE_ARGS)
 ConstantBuffer<AtmosphereArgs> atmosphereArgs;
@@ -96,6 +129,128 @@ Texture3D<float4> sunVisibility;
 layout(binding = HAZE_LIT_LOCAL_VISIBILITY)
 Texture3D<float4> localVisibility;
 
+// Past this forward depth no pixel, aux read or filter tap of the column reaches (aerial_perspective_tile_depth_dilate).
+// Read only while args.hazeSkipHidden is set.
+layout(binding = HAZE_LIT_HIDDEN_DEPTH)
+Texture2D<float> hiddenDepth;
+
+#ifdef HAZE_FOG_LIGHT_TABLE
+// The fog light table (haze_v3_fog_light_table): the sky and diffusion part of the fog's light per fog height, read
+// instead of the full model while args.hazeFogLightTable is set (rtx.atmosphere.hazeFogLightTable). Only the
+// haze_v3_lit_medium_table variant has it; the plain one compiles exactly as before the table.
+layout(binding = HAZE_LIT_FOG_LIGHT_TABLE)
+Texture2D<float4> fogLightTable;
+#endif
+
+#ifdef HAZE_LIT_INTERVAL
+// rtx.atmosphere.hazeLitMediumInterval 2 (the _interval variants): every other slice, alternating per frame, may take
+// its lit medium from last frame instead of lighting it (docs/aerial-perspective-v2.md, "Lit medium every other frame").
+// The grid is locked to the camera, so a froxel's point is reprojected into last frame's grid and read there, between
+// the two nearest slices last frame lit itself (never a value last frame took from the frame before: no chain of
+// resamples). Anything that may have changed is lit again: sun penumbras, a visibility that changed, froxels whose
+// cluster holds local lights, froxels a local fog volume may touch, the clear zone around the camera, the grid's edge,
+// and anything near a froxel last frame did not light at its centre (a surface inside it, hidden, outside the grid) or
+// that was in the clear zone or in a volume then.
+struct HazeLitIntervalParams {
+  uint  reuse;       // 1: the slices with ((z + phase) & 1) == 1 may take last frame's value; 0: every froxel is lit
+  uint  phase;
+  uint  prevStride;  // the slices last frame lit itself: every prevStride-th, from prevOffset
+  uint  prevOffset;
+  float tolerance;   // the largest change of the sun's or the sky's visibility a reused froxel may have seen
+  float pad0;
+  float pad1;
+  float pad2;
+};
+
+layout(binding = HAZE_LIT_INTERVAL_PARAMS)
+ConstantBuffer<HazeLitIntervalParams> litInterval;
+
+// Last frame's lit medium (both halves with the sun's lobes) and flags, and a linear clamped sampler.
+layout(binding = HAZE_LIT_PREVIOUS)
+Texture3D<float4> previousLit;
+
+layout(binding = HAZE_LIT_PREVIOUS_FLAGS)
+Texture3D<float4> previousFlags;
+
+layout(binding = HAZE_LIT_PREVIOUS_SAMPLER)
+SamplerState previousSampler;
+
+// This frame's flags: R, G the stretched sun and sky visibility the froxel was lit with, A 1 where it was lit at its
+// slice's centre and may be reused (0: hidden, a surface inside moved its point, or a fog volume or the clear zone held
+// it). Written by every froxel that is lit or hidden.
+layout(binding = HAZE_LIT_FLAGS_OUTPUT, rgba8)
+RWTexture3D<float4> flagsOutput;
+
+// Last frame's flags and lit medium at a point of its grid, from slice `slice` (one it lit itself); xy bilinear.
+bool hazeLitPreviousSlice(vec2 uv, uint slice, float sunSeen, float skySeen, bool sunLobe, AtmosphereArgs args,
+                          out vec4 lit, out vec4 lobe) {
+  const float slices = float(args.apFroxelSlices);
+  const vec4 flags = previousFlags.SampleLevel(previousSampler, vec3(uv, (float(slice) + 0.5f) / slices), 0);
+  lit = vec4(0.0f);
+  lobe = vec4(0.0f);
+  // A below 1: one of the four columns was not lit at its centre last frame.
+  if (!(flags.a >= 254.5f / 255.0f) || !(abs(flags.r - sunSeen) <= litInterval.tolerance)
+      || !(abs(flags.g - skySeen) <= litInterval.tolerance)) {
+    return false;
+  }
+  const float depth = sunLobe ? 2.0f * slices : slices;
+  lit = previousLit.SampleLevel(previousSampler, vec3(uv, (float(slice) + 0.5f) / depth), 0);
+  if (sunLobe) {
+    lobe = previousLit.SampleLevel(previousSampler, vec3(uv, (float(slice) + slices + 0.5f) / depth), 0);
+  }
+  return true;
+}
+
+// Last frame's lit medium at worldPos, or false where this froxel must be lit.
+bool hazeLitReuse(uint3 froxel, vec3 worldPos, float sunSeen, float skySeen, bool moved, bool sunLobe,
+                  AtmosphereArgs args, out vec4 lit, out vec4 lobe) {
+  lit = vec4(0.0f);
+  lobe = vec4(0.0f);
+  if (moved || (sunSeen > 0.05f && sunSeen < 0.95f)
+      || froxel.x == 0u || froxel.y == 0u || froxel.x + 1u >= args.apFroxelSizeX || froxel.y + 1u >= args.apFroxelSizeY) {
+    return false;
+  }
+  if (args.apLocalLightCount != 0u
+      && lightClusters[aerialPerspectiveLightClusterOffset(froxel.xy / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE, froxel.z, args)] != 0u) {
+    return false;
+  }
+  vec3 uvw;
+  if (!apWorldToFroxelUvwUnbounded(worldPos, atmosphereCamera.prevWorldToView, atmosphereCamera.prevWorldToProjection,
+                                   atmosphereCamera, args, uvw)) {
+    return false;
+  }
+  const vec3 size = vec3(args.apFroxelSizeX, args.apFroxelSizeY, args.apFroxelSlices);
+  const vec3 p = uvw * size - 0.5f;
+  if (!(all(p >= vec3(0.0f)) && all(p <= size - 1.0f))) {
+    return false;
+  }
+  // The two nearest slices last frame lit itself, and the weight between them (snapped at the ends, so a still camera
+  // reads one slice exactly).
+  const float stride = float(max(litInterval.prevStride, 1u));
+  const float offset = float(litInterval.prevOffset);
+  const float s0 = floor((p.z - offset) / stride) * stride + offset;
+  float w = (p.z - s0) / stride;
+  w = w < 1.0f / 256.0f ? 0.0f : w > 255.0f / 256.0f ? 1.0f : w;
+  const float s1 = s0 + stride;
+  if ((w < 1.0f && s0 < 0.0f) || (w > 0.0f && s1 > size.z - 1.0f)) {
+    return false;
+  }
+  vec4 lit0 = vec4(0.0f), lobe0 = vec4(0.0f), lit1 = vec4(0.0f), lobe1 = vec4(0.0f);
+  if (w < 1.0f && !hazeLitPreviousSlice(uvw.xy, uint(s0), sunSeen, skySeen, sunLobe, args, lit0, lobe0)) {
+    return false;
+  }
+  if (w > 0.0f && !hazeLitPreviousSlice(uvw.xy, uint(s1), sunSeen, skySeen, sunLobe, args, lit1, lobe1)) {
+    return false;
+  }
+  lit = w <= 0.0f ? lit0 : w >= 1.0f ? lit1 : lerp(lit0, lit1, w);
+  lobe = w <= 0.0f ? lobe0 : w >= 1.0f ? lobe1 : lerp(lobe0, lobe1, w);
+  // Light kept from last frame in this frame's pre-exposure (A: the extinction's excess, not a light).
+  lit.rgb *= args.radianceScaleHistoryRatio;
+  lobe *= args.radianceScaleHistoryRatio;
+  return true;
+}
+#endif
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 froxel : SV_DispatchThreadID) {
@@ -110,21 +265,56 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
 
   const float zNear = apFroxelSliceToDepth(float(froxel.z) / n, args);
+  // A froxel behind the surfaces of every column its readers reach (indoors most of the grid past the first
+  // walls) is not lit: the integration carries the last visible slice past it (haze_v3_integrate), so a read past
+  // a surface (a reflection's or a transmission's virtual depth) still finds the air in front of that surface.
+  if (args.hazeSkipHidden != 0u && zNear > hiddenDepth.Load(int3(froxel.xy, 0))) {
+#ifdef HAZE_LIT_INTERVAL
+    flagsOutput[froxel] = vec4(0.0f);
+#endif
+    return;
+  }
   const float zFar = apFroxelSliceToDepth(float(froxel.z + 1u) / n, args);
   float z = apFroxelSliceToDepth((float(froxel.z) + 0.5f) / n, args);
   const float surface = apSurfaceForward(sceneLinearViewZ, surfaceArgs, uv);
+#ifdef HAZE_LIT_INTERVAL
+  const bool moved = surface > zNear && surface < z;
+#endif
   if (surface > zNear && surface < z) {
     z = max(apSurfaceSampleLimit(surface, args), zNear);
   }
 
   const vec3 worldPos = args.cameraPosition + rayVector * z;
+  // The local fog volumes that may touch this froxel's block, which is this thread group.
+  const uint2 volumeBits = args.hazeVolumeCount != 0u
+    ? hazeVolumeBlockMask(hazeVolumeMask, froxel.xy / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE, froxel.z, args) : uint2(0u);
+#ifdef HAZE_LIT_INTERVAL
+  // The visibilities as the light below takes them (stretched, 1 where not traced).
+  const float sunSeen = args.apSceneShadow != 0u ? saturate(sunVisibility.Load(int4(froxel, 0)).a * (1.0f / 0.99f)) : 1.0f;
+  const float skySeen = args.hazeSkyShadow != 0u ? saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)) : 1.0f;
+  // Lit every frame, and never taken by the next one: froxels a local fog volume may touch (the host moves, adds and
+  // removes volumes at any time, and nothing here would tell last frame's from this frame's), and froxels in the clear
+  // zone, whose medium follows the camera and not the world.
+  const bool ownFrame = any(volumeBits != uint2(0u))
+                     || (args.hazeNearFadeKm > 0.0f && numosWorldToAirKm(z * length(rayVector), args) < args.hazeNearFadeKm);
+  if (litInterval.reuse != 0u && !ownFrame && ((froxel.z + litInterval.phase) & 1u) != 0u) {
+    vec4 reusedLit, reusedLobe;
+    if (hazeLitReuse(froxel, worldPos, sunSeen, skySeen, moved, args.hazeSunLobe != 0u, args, reusedLit, reusedLobe)) {
+      litMediumOutput[froxel] = reusedLit;
+      if (args.hazeSunLobe != 0u) {
+        litMediumOutput[uint3(froxel.xy, froxel.z + args.apFroxelSlices)] = reusedLobe;
+      }
+      return;
+    }
+  }
+  flagsOutput[froxel] = vec4(sunSeen, skySeen, 0.0f, moved || ownFrame ? 0.0f : 1.0f);
+#endif
   // The full medium: the rolling fog's mean over the whole slice, and the local volumes.
   float excess;
   const float roll = hazeRollFroxelFactor(rayVector, zNear, zFar, hazeFroxelWidthAt(z * length(rayVector), args), args);
-  const uint2 block = froxel.xy / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE;
-  const uint2 volumeBits = args.hazeVolumeCount != 0u
-    ? hazeVolumeMask[(froxel.z * args.apLocalLightTilesY + block.y) * args.apLocalLightTilesX + block.x] : uint2(0u);
-  const HazeMedium m = hazeMediumRolledMasked(worldPos, z, roll, hazeVolumes, volumeBits, args, excess);
+  const HazeVolumeMix volumeMix = hazeVolumeMixMean(rayVector, zNear, surface > zNear && surface < zFar ? surface : zFar,
+                                                    hazeVolumes, volumeBits, args);
+  const HazeMedium m = hazeMediumMixed(worldPos, roll, volumeMix, args, excess);
   // Under a bank of rolling fog the light crosses a denser column.
   const vec2 rollLight = hazeRollLight(worldPos, m.fogAltitudeKm, hazeFroxelWidthAt(z * length(rayVector), args), z, args);
   s_hazeSunColumnScale = rollLight.x;
@@ -141,6 +331,32 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     sun.beam *= visible;
     sun.diffuse *= visible;
   }
+#ifdef HAZE_FOG_LIGHT_TABLE
+  // With the sun's phase per pixel (args.hazeSunLobe) the sun's Mie and fog lobes go into the second half
+  // without their phase (hazeSunLobeSource), and this half holds the rest.
+  const bool sunLobe = args.hazeSunLobe != 0u;
+  vec3 source;
+  // The fog's sky and diffusion light from the table (rtx.atmosphere.hazeFogLightTable), where it holds this
+  // froxel's rolling-fog column scale; otherwise the full model, as in the plain variant below.
+  HazeFogLight tabled;
+  HazeFogLightTableTexture table;
+  table.table = fogLightTable;
+  if (hazeFogLightTableOn(table, args)
+      && hazeFogLightFromTable(table, m, sun.diffuse,
+                               args.hazeSkyShadow != 0u
+                                 ? saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)) : 1.0f,
+                               s_hazeLayerColumnScale, args, tabled)) {
+    source = sunLobe ? hazeSourceWithoutSunLobeFrom(m, dirYUp, sun, hazeSunFogTau(m, args), tabled, args)
+                     : hazeSourceFrom(m, dirYUp, sun, hazeSunFogTau(m, args), tabled, args);
+  } else {
+    HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
+    if (args.hazeSkyShadow != 0u) {
+      sky = hazeScaleSky(sky, saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)));
+    }
+    source = sunLobe ? hazeSourceWithoutSunLobe(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args)
+                     : hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
+  }
+#else
   HazeSkyLight sky = hazeSkyLightAt(m, args, skyViewLutInput, cloudSkyLutInput, lutSampler);
   // Sky shadow (Scene Shadows): roofs, walls and canopies take the sky light, and the light the fog has
   // diffused from it, as the legacy near field does. Without it a room filled with the sky-lit fog of the
@@ -148,7 +364,12 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   if (args.hazeSkyShadow != 0u) {
     sky = hazeScaleSky(sky, saturate(localVisibility.Load(int4(froxel, 0)).r * (1.0f / 0.99f)));
   }
-  vec3 source = hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
+  // With the sun's phase per pixel (args.hazeSunLobe) the sun's Mie and fog lobes go into the second half
+  // without their phase (hazeSunLobeSource), and this half holds the rest.
+  const bool sunLobe = args.hazeSunLobe != 0u;
+  vec3 source = sunLobe ? hazeSourceWithoutSunLobe(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args)
+                        : hazeSource(m, dirYUp, sun, hazeSunFogTau(m, args), sky, args);
+#endif
 
   // Local lights over the froxel's segment along the centre ray, up to the surface when it lies inside.
   if (args.apLocalLightCount != 0u) {
@@ -193,4 +414,13 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   }
   // Alpha: the extinction the closed form (the mean profile) does not hold.
   litMediumOutput[froxel] = vec4(encoded, isfinite(excess) ? excess : 0.0f);
+  if (sunLobe) {
+    // The lobes' light, encoded as the source, and its Mie part's grey in A, encoded alike.
+    const vec4 lobe = hazeSunLobeSource(m, sun, hazeSunFogTau(m, args), args);
+    vec4 lobeEncoded = vec4(hazeEncodeSource(lobe.rgb, m), lobe.a / max(hazeGrey(m.extinction), kHazeSigmaFloorPerKm));
+    if (!all(isfinite(lobeEncoded))) {
+      lobeEncoded = vec4(0.0f);
+    }
+    litMediumOutput[uint3(froxel.xy, froxel.z + args.apFroxelSlices)] = lobeEncoded;
+  }
 }

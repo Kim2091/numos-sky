@@ -284,15 +284,19 @@ vec3 hazeLightSegment(AerialPerspectiveLight light, vec3 origin, vec3 dir, float
 // Per-pixel glow
 // ============================================================================
 
-static const uint kHazeGlowTaps = 8u;
+static const uint kHazeGlowTaps = 4u;
 
 // The glow of the tile's listed lights along one pixel's ray from the camera to endWorld, each weighted
 // by its glow weight w for this ray: radiance toward the camera, attenuated by the mean medium. Midpoint
-// taps in equiangular space; the medium is taken at every tap. With localShadow (args.hazeLocalShadow and the
-// host bound the volume) each light's glow also takes the froxels' local-light visibility (froxelAux B,
-// Local Light Shadows) once, where the ray passes closest to the light, so a lamp behind a wall does not glow
-// in the air in front of it. One read per light, not per tap, keeps the sky composite's compile time.
-vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
+// taps in equiangular space; the mean medium and the clear zone (hazeNearFade) are taken at every tap. With
+// localShadow (args.hazeLocalShadow and the host bound the volume) each light's glow also takes the froxels'
+// local-light visibility (froxelAux B, Local Light Shadows) once, where the ray passes closest to the light, so a
+// lamp behind a wall does not glow in the air in front of it. One read per light, not per tap, keeps the sky
+// composite's compile time.
+//
+// The local fog volumes (volumes) scale the fog and add their own scattering, as in the froxels, so a lamp inside a
+// clearing volume has no halo the froxels around it lack, and a lamp in a volume of added fog glows in it.
+vec3 hazeGlowWith<V : IHazeVolumes>(V volumes, StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
               Texture2DArray<float4> atlas, SamplerState atlasSampler, Texture3D<float4> integrated,
               Texture3D<float4> froxelAux, bool localShadow, SamplerState volumeSampler, AtmosphereArgs args,
               vec2 screenUv, vec3 dirWorld, vec3 dirYUp, float forwardPerDistance, float endWorld) {
@@ -326,6 +330,20 @@ vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<
     const float thetaA = atan((a - t0) / hh);
     const float thetaB = atan((b - t0) / hh);
     const float dTheta = (thetaB - thetaA) / float(kHazeGlowTaps);
+    // Evaluate the slow-varying rolling fog, local volume mix, and camera-to-lamp optical-depth residual once
+    // at the ray's closest approach to the light (where the glow concentrates) instead of per tap.
+    const float tMid = clamp(t0, a, b);
+    const vec3 pMid = origin + dirWorld * tMid;
+    const float forwardMid = tMid * forwardPerDistance;
+    const HazeMedium mMid = hazeMedium(pMid, args);
+    const float roll = hazeRollFactor(pMid, mMid.fogAltitudeKm, hazeFroxelWidthAt(tMid, args), forwardMid, args);
+    const HazeVolumeMix volMix = volumes.mixAt(pMid, forwardMid, tile, args);
+    const float volAnisotropy = clamp(volMix.anisotropy / max(hazeGrey(volMix.scattering), 1e-12f), -0.95f, 0.95f);
+    const float n = float(max(args.apFroxelSlices, 1u));
+    const float sliceMid = apFroxelDepthToSlice(min(forwardMid, args.apFroxelRange), args) * n;
+    const float residualMid = sliceMid >= 1.0f
+      ? integrated.SampleLevel(volumeSampler, vec3(screenUv, hazeIntegratedZ((min(sliceMid, n) - 0.5f) / n, args)), 0).a
+      : sliceMid * integrated.SampleLevel(volumeSampler, vec3(screenUv, hazeIntegratedZ(0.5f / n, args)), 0).a;
     vec3 sum = vec3(0.0f);
     for (uint i = 0u; i < kHazeGlowTaps; ++i) {
       const float theta = thetaA + (float(i) + 0.5f) * dTheta;
@@ -338,25 +356,17 @@ vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<
         continue;
       }
       HazeMedium m = hazeMedium(p, args);
-      const float forward = t * forwardPerDistance;
-      // The froxels' band limit, so the glow and the froxels it hands over to see the same fog.
-      const float roll = hazeRollFactor(p, m.fogAltitudeKm, hazeFroxelWidthAt(t, args), forward, args);
       const float tKm = numosWorldToAirKm(t, args);
       const float nearFade = hazeNearFade(tKm, args);
-      m.fogScattering *= roll * nearFade;
+      m.fogScattering *= roll * volMix.fogScale * nearFade;
       m.rayleighScattering *= nearFade;
       m.mieScattering *= nearFade;
+      m.volumeScattering = volMix.scattering;
+      m.volumeAnisotropy = volAnisotropy;
       const float dsKm = numosWorldToAirKm(hh / (cosTheta * cosTheta) * dTheta, args);
-      // The camera's transmittance: the mean profile and the integrated residual (rolling fog, volumes).
-      const float n = float(max(args.apFroxelSlices, 1u));
-      const float slice = apFroxelDepthToSlice(min(forward, args.apFroxelRange), args) * n;
-      // Slice k's texel holds the residual at the slice's far edge (slice coordinate k + 1).
-      const float residual = slice >= 1.0f
-        ? integrated.SampleLevel(volumeSampler, vec3(screenUv, (min(slice, n) - 0.5f) / n), 0).a
-        : slice * integrated.SampleLevel(volumeSampler, vec3(screenUv, 0.5f / n), 0).a;
       const float tauLight = hazeLightFogTau(m, toLightDir, length(light.position - p), args);
       sum += incident * hazeLightScattering(m, dot(dirWorld, toLightDir), tauLight, args)
-           * exp(-(hazeTauMean(dirYUp, tKm, args) + residual)) * dsKm;
+           * exp(-max(hazeTauMean(dirYUp, tKm, args) + residualMid, vec3(0.0f))) * dsKm;
     }
     // The visibility at the ray's closest approach to the light within [a, b], where the glow is brightest.
     // It is read no deeper than the slice holding the pixel's surface (endWorld), because the froxels behind
@@ -371,4 +381,26 @@ vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<
     }
   }
   return total * args.apLocalLightIntensity;
+}
+
+// Without the local volumes (a host that does not bind them).
+vec3 hazeGlow(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
+              Texture2DArray<float4> atlas, SamplerState atlasSampler, Texture3D<float4> integrated,
+              Texture3D<float4> froxelAux, bool localShadow, SamplerState volumeSampler, AtmosphereArgs args,
+              vec2 screenUv, vec3 dirWorld, vec3 dirYUp, float forwardPerDistance, float endWorld) {
+  HazeNoVolumes none;
+  return hazeGlowWith(none, lights, clusters, atlas, atlasSampler, integrated, froxelAux, localShadow, volumeSampler,
+                      args, screenUv, dirWorld, dirYUp, forwardPerDistance, endWorld);
+}
+
+// With the local volumes (FrameOutputs::hazeVolumes and hazeVolumeMask).
+vec3 hazeGlow(ConstantBuffer<HazeFogVolumeList> hazeVolumes, StructuredBuffer<uint2> hazeVolumeMask,
+              StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
+              Texture2DArray<float4> atlas, SamplerState atlasSampler, Texture3D<float4> integrated,
+              Texture3D<float4> froxelAux, bool localShadow, SamplerState volumeSampler, AtmosphereArgs args, vec2 screenUv, vec3 dirWorld, vec3 dirYUp, float forwardPerDistance, float endWorld) {
+  HazeBufferVolumes volumes;
+  volumes.list = hazeVolumes;
+  volumes.blockMask = hazeVolumeMask;
+  return hazeGlowWith(volumes, lights, clusters, atlas, atlasSampler, integrated, froxelAux, localShadow, volumeSampler,
+                      args, screenUv, dirWorld, dirYUp, forwardPerDistance, endWorld);
 }

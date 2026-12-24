@@ -27,7 +27,7 @@ struct ViewerArgs {
   vec3  moonRadiance;       // the brightest active moon light, FrameOutputs::lights[kFirstMoonLight + i]
   uint  skyAmbientCheck;   // --sky-ambient-check: 0 off; 1-3 write a diagnostic (viewer_composite)
   vec3  moonDirection;      // its propagation direction
-  float pad2;
+  uint  hazeComposite;      // --haze-composite: under haze v3, the host's v3 composite (numosApplyHaze)
   vec3  flashPosition;      // FrameOutputs::lights[kLightningLight], a sphere light (render space)
   float flashRadius;
   vec3  flashRadiance;      // 0 while there is no flash
@@ -72,3 +72,14 @@ NUMOS_SHARED_END
 #define VIEWER_AP_LIGHTS                  28
 #define VIEWER_AP_LIGHT_CLUSTERS          29
 #define VIEWER_AP_TILE_DEPTH              30
+#define VIEWER_FOG_LIGHT_TABLE            31
+#define VIEWER_HAZE_SKY_FOG_LUT           32
+// --haze-composite (numosApplyHaze): the columns' surface depths, the local fog volumes and their mask, the far sun's
+// visibility, the light shaping atlas and the reference's sum.
+#define VIEWER_AP_TILE_DEPTH_RANGE        33
+#define VIEWER_HAZE_VOLUMES               34
+#define VIEWER_HAZE_VOLUME_MASK           35
+#define VIEWER_HAZE_FAR_SUN               36
+#define VIEWER_HAZE_SHAPING_ATLAS         37
+#define VIEWER_HAZE_SHAPING_SAMPLER       38
+#define VIEWER_HAZE_REFERENCE             39

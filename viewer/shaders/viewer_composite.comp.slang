@@ -1,6 +1,28 @@
 // Copyright 2026 Kim2091 (Sparkles)
 // SPDX-License-Identifier: Apache-2.0
 
+//!variant viewer_composite.comp
+//!variant viewer_composite_table.comp
+//!>       VIEWER_FOG_LIGHT_TABLE_ON
+//!variant viewer_composite_cfs.comp
+//!>       VIEWER_CLOUD_FOG_SHORTCUT_ON
+//!variant viewer_composite_table_cfs.comp
+//!>       VIEWER_FOG_LIGHT_TABLE_ON
+//!>       VIEWER_CLOUD_FOG_SHORTCUT_ON
+//!variant viewer_composite_sfl.comp
+//!>       VIEWER_SKY_FOG_LUT_ON
+//!variant viewer_composite_table_sfl.comp
+//!>       VIEWER_FOG_LIGHT_TABLE_ON
+//!>       VIEWER_SKY_FOG_LUT_ON
+//!variant viewer_composite_cfs_sfl.comp
+//!>       VIEWER_CLOUD_FOG_SHORTCUT_ON
+//!>       VIEWER_SKY_FOG_LUT_ON
+//!variant viewer_composite_table_cfs_sfl.comp
+//!>       VIEWER_FOG_LIGHT_TABLE_ON
+//!>       VIEWER_CLOUD_FOG_SHORTCUT_ON
+//!>       VIEWER_SKY_FOG_LUT_ON
+//!end-variants
+
 // NUMOS viewer composite: what a host's lighting + composite would do with NUMOS outputs, reduced to
 // a flat ground plane. Exercises the whole host shader API (numos_host.slangh):
 //   sky miss       -> evalSkyRadiance (primary, cloudless)
@@ -24,6 +46,22 @@ layout(binding = VIEWER_NIGHT_SKY_STARS)         StructuredBuffer<float4> NightS
 layout(binding = VIEWER_NIGHT_SKY_MILKY_WAY)     StructuredBuffer<uint> NightSkyMilkyWay;
 layout(binding = VIEWER_NIGHT_SKY_STARLIGHT_LOW) Texture2D<float4> NightSkyStarlightLow;
 layout(binding = VIEWER_NIGHT_SKY_MOON)          Texture2D<float4> NightSkyMoon;
+// The fog light table (rtx.atmosphere.hazeFogLightTable) in the _table variant, which the viewer runs while NUMOS
+// publishes one; the plain variant compiles as before the table.
+#ifdef VIEWER_FOG_LIGHT_TABLE_ON
+layout(binding = VIEWER_FOG_LIGHT_TABLE)         Texture2D<float4> AtmosphereFogLightTable;
+#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE
+#endif
+// The cloud fog shortcut (rtx.atmosphere.hazeCloudFogShortcut) in the _cfs variants, which the viewer runs while NUMOS
+// says so (FrameOutputs::hazeCloudFogShortcut).
+#ifdef VIEWER_CLOUD_FOG_SHORTCUT_ON
+#define ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT
+#endif
+// The sky fog LUT (rtx.atmosphere.hazeSkyFogLut) in the _sfl variants, which the viewer runs while NUMOS publishes one.
+#ifdef VIEWER_SKY_FOG_LUT_ON
+layout(binding = VIEWER_HAZE_SKY_FOG_LUT)        Texture2D<float4> AtmosphereHazeSkyFogLut;
+#define ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE
+#endif
 #define ATMOSPHERE_AVAILABLE
 #define ATMOSPHERE_TRANSMITTANCE_LUT_AVAILABLE
 #define NIGHT_SKY_AVAILABLE
@@ -41,6 +79,13 @@ layout(binding = VIEWER_AP_LIGHTS)            StructuredBuffer<AerialPerspective
 layout(binding = VIEWER_AP_LIGHT_CLUSTERS)    StructuredBuffer<uint> apLightClusters;
 layout(binding = VIEWER_AP_TILE_DEPTH)        Texture2D<float> apTileDepth;
 layout(binding = VIEWER_AP_SAMPLER)           SamplerState apSampler;
+layout(binding = VIEWER_AP_TILE_DEPTH_RANGE)  Texture2D<float2> apTileDepthRange;
+layout(binding = VIEWER_HAZE_VOLUMES)         ConstantBuffer<HazeFogVolumeList> hazeVolumes;
+layout(binding = VIEWER_HAZE_VOLUME_MASK)     StructuredBuffer<uint2> hazeVolumeMask;
+layout(binding = VIEWER_HAZE_FAR_SUN)         Texture3D<float4> hazeFarSun;
+layout(binding = VIEWER_HAZE_SHAPING_ATLAS)   Texture2DArray<float4> hazeShapingAtlas;
+layout(binding = VIEWER_HAZE_SHAPING_SAMPLER) SamplerState hazeShapingSampler;
+layout(binding = VIEWER_HAZE_REFERENCE)       Texture2D<float4> hazeReference;
 layout(binding = VIEWER_CLOUD_RENDER)    Texture2D<float4> cloudRender;
 layout(binding = VIEWER_CLOUD_DEPTH)     Texture2D<float4> cloudDepth;
 layout(binding = VIEWER_LINEAR_VIEW_Z)   Texture2D<float> linearViewZ;
@@ -223,9 +268,24 @@ void main(uint2 pixel : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
                            foreground, 0.0f, false, cloudOverPixel);
 
   // After the clouds: the near field (lamp glow, shadowed air) is in front of them.
-  numosApplyAerialPerspective(camera, args, false, apNearScatter, apTileDepth, apFarScatter, apFarTransmittance, apFroxelAux,
-                              apLights, apLightClusters, apSampler,
-                              pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
+  if (viewer.hazeComposite != 0u && args.apHazeMode != 0u)
+  {
+    // The v3 composite as a host lays it: the near field through hazeNearLookup, the lamps' glow, and the fog and the
+    // air past the range behind them.
+    vec3 airInScatter;
+    vec3 airTransmittance;
+    vec3 nearInScatter;
+    numosApplyHaze(camera, args, false, apNearScatter, hazeReference, args.apHazeMode == kHazeModeReference, apFarScatter,
+                   apFarTransmittance, hazeFarSun, apFroxelAux, apSampler, apLights, apLightClusters, hazeShapingAtlas,
+                   hazeShapingSampler, hazeVolumes, hazeVolumeMask, apTileDepthRange, pixel, miss, viewDistance,
+                   vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance, airInScatter, airTransmittance, nearInScatter);
+  }
+  else
+  {
+    numosApplyAerialPerspective(camera, args, false, apNearScatter, apTileDepth, apFarScatter, apFarTransmittance,
+                                apFroxelAux, apLights, apLightClusters, apSampler,
+                                pixel, miss, viewDistance, vec3(1.0f), vec3(1.0f), cloudOverPixel, radiance);
+  }
 
   // Offline stand-in for a host's temporal denoiser: a still camera's running average in linear light.
   if (viewer.accumFrames > 0u)

@@ -46,11 +46,13 @@ struct Options {
   float yaw = 135.0f, pitch = 8.0f, eyeHeight = 2.0f;
   float fovY = 70.0f;  // vertical field of view, degrees
   float flySpeed = 0.0f;  // m/s along the view direction (60 fps): a moving camera for temporal tests
+  float yawSpeed = 0.0f;  // degrees/s about the vertical axis (60 fps): a turning camera for temporal tests
   uint32_t width = 1280, height = 720, frames = 48;
   float exposure = 0.12f;
   uint32_t accumulate = 0;  // average the last n frames in linear light (still-camera denoise)
   bool secondarySky = false;  // sky through the secondary-ray path (reflection dome LUT)
   bool timings = false;  // print per-zone GPU times of the last frame
+  uint32_t compositeRepeat = 1;  // --composite-repeat n: the composite n times per frame (timing only; one zone)
   std::vector<LocalLight> lights;
   std::string out = "viewer.ppm";
   std::string hdrOut;  // linear accumulated radiance x exposure as PFM (needs --accumulate)
@@ -73,6 +75,12 @@ struct Options {
   bool printSeed = false;      // --print-seed
   float sunSpeed = 0.0f;       // --sun-speed: degrees of sun elevation per second (fast time cycles)
   bool interactive = false;    // --interactive: open the window (app_main.cpp) instead of rendering headless
+  bool occluders = false;      // --occluders: a test scene in a TLAS for the traced passes (test_occluders.h)
+  bool occludersTown = false;  // --occluders-town: the same plus a town with thin poles and rails (implies --occluders)
+  // --haze-composite: under haze v3 the composite is the host's (numosApplyHaze: hazeNearLookup, the lamps' glow, the
+  // fog and air past the range) instead of the legacy read; also tells NUMOS the host reads the sun's lobes
+  // (FrameInputs::hostReadsSunLobe).
+  bool hazeComposite = false;
 };
 
 Options parse(int argc, char** argv);
@@ -105,6 +113,10 @@ void writePipelineCache(const std::string& path, const std::vector<uint8_t>& dat
 
 struct ViewerPasses {
   uint32_t composite = 0;
+  uint32_t compositeTable = 0;  // the composite reading the fog light table (FrameOutputs::hazeFogLightTable)
+  // The composite's variants by bits (index 0 and 1 are the two above): the fog light table (1), the cloud fog shortcut
+  // (2, FrameOutputs::hazeCloudFogShortcut), the sky fog LUT (4, FrameOutputs::hazeSkyFogLut).
+  uint32_t compositeVariants[8] = {};
   uint32_t depth = 0;
 };
 // Registers the viewer's passes from <root>/build/viewer_spirv.
@@ -121,6 +133,7 @@ struct ViewerFrameParams {
   bool     secondarySky = false;
   uint32_t skyAmbientCheck = 0;
   uint32_t accumFrames = 0;       // ViewerArgs::accumFrames
+  bool     hazeComposite = false; // ViewerArgs::hazeComposite
   vec3     groundAlbedo = vec3(0.18f, 0.17f, 0.15f);
 };
 // The composite's constants for this frame, from the renderer's outputs after beginFrame.
@@ -130,6 +143,7 @@ void dispatchViewerDepth(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, con
                          const Camera& camera, GpuHandle depth, uint32_t width, uint32_t height);
 void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, const ViewerArgs& va,
                              const Camera& camera, const FrameOutputs& outs, GpuHandle depth,
-                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height);
+                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height,
+                             uint32_t repeat = 1);
 
 } // namespace numos::viewer

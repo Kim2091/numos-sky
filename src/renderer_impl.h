@@ -21,6 +21,10 @@
 #include "numos/weather.h"
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/haze_v3_volume.h"
+#include "numos/lib/haze_v3_sun_map.h"
+#include "numos/lib/haze_v3_fog_light_table.h"
+#include "numos/lib/haze_v3_sky_fog_lut.h"
+#include "numos/lib/haze_v3_roll_noise.h"
 #include "numos/lib/cloud_nvdf.h"
 #include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -179,6 +183,13 @@ struct Renderer::Impl {
   struct ApGrid {
     uint32_t x = 0, y = 0, z = 0;
     float range = 0.0f;  // world units, forward distance
+    // The froxel's screen size in render pixels: aerialPerspectiveFroxelSizePixels, or larger where
+    // aerialPerspectiveFroxelMaxColumns caps the columns.
+    uint32_t sizePixels = 0;
+    // The slice mapping's linear depth d0 (world units) and ln(1 + range / d0) (AtmosphereArgs::apFroxelLinearDepth,
+    // apFroxelLogScale): range / kApFroxelLinearDepthFraction unless aerialPerspectiveFroxelLinearDepthMeters sets d0.
+    float linearDepth = 0.0f;
+    float logScale = 0.0f;
   };
   // Everything the froxel history depends on besides the camera. The history holds lighting only
   // (visibilities and local light per unit scattering coefficient), so the medium is not part of it.
@@ -192,7 +203,15 @@ struct Renderer::Impl {
     uint32_t hazeV3;
     // Haze v3 traces the sky too, or leaves it stale (a sealed interior): one may not inherit the other's.
     uint32_t hazeV3Sky;
+    // The packed layout (apPackedVisibility) keeps the sun's history in aux A, the other in the lighting volume's A.
+    uint32_t packed;
   };
+  // Haze v3 outside debug views 9 and 10: the froxel lighting pass keeps every visibility in the aux pair (sun in A)
+  // and writes no lighting volume. Nothing reads the lighting volume's RGB under v3 (localVisibilityOnly), and its A
+  // was the same value as aux A, so v3 allocates neither the lighting pair nor legacy's near scatter and host light
+  // injection (ensureAerialPerspectiveResources). Debug views 9 and 10 put the surface clamp's share in aux A, so they
+  // keep the lighting pair for the sun.
+  static bool apPackedVisibility(const AtmosphereArgs& args);
   ApGrid apGrid() const;
   void applyHostFog(AtmosphereArgs& args) const;
   // What buildAerialPerspectiveLights did with the host's lights this frame, for the [Haze] log line.
@@ -209,8 +228,9 @@ struct Renderer::Impl {
   uint32_t m_hazeLogFrame = 0u;
   void logHazeState(const AtmosphereArgs& args);
   void dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid, uint32_t current,
-                              uint32_t localRadius, uint32_t skyRadius);
-  void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid);
+                              uint32_t localRadius, uint32_t skyRadius, uint32_t sunRadius = 0u);
+  void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid, bool legacyVolumes);
+  void resizeShared(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void buildHazeVolumes(PassRecorder& rec);
   void dispatchHazeVolumeMask(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid);
@@ -219,10 +239,38 @@ struct Renderer::Impl {
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
-  void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference);
+  void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference,
+                             bool sunLobe);
   void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
                       bool sunShadow, bool localShadow, bool skyShadow);
   void dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]);
+  // Haze v3 sky visibility on its own cell grid: the grid (false when hazeSkyVisibilityCellPixels and
+  // hazeSkyVisibilitySlices are both 0), and its tile depth + sky pass.
+  bool hazeSkyGrid(const ApGrid& grid, ApGrid& cells) const;
+  void dispatchHazeSkyCellFilter(PassRecorder& rec, const AtmosphereArgs& cellArgs, const ApGrid& cells);
+  void dispatchHazeSkyVisibility(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& cells, GpuHandle depth,
+                                 const float surfaceArgs[4]);
+  // Haze v3 sun shadow map (hazeSunShadowMap): whether this frame uses it (mode, grid size, sun above the
+  // horizon), and the map pass (one interleave phase of the map being built; swaps it in when complete). Returns
+  // true when the front map is valid for this frame's lighting pass (m_hazeSunMapArgs[m_hazeSunMapFront]).
+  bool hazeSunMapWanted(const AtmosphereArgs& args, const ApGrid& grid, bool sunShadow) const;
+  bool dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid);
+  void releaseHazeSunMap(PassRecorder& rec);
+  void readHazeSunMapStats(PassRecorder& rec);
+  // Haze v3 fog light table (hazeFogLightTable): its layer count for these args (0: none), the table pass (after
+  // the sky-view and cloud sky-light LUTs) and the check pass with its counters (hazeFogLightTableCheck).
+  uint32_t hazeFogLightTableLayers(const AtmosphereArgs& args) const;
+  void dispatchHazeFogLightTable(PassRecorder& rec);
+  void releaseHazeFogLightTable(PassRecorder& rec);
+  void dispatchHazeFogLightTableCheck(PassRecorder& rec, const AtmosphereArgs& args);
+  bool hazeSkyFogLutWanted(const AtmosphereArgs& args) const;
+  void dispatchHazeSkyFogLut(PassRecorder& rec);
+  void releaseHazeSkyFogLut(PassRecorder& rec);
+  void dispatchHazeSkyFogCheck(PassRecorder& rec, const AtmosphereArgs& args);
+  // Haze v3 rolling fog noise volume (hazeRollNoiseTexture): created and baked once while wanted, released otherwise;
+  // true when the lit medium reads it this frame.
+  bool ensureHazeRollNoise(PassRecorder& rec, bool wanted);
+  void releaseHazeRollNoise(PassRecorder& rec);
   void readHazeReferenceProbes(PassRecorder& rec);
   void dispatchCloudPlacementMapBake(PassRecorder& rec);
   bool needsCloudPlacementRebake() const;
@@ -253,6 +301,9 @@ struct Renderer::Impl {
   uint32_t cloudMarchStride() const;
   bool cloudQuarterMarchActive() const { return cloudMarchStride() >= 2u; }
   bool cloudSixteenthMarchActive() const { return cloudMarchStride() >= 4u; }
+  // The half march (cloudMarchRate 4, or Auto with cloudMarchHalfAuto): the cell schedule's three passes
+  // with 2x1 cells marched in a checkerboard. cloudMarchStride() is 1 while it runs.
+  bool cloudHalfMarchActive() const;
   // The quarter march in separate march, rebuild and fallback passes (cloudQuarterMarchSchedule 1 to
   // 3). The reference path tracer keeps the one-pass schedule.
   bool cloudQuarterSplitActive() const {
@@ -271,6 +322,7 @@ struct Renderer::Impl {
     Sixteenth,          // 4x4 cells, half-precision color and aux
     Quarter,            // 2x2 cells, half precision
     QuarterFull,        // 2x2 cells, full precision (the one-pass quarter march's groupshared values)
+    Half,               // 2x1 cells, full precision (the half march)
   };
   void ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout);
   void dispatchCloudSampleStatistics(PassRecorder& rec);
@@ -322,6 +374,8 @@ struct Renderer::Impl {
   // Far-field LUT: sky-view parameterization x distance, out to 400 km (see aerial_perspective_far).
   static constexpr uint32_t kApFarSizeX = 128;
   static constexpr uint32_t kApFarSizeY = 64;
+  // aerialPerspectiveFarLutInterval: the row phase the far LUT rebuilt last (0 after a whole rebuild).
+  uint32_t m_apFarIntervalPhase = 0u;
   static constexpr uint32_t kApFarSlices = 48;
   static constexpr float kApFarRangeKm = 400.0f;
   static constexpr float kApFarLinearDepthKm = 0.5f;
@@ -344,10 +398,16 @@ struct Renderer::Impl {
   Texture m_skyViewLut;
   Texture  m_apFarScatter;
   Texture  m_apFarTransmittance;
+  // Legacy's near scatter, the lighting pair and the host light injection exist only while the lighting volume is
+  // in use (not apPackedVisibility); the aux pair, tile depth and hidden depth always.
   Texture  m_apNearScatter;
   Texture  m_apFroxelLighting[2];  // history ping-pong: RGB local light, A sun visibility
   Texture  m_apFroxelAux[2];       // R sky visibility, G age, B local-light visibility, A sun visibility
   Texture  m_apLightInjection;     // host-written local light, same grid
+  // 1x1x1 stand-ins the lighting pass binds for the lighting history, the host injection (sampled) and the lighting
+  // output (storage) under the packed layout, which reads and writes none of them.
+  Texture  m_apVolumeStandIn;
+  Texture  m_apLightingOutputStandIn;
   Texture  m_apHiddenDepth;         // the tile depth's maximum over the columns a froxel's readers reach
   Texture  m_apTileDepth[2];       // per froxel column: the deepest (R) and nearest (G) surface of its screen tile (paired with the history)
   Texture  m_apNoDepth;            // 1x1 stand-in for linear view Z when the host passes none
@@ -359,16 +419,87 @@ struct Renderer::Impl {
   // dispatchPostDepth wrote it (FrameOutputs::hazeFarSun, AtmosphereArgs::hazeFarSunShadow).
   Texture  m_hazeFarSun;
   bool     m_hazeFarSunValid = false;
+  // Frame index of the last far-sun dispatch: with hazeFarSunInterval above 1 a gap makes every column trace.
+  uint32_t m_hazeFarSunLastFrame = UINT32_MAX - 1u;
+  // Haze v3 sky visibility on its own cell grid (hazeSkyVisibilityCellPixels / Slices, dispatchHazeSkyVisibility).
+  // Allocated only while the option is on.
+  Texture  m_hazeSkyVis[2];        // RG16F per cell: R sky visibility, G age / 255 (history ping-pong)
+  Texture  m_hazeSkyTileDepth[2];  // RG32F per cell column: deepest and nearest surface (paired with the history)
+  uint32_t m_hazeSkyIndex = 0u;    // the pair holding the latest result
+  bool     m_hazeSkyHistoryValid = false;
+  uint32_t m_hazeSkyLastFrame = UINT32_MAX - 1u;
+  // hazeSkyVisibilityCellFilter: this frame's cells after the edge-aware 3x3 tent (haze_v3_sky_cell_filter), read by
+  // the upsample in their place. RG16F, the cells' size; allocated only while the option and the cells are on.
+  Texture  m_hazeSkyFiltered;
+  bool     m_hazeSkyFilteredValid = false;
+  // This frame's cells were traced: the froxel filter upsamples them into aux R.
+  bool     m_hazeSkyUpsample = false;
+  // Last frame's choice of sky grid: switching it resets the froxel history (aux R is stale under the cells).
+  bool     m_hazeSkyCellsLast = false;
+  // Haze v3 sun shadow map (hazeSunShadowMap, dispatchHazeSunMap). Allocated only while it is used.
+  Texture  m_hazeSunMap[2];                  // R32F N x N x cascades: [m_hazeSunMapFront] read, the other built
+  HazeSunMapArgs m_hazeSunMapArgs[2] {};     // the geometry each map was (or is being) built with
+  uint32_t m_hazeSunMapFront = 0u;
+  bool     m_hazeSunMapFrontValid = false;   // the front map is complete and may be read
+  uint32_t m_hazeSunMapPhase = 0u;           // the next interleave phase of the map being built; 0 starts one
+  uint32_t m_hazeSunMapFrames = 0u;          // frames per build (gx x gy) of the map being built
+  uint32_t m_hazeSunMapLastFrame = UINT32_MAX - 1u;
+  Vector3  m_hazeSunMapLastCamera {};        // camera position of the last map frame (velocity)
+  uint32_t m_hazeSunMapBuilds = 0u;          // completed builds (tests, logs)
+  // Compare mode's counters (HAZE_SUN_MAP_STATS_COUNT uints) and their readback ring.
+  Buffer   m_hazeSunMapStats;
+  Buffer   m_hazeSunMapStatsReadback[3];
+  bool     m_hazeSunMapStatsPending[3] = {};
+  uint64_t m_hazeSunMapStatsSum[HAZE_SUN_MAP_STATS_COUNT] = {};  // summed since the last log line
+  uint32_t m_hazeSunMapStatsSumFrames = 0u;
+  // Haze v3 fog light table (hazeFogLightTable, dispatchHazeFogLightTable). Allocated only while it is used.
+  Texture  m_hazeFogLightTable;              // RGBA32F HAZE_FLT_WIDTH x (1 + HAZE_FLT_ROWS x layers)
+  bool     m_hazeFogLightTableValid = false; // written this frame (FrameOutputs::hazeFogLightTable)
+  uint32_t m_hazeFogLightTableDispatches = 0u;  // tables written (tests)
+  // The check pass's counters (HAZE_FLT_CHECK_COUNT uints) and their readback ring; the last result read back.
+  Buffer   m_hazeFltCheckStats;
+  Buffer   m_hazeFltCheckReadback[3];
+  bool     m_hazeFltCheckPending[3] = {};
+  uint32_t m_hazeFltCheckLast[HAZE_FLT_CHECK_COUNT] = {};
+  uint32_t m_hazeFltCheckResults = 0u;      // check results read back (tests)
+  // Haze v3 sky fog LUT (hazeSkyFogLut, dispatchHazeSkyFogLut). Allocated only while it is used.
+  Texture  m_hazeSkyFogLut;                 // RGBA32F (H / 2 + 2) x 4 H
+  bool     m_hazeSkyFogLutValid = false;    // written this frame (FrameOutputs::hazeSkyFogLut)
+  AtmosphereArgs m_hazeSkyFogLutArgs {};    // the args it was written with (published only while o.args match)
+  uint32_t m_hazeSkyFogLutDispatches = 0u;  // LUTs written (tests)
+  bool     m_hazeSkyFogLutMismatchLogged = false;
+  // The check (hazeSkyFogLutCheck): counters, their readbacks, the last result.
+  Buffer   m_hazeSkyFogCheckStats;
+  Buffer   m_hazeSkyFogCheckReadback[3];
+  bool     m_hazeSkyFogCheckPending[3] = {};
+  uint32_t m_hazeSkyFogCheckResults = 0u;   // check results read back (tests)
+  // Haze v3 rolling fog noise volume (hazeRollNoiseTexture, ensureHazeRollNoise). Allocated only while the setting is on.
+  Texture  m_hazeRollNoise;                  // R8 HAZE_ROLL_NOISE_SIZE^3 (lib/haze_v3_roll_noise.h)
+  bool     m_hazeRollNoiseUsed = false;      // the lit medium read it on m_hazeRollNoiseFrame (FrameOutputs::hazeRollNoise)
+  uint32_t m_hazeRollNoiseFrame = 0u;
+  uint32_t m_hazeRollNoiseBakes = 0u;        // volumes baked (tests)
+  // hazeLitMediumInterval 2 (dispatchHazeV3): last frame's lit medium (swapped with m_hazeLitMedium every frame) and
+  // the flags pair (RGBA8, the froxel grid), allocated only while the option is on.
+  Texture  m_hazeLitPrevious;
+  Texture  m_hazeLitFlags[2];
+  uint32_t m_hazeLitFlagsIndex = 0u;          // the flags this frame writes; the other holds last frame's
+  bool     m_hazeLitIntervalValid = false;    // last frame's lit medium and flags hold a whole frame's light
+  bool     m_hazeLitLastReuse = false;        // last frame reused its odd slices (only its own slices are fresh)
+  uint32_t m_hazeLitLastPhase = 0u;
+  uint32_t m_hazeLitLastFrame = UINT32_MAX - 1u;
+  float    m_hazeLitLastSun = 0.0f;           // last frame's sun illuminance (grey) and lightning flash
+  float    m_hazeLitLastFlash = 0.0f;
+  float    m_hazeLitLastAltitudeKm = 0.0f;     // last frame's camera height above the fog's ground (km)
+  uint32_t m_hazeLitReuseFrames = 0u;         // frames that reused (tests)
   // Haze v3: this frame's froxel lighting pass traced the local lights' visibility (FrameOutputs::apFroxelAux B,
   // AtmosphereArgs::hazeLocalShadow).
   bool     m_hazeLocalShadowValid = false;
   // dispatchPostDepth traced and filtered the sky's visibility this frame (FrameOutputs::apFroxelAux R,
   // AtmosphereArgs::hazeSkyShadow); A then holds the sun's.
   bool     m_hazeSkyShadowValid = false;
-  Texture  m_hazeSunShadow[2];     // R16F, cleared to 1 (unshadowed)
-  Texture  m_hazeShare[3];         // RGBA16F, half grid in X and Y, cleared to 1
-  Texture  m_hazeAirLight;         // RGBA16F, half grid in X and Y, cleared to 0
-  Texture  m_hazeParticles;        // binding slot only: 1x1x1, cleared to 0
+  // This frame's froxel filter averaged the sun visibility (aux A, aerialPerspectiveSunFilterRadius): the lit
+  // medium reads the sun's visibility from the filtered aux copy instead of the lighting volume.
+  bool     m_hazeSunFiltered = false;
   Texture  m_hazeShapingWhite;     // the shaping atlas without a host one: 1x1x1 array, white
   // Reference mode: accumulation (rgb sum, a frames) at render resolution, and the probe readback.
   Texture  m_hazeRefAccumulation;
@@ -471,6 +602,7 @@ struct Renderer::Impl {
     float   centerU = 0.0f, halfU = 1.0f, centerV = 0.0f, halfV = 1.0f;
     Vector2 bakeCameraCloudXZ { 0.0f, 0.0f };
     uint32_t slot = 0;
+    uint32_t bake = 0;  // CloudShadowMapState::bakes when it was baked
   };
   struct CloudShadowMapState {
     CloudShadowCascade cascade[2][kCloudShadowMapCascades];  // [0] sun map, [1] horizon map
@@ -481,6 +613,7 @@ struct Renderer::Impl {
     bool     jobActive = false;
     uint32_t jobMap = 0, jobCascade = 0, jobRow = 0;
     CloudShadowCascade jobParams;
+    uint32_t bakes = 0;  // finished so far, all cascades
     // The sun's turn per frame, smoothed, for the re-bake rate (cloudShadowMapMaxLagDegrees).
     Vector3  lastSunDir { 0.0f, 0.0f, 0.0f };
     float    sunDegreesPerFrame = 0.0f;
@@ -543,6 +676,19 @@ struct Renderer::Impl {
   uint32_t m_cloudDomeFullFrames = 0u;
   uint32_t m_cloudRenderExtentWidth = 0u;
   uint32_t m_cloudRenderExtentHeight = 0u;
+  // Clear-sky skip (docs/cloud-temporal-filter.md, "Clear sky"): a pass whose shader would only write its clear
+  // constants over targets that already hold them is not dispatched. m_cloudClearFrames: consecutive screen-pass
+  // frames that took the clear path (both ping-pong targets hold it from 2 on). m_cloudDenoisedClear: the denoise
+  // output was last written from a clear input. m_cloudDomeClearRows: dome LUT row phases (mod 4) written clear since
+  // the last non-clear write; m_cloudDomeClearFinal: all four were, and the mip chain was built from them.
+  // m_cloudSkyTFromClearDome: the cloud sky-light LUT was last built from that final clear dome.
+  uint32_t m_cloudClearFrames = 0u;
+  bool     m_cloudClearSkipThisFrame = false;
+  bool     m_cloudDenoisedClear = false;
+  uint32_t m_cloudDomeClearRows = 0u;
+  bool     m_cloudDomeClearFinal = false;
+  bool     m_cloudDomeSkippedThisFrame = false;
+  bool     m_cloudSkyTFromClearDome = false;
 
   Texture m_cloudSecondaryLut;  // kCloudSecondaryLutMipLevels mips
   Texture m_cloudPlacementMap;

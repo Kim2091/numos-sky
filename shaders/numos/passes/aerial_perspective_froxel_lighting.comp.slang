@@ -4,6 +4,9 @@
 //!variant aerial_perspective_froxel_lighting.comp
 //!variant aerial_perspective_froxel_lighting_traced.comp
 //!>       AP_TRACE_SCENE
+//!variant aerial_perspective_froxel_lighting_traced_sunmap.comp
+//!>       AP_TRACE_SCENE
+//!>       HAZE_SUN_MAP
 //!end-variants
 
 // Aerial perspective near field, lighting (docs/aerial-perspective-v2.md, section 4.2).
@@ -23,6 +26,11 @@
 //
 // Without AP_TRACE_SCENE (no host TLAS) everything is unoccluded and the history only smooths the
 // local-light estimate.
+//
+// HAZE_SUN_MAP (haze v3, rtx.atmosphere.hazeSunShadowMap): where the front sun shadow map is valid and covers the
+// sample, the sun's visibility comes from the map (lib/haze_v3_sun_map.slangh) instead of a ray, every frame at the
+// single blend rate; elsewhere the ray as without it. Compare mode traces the ray anyway, keeps its answer, and
+// counts where the two disagree (and shows the disagreement in debug views 1 and 6).
 
 #include "numos/lib/aerial_perspective_lights.slangh"
 #include "numos/lib/aerial_perspective_binding_indices.h"
@@ -39,6 +47,25 @@ layout(binding = AP_LIGHTING_ACCELERATION_STRUCTURE)
 RaytracingAccelerationStructure sceneTlas;
 #endif
 
+#if defined(HAZE_SUN_MAP)
+#include "numos/lib/haze_v3_sun_map.slangh"
+
+// The front sun shadow map (R32F, N x N x cascades) and its args (flags.x valid, y mode, z lookups, w statistics).
+layout(binding = AP_LIGHTING_SUN_MAP)
+Texture2DArray<float> sunMap;
+
+layout(binding = AP_LIGHTING_SUN_MAP_ARGS)
+ConstantBuffer<HazeSunMapArgs> sunMapArgs;
+
+// Compare mode's counters (Renderer::Impl::dispatchHazeSunMap logs them): 0 samples the map covered, 1 samples it
+// did not (ray), 2 the map and the ray disagree (map 0.5 or more vs the ray's 0/1), 3 of those the map lit and the
+// ray shadowed (leak), 4 the map shadowed and the ray lit (dark), 5 the sum of |map - ray| x 256, 6 sun samples,
+// 7 leaks where all four map texels were lit (an occluder no texel's ray met: thinner than a texel, or between texel
+// centres), 8 darks where all four were shadowed.
+layout(binding = AP_LIGHTING_SUN_MAP_STATS)
+RWStructuredBuffer<uint> sunMapStats;
+#endif
+
 layout(binding = AP_LIGHTING_LIGHTS)
 StructuredBuffer<AerialPerspectiveLight> aerialPerspectiveLights;
 
@@ -49,7 +76,7 @@ StructuredBuffer<uint> aerialPerspectiveLightClusters;
 // visibility, G age / 255, B local-light visibility (the shadowed share of the unshadowed local
 // in-scatter, which the composite multiplies into its per-pixel analytic glow), A a copy of the sun
 // visibility for the composite's debug view, which binds aux but not the lighting volume. Both
-// RGBA16F.
+// RGBA16F. Under haze v3 (ApLightingArgs::packedVisibility) only aux exists: its A is the sun's history.
 layout(binding = AP_LIGHTING_HISTORY)
 Texture3D<float4> historyLighting;
 
@@ -112,7 +139,17 @@ struct ApLightingArgs {
   // With sunOnly, 1: the sky ray on the froxel's sky turns too, as without sunOnly (haze v3 with its sky
   // light shadowed by the scene): the sun every frame, the sky every other frame.
   uint skyWithSun;
-  uint pad11;
+  // 1: only the local lights' visibility (aux B) is wanted, not their RGB in-scatter (haze v3: its lit medium
+  // lights the froxels itself, and nothing reads the lighting volume's RGB). The picked light's radiance is not
+  // evaluated a second time, and without Local Light Shadows the local lights are skipped altogether.
+  uint localVisibilityOnly;
+  // 1: the packed layout (haze v3 outside debug views 9 and 10): the sun's history is aux A, which always holds the
+  // same value as the lighting volume's A, and the lighting volume is neither read nor written (the history,
+  // output and injection bindings are 1x1 stand-ins). Requires localVisibilityOnly, so the RGB is never wanted.
+  uint packedVisibility;
+  uint pad13;
+  uint pad14;
+  uint pad15;
 };
 
 // The deepest visible surface of each froxel column's screen tile (aerial_perspective_tile_depth), this
@@ -253,6 +290,17 @@ vec3 apFroxelJitter(uint3 froxel, uint n) {
   return frac(seed + kApR3 * float(n % 4096u));
 }
 
+#if defined(HAZE_SUN_MAP)
+// Point n of the froxel's jitter sequence, kept in front of the surface by the depth clamp alone (no guard ray):
+// the extra map lookups (hazeSunShadowMapSamples).
+vec3 apSunMapExtraSample(uint3 froxel, uint n, vec3 gridSize, AtmosphereArgs args) {
+  const vec3 c = (vec3(froxel) + apFroxelJitter(froxel, n)) / gridSize;
+  const float forward = min(apFroxelSliceToDepth(c.z, args),
+                            apSurfaceSampleLimit(apSurfaceForward(sceneLinearViewZ, surfaceArgs, c.xy), args));
+  return args.cameraPosition + apFroxelRayVector(c.xy, atmosphereCamera) * forward;
+}
+#endif
+
 #if defined(AP_TRACE_SCENE)
 // 1 when a cosine-distributed upper-hemisphere ray from `origin` escapes within a kilometer. `u` is a
 // 2D sample; `stratum` of `strata` splits the azimuth.
@@ -291,12 +339,14 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       apSurfaceSampleLimit(apSurfaceForward(sceneLinearViewZ, surfaceArgs, cell.xy), args));
     vec3 skipUvw;
     if (apWorldToPreviousFroxelUvw(args.cameraPosition + skipRay * skipForward, atmosphereCamera, args, skipUvw)) {
-      vec4 lighting = historyLighting.SampleLevel(linearSampler, skipUvw, 0);
-      lighting.rgb *= args.radianceScaleHistoryRatio;
       vec4 aux = historyAux.SampleLevel(linearSampler, skipUvw, 0);
       const float cap = lightingArgs.revealAge > 0.0f ? lightingArgs.revealAge : 255.0f;
       aux.g = min(floor(aux.g * 255.0f + 0.5f) + 1.0f, cap) / 255.0f;
-      lightingOutput[froxel] = lighting;
+      if (lightingArgs.packedVisibility == 0u) {
+        vec4 lighting = historyLighting.SampleLevel(linearSampler, skipUvw, 0);
+        lighting.rgb *= args.radianceScaleHistoryRatio;
+        lightingOutput[froxel] = lighting;
+      }
       auxOutput[froxel] = aux;
       return;
     }
@@ -331,10 +381,15 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   vec4 previous = vec4(0.0f, 0.0f, 0.0f, 1.0f);
   vec4 previousAux = vec4(1.0f, 0.0f, 0.0f, 0.0f);
   if (historyValid) {
-    previous = historyLighting.SampleLevel(linearSampler, prevUvw, 0);
     previousAux = historyAux.SampleLevel(linearSampler, prevUvw, 0);
-    // Last frame's light in this frame's pre-exposure (exactly 1 unless radianceScale stepped).
-    previous.rgb *= args.radianceScaleHistoryRatio;
+    if (lightingArgs.packedVisibility != 0u) {
+      // The same filtered value the lighting volume's A gave: both hold the same halves at every froxel.
+      previous = vec4(0.0f, 0.0f, 0.0f, previousAux.a);
+    } else {
+      previous = historyLighting.SampleLevel(linearSampler, prevUvw, 0);
+      // Last frame's light in this frame's pre-exposure (exactly 1 unless radianceScale stepped).
+      previous.rgb *= args.radianceScaleHistoryRatio;
+    }
   }
   // A froxel whose history lay behind every surface of its tile last frame holds the air in front of
   // that surface (4.2.2), not its own. Once a surface stops hiding it, it takes the reveal age, so the
@@ -388,6 +443,34 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const vec3 sunDirYUp = normalize(args.sunDirection);
     // A sun below the horizon contributes nothing whatever the scene does, so its ray is skipped.
     const bool sunTraced = sunDirYUp.y > -0.1f;
+#if defined(HAZE_SUN_MAP)
+    // The map's answer at this frame's sample (and hazeSunShadowMapSamples - 1 more points of the froxel).
+    const float mapDither = apFroxelJitter(froxel, args.apFrameIndex + 977u).x;
+    bool mapCovered = false;
+    float mapVisible = 1.0f;
+    // Samples within hazeSunShadowMapRayMeters of the camera keep their ray (thin objects near the camera).
+    if (sunTraced && sunMapArgs.flags.x != 0u && !(length(samplePos - args.cameraPosition) < sunMapArgs.limits.x)) {
+      mapVisible = hazeSunMapVisibility(sunMap, sunMapArgs, samplePos, mapDither, mapCovered);
+      const uint lookups = clamp(sunMapArgs.flags.z, 1u, 4u);
+      if (mapCovered && lookups > 1u) {
+        float sum = mapVisible;
+        float count = 1.0f;
+        for (uint k = 1u; k < lookups; ++k) {
+          bool extraCovered;
+          const float v = hazeSunMapVisibility(sunMap, sunMapArgs,
+            apSunMapExtraSample(froxel, args.apFrameIndex + k * 2731u, gridSize, args), mapDither, extraCovered);
+          if (extraCovered) {
+            sum += v;
+            count += 1.0f;
+          }
+        }
+        mapVisible = sum / count;
+      }
+    }
+    const bool compareMode = sunMapArgs.flags.y == 3u;
+    // The map replaces the ray where it covers the sample, except in compare mode.
+    const bool mapUsed = mapCovered && !compareMode;
+#endif
     // Which frames are the froxel's sun turns. A checkerboard over (x + y + z) locks air that moves an
     // odd whole number of froxels a frame to one kind of turn: each frame's history comes from a
     // froxel whose turn was the same, so that air only ever sees the sun or only the sky. A hashed
@@ -402,7 +485,12 @@ void main(uint3 froxel : SV_DispatchThreadID) {
     const bool penumbra = !fresh && lightingArgs.penumbraEveryFrame != 0u;
     const bool sunOnly = lightingArgs.sunOnly != 0u;
     const bool skyTraced = !sunOnly || lightingArgs.skyWithSun != 0u;
+#if defined(HAZE_SUN_MAP)
+    // A lookup costs no ray: the sun every frame at the single rate wherever the map answers.
+    const bool sunEveryFrame = sunTraced && (sunOnly || mapUsed || (penumbra && apInPenumbra(previous.a)));
+#else
     const bool sunEveryFrame = sunTraced && (sunOnly || (penumbra && apInPenumbra(previous.a)));
+#endif
     const bool skyEveryFrame = (!sunTraced && lightingArgs.skyEveryFrameWithoutSun != 0u)
                             || (penumbra && apInPenumbra(previousAux.r));
     const bool sunTurn = !visibilityHeld && (fresh || sunParity || sunEveryFrame);
@@ -416,7 +504,35 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       float w = sunWeight;
       if (sunTraced) {
         const vec3 sunDirWorld = normalize(atmosphereYUpToWorld(sunDirYUp, isZUp, flip));
+#if defined(HAZE_SUN_MAP)
+        if (mapUsed) {
+          visible = mapVisible;
+        } else {
+          visible = apOccluded(samplePos, sunDirWorld, 1e9f) ? 0.0f : 1.0f;
+        }
+        if (compareMode && sunMapArgs.flags.w != 0u) {
+          InterlockedAdd(sunMapStats[6], 1u);
+          if (mapCovered) {
+            InterlockedAdd(sunMapStats[0], 1u);
+            const bool mapLit = mapVisible >= 0.5f;
+            if (mapLit != (visible > 0.5f)) {
+              InterlockedAdd(sunMapStats[2], 1u);
+              InterlockedAdd(sunMapStats[mapLit ? 3u : 4u], 1u);
+              if (mapVisible >= 0.9999f || mapVisible <= 0.0001f) {
+                InterlockedAdd(sunMapStats[mapLit ? 7u : 8u], 1u);
+              }
+            }
+            const uint diff = uint(abs(mapVisible - visible) * 256.0f + 0.5f);
+            if (diff != 0u) {
+              InterlockedAdd(sunMapStats[5], diff);
+            }
+          } else {
+            InterlockedAdd(sunMapStats[1], 1u);
+          }
+        }
+#else
         visible = apOccluded(samplePos, sunDirWorld, 1e9f) ? 0.0f : 1.0f;
+#endif
         // A saturated history the ray contradicts, and kApConfirmRays more samples at other points of
         // the froxel agree with the ray: the shadow moved, so the history gives way fast.
         if (!fresh && boost > w && apContradicts(sunVisibility, visible)) {
@@ -425,13 +541,29 @@ void main(uint3 froxel : SV_DispatchThreadID) {
             const ApSample extra = apTakeSample(
               (vec3(froxel) + apFroxelJitter(froxel, args.apFrameIndex + k * 1365u)) / gridSize, args);
             const vec3 extraPos = args.cameraPosition + extra.rayVector * extra.sampleForward;
+#if defined(HAZE_SUN_MAP)
+            // Where the map answered this frame, its confirmations are lookups too (a ray where it does not cover).
+            bool extraCovered = false;
+            float extraVisible = mapUsed ? hazeSunMapVisibility(sunMap, sunMapArgs, extraPos, mapDither, extraCovered) : 0.0f;
+            if (!extraCovered) {
+              extraVisible = apOccluded(extraPos, sunDirWorld, 1e9f) ? 0.0f : 1.0f;
+            }
+            confirmed = (extraVisible >= 0.5f) == (visible >= 0.5f);
+#else
             confirmed = (apOccluded(extraPos, sunDirWorld, 1e9f) ? 0.0f : 1.0f) == visible;
+#endif
           }
           if (confirmed) {
             w = boost;
           }
         }
       }
+#if defined(HAZE_SUN_MAP)
+      // Compare mode under debug views 1 and 6: the sun visibility shows where the map and the ray disagree.
+      if (compareMode && (args.apDebugView == kApDebugViewSunVisibility || args.apDebugView == kApDebugViewSunVisibilityNear)) {
+        visible = mapCovered ? abs(mapVisible - visible) : 0.0f;
+      }
+#endif
       sunVisibility = lerp(sunVisibility, visible, w);
     }
     if (skyTurn) {
@@ -476,7 +608,13 @@ void main(uint3 froxel : SV_DispatchThreadID) {
   // alone is an unbiased sample of the luminance-weighted visibility of the whole cluster.
   float localVisibility = age < 1.0f ? 1.0f : previousAux.b;
   bool localSampled = false;
-  if (args.apLocalLightCount != 0u) {
+  const bool visibilityOnly = lightingArgs.localVisibilityOnly != 0u;
+#if defined(AP_TRACE_SCENE)
+  const bool localWanted = !visibilityOnly || args.apLocalLightShadows != 0u;
+#else
+  const bool localWanted = !visibilityOnly;
+#endif
+  if (args.apLocalLightCount != 0u && localWanted) {
     const uint clusterOffset = aerialPerspectiveLightClusterOffset(froxel.xy / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE, froxel.z, args);
     const uint count = min(aerialPerspectiveLightClusters[clusterOffset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);
     if (count != 0u) {
@@ -516,8 +654,10 @@ void main(uint3 froxel : SV_DispatchThreadID) {
         if (chosenSlot < count) {
           chosenIndex = aerialPerspectiveLightClusters[clusterOffset + 1u + chosenSlot];
           chosenWeight = lightWeights[chosenSlot];
-          chosenRadiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[chosenIndex], samplePos,
-                                                          viewDirWorld, phaseMix, args);
+          if (!visibilityOnly) {
+            chosenRadiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[chosenIndex], samplePos,
+                                                            viewDirWorld, phaseMix, args);
+          }
         }
       }
       if (chosenWeight > 0.0f) {
@@ -540,12 +680,14 @@ void main(uint3 froxel : SV_DispatchThreadID) {
       }
     }
   }
-  if (args.apHostLightInjection != 0u && historyValid) {
+  if (args.apHostLightInjection != 0u && historyValid && !visibilityOnly) {
     localSample += max(hostInjection.SampleLevel(linearSampler, prevUvw, 0).rgb, vec3(0.0f));
   }
 
-  const vec3 local = age < 1.0f ? localSample : lerp(previous.rgb, localSample, weight);
-  lightingOutput[froxel] = vec4(local, saturate(sunVisibility));
+  if (lightingArgs.packedVisibility == 0u) {
+    const vec3 local = age < 1.0f ? localSample : lerp(previous.rgb, localSample, weight);
+    lightingOutput[froxel] = vec4(local, saturate(sunVisibility));
+  }
   // A carries the sun visibility for debug views 1 and 6; views 9 and 10 put the share of samples the
   // surface clamp moved there instead (only the debug view reads A).
   float auxA = saturate(sunVisibility);

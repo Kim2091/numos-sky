@@ -88,6 +88,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--pitch") o.pitch = std::stof(next());
     else if (a == "--eye-height") o.eyeHeight = std::stof(next());
     else if (a == "--fly-speed") o.flySpeed = std::stof(next());
+    else if (a == "--yaw-speed") o.yawSpeed = std::stof(next());
     else if (a == "--fov-y") o.fovY = std::stof(next());
     else if (a == "--width") o.width = uint32_t(std::stoul(next()));
     else if (a == "--height") o.height = uint32_t(std::stoul(next()));
@@ -96,6 +97,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--accumulate") o.accumulate = uint32_t(std::stoul(next()));
     else if (a == "--secondary-sky") o.secondarySky = true;
     else if (a == "--timings") o.timings = true;
+    else if (a == "--composite-repeat") o.compositeRepeat = std::max(uint32_t(std::stoul(next())), 1u);
     else if (a == "--out") o.out = next();
     else if (a == "--hdr-out") o.hdrOut = next();
     else if (a == "--root") o.root = next();
@@ -112,6 +114,9 @@ Options parse(int argc, char** argv) {
     else if (a == "--print-seed") o.printSeed = true;
     else if (a == "--sequence-every") o.sequenceEvery = std::max(1u, uint32_t(std::stoul(next())));
     else if (a == "--interactive") o.interactive = true;
+    else if (a == "--occluders") o.occluders = true;
+    else if (a == "--occluders-town") o.occluders = o.occludersTown = true;
+    else if (a == "--haze-composite") o.hazeComposite = true;
     else if (a == "--lens") {
       const std::string v = next();
       if (std::sscanf(v.c_str(), "%f,%f", &o.lensMagnification, &o.lensRadius) < 1 || !(o.lensMagnification > 0.0f)) {
@@ -209,10 +214,33 @@ void writePpm(const std::string& path, uint32_t width, uint32_t height, const ui
   }
 }
 
+// The viewer's pass table entry by name (the generated table is sorted by name).
+static const PassInfo& viewerPass(const char* name) {
+  for (const PassInfo& p : kViewerPasses) {
+    if (std::strcmp(p.name, name) == 0) {
+      return p;
+    }
+  }
+  throw std::runtime_error(std::string("viewer pass missing: ") + name);
+}
+
 ViewerPasses registerViewerPasses(vulkan::VulkanGpu& gpu, const std::string& root) {
   ViewerPasses p;
-  p.composite = gpu.registerPass(kViewerPasses[0], readSpirv(root + "/build/viewer_spirv/" + kViewerPasses[0].spirvFile));
-  p.depth = gpu.registerPass(kViewerPasses[1], readSpirv(root + "/build/viewer_spirv/" + kViewerPasses[1].spirvFile));
+  auto reg = [&](const char* name) {
+    const PassInfo& pi = viewerPass(name);
+    return gpu.registerPass(pi, readSpirv(root + "/build/viewer_spirv/" + pi.spirvFile));
+  };
+  p.composite = reg("viewer_composite");
+  p.compositeTable = reg("viewer_composite_table");
+  p.compositeVariants[0] = p.composite;
+  p.compositeVariants[1] = p.compositeTable;
+  p.compositeVariants[2] = reg("viewer_composite_cfs");
+  p.compositeVariants[3] = reg("viewer_composite_table_cfs");
+  p.compositeVariants[4] = reg("viewer_composite_sfl");
+  p.compositeVariants[5] = reg("viewer_composite_table_sfl");
+  p.compositeVariants[6] = reg("viewer_composite_cfs_sfl");
+  p.compositeVariants[7] = reg("viewer_composite_table_cfs_sfl");
+  p.depth = reg("viewer_depth");
   return p;
 }
 
@@ -256,6 +284,7 @@ ViewerArgs makeViewerArgs(const FrameOutputs& outs0, const ViewerFrameParams& p)
   va.secondarySky = p.secondarySky ? 1u : 0u;
   va.skyAmbientCheck = p.skyAmbientCheck;
   va.accumFrames = p.accumFrames;
+  va.hazeComposite = p.hazeComposite ? 1u : 0u;
   return va;
 }
 
@@ -278,7 +307,8 @@ void dispatchViewerDepth(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, con
 
 void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes, const ViewerArgs& va,
                              const Camera& camera, const FrameOutputs& outs, GpuHandle depth,
-                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height) {
+                             GpuHandle output, GpuHandle accum, uint32_t width, uint32_t height,
+                             uint32_t repeat) {
   // Bindings in the table's order.
   const IGpu::ConstantsRegion args = gpu.uploadConstants(&va, sizeof(va));
   const IGpu::ConstantsRegion cam = gpu.uploadConstants(&camera, sizeof(camera));
@@ -307,6 +337,17 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   tex(VIEWER_AP_LIGHTS, outs.apLights);
   tex(VIEWER_AP_LIGHT_CLUSTERS, outs.apLightClusters);
   tex(VIEWER_AP_TILE_DEPTH, outs.apTileDepth);
+  // The v3 composite (--haze-composite).
+  tex(VIEWER_AP_TILE_DEPTH_RANGE, outs.apTileDepth);
+  tex(VIEWER_HAZE_VOLUMES, outs.hazeVolumes);
+  tex(VIEWER_HAZE_VOLUME_MASK, outs.hazeVolumeMask);
+  tex(VIEWER_HAZE_FAR_SUN, outs.hazeFarSun);
+  tex(VIEWER_HAZE_SHAPING_ATLAS, outs.hazeShapingAtlas);
+  tex(VIEWER_HAZE_SHAPING_SAMPLER, outs.hazeShapingSampler);
+  tex(VIEWER_HAZE_REFERENCE, outs.hazeReference);
+  // The fog light table where NUMOS wrote one (rtx.atmosphere.hazeFogLightTable), for the _table variant.
+  const bool fogLightTable = outs.hazeFogLightTable != 0;
+  tex(VIEWER_FOG_LIGHT_TABLE, outs.hazeFogLightTable);
   tex(VIEWER_AP_SAMPLER, outs.linearClampSampler);
   tex(VIEWER_CLOUD_RENDER, outs.cloudRender);
   tex(VIEWER_CLOUD_DEPTH, outs.cloudDepth);
@@ -318,7 +359,14 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
   tex(VIEWER_NIGHT_SKY_MILKY_WAY, outs.nightSkyMilkyWay);
   tex(VIEWER_NIGHT_SKY_STARLIGHT_LOW, outs.nightSkyStarlightLow);
   tex(VIEWER_NIGHT_SKY_MOON, outs.nightSkyMoon);
-  const PassInfo& pi = kViewerPasses[0];
+  // The variant: the fog light table (bit 0), the cloud fog shortcut (bit 1), the sky fog LUT (bit 2).
+  static const char* const kCompositeNames[8] = {
+    "viewer_composite", "viewer_composite_table", "viewer_composite_cfs", "viewer_composite_table_cfs",
+    "viewer_composite_sfl", "viewer_composite_table_sfl", "viewer_composite_cfs_sfl", "viewer_composite_table_cfs_sfl" };
+  tex(VIEWER_HAZE_SKY_FOG_LUT, outs.hazeSkyFogLut);
+  const uint32_t variant = (fogLightTable ? 1u : 0u) | (outs.hazeCloudFogShortcut ? 2u : 0u)
+                         | (outs.hazeSkyFogLut != 0 ? 4u : 0u);
+  const PassInfo& pi = viewerPass(kCompositeNames[variant]);
   std::vector<Binding> b;
   for (uint32_t i = 0; i < pi.bindingCount; ++i) {
     Binding x = bySlot[pi.bindings[i].slot];
@@ -327,12 +375,19 @@ void dispatchViewerComposite(vulkan::VulkanGpu& gpu, const ViewerPasses& passes,
     b.push_back(x);
   }
   DispatchDesc d;
-  d.pass = passes.composite;
+  d.pass = passes.compositeVariants[variant];
   d.bindings = b.data();
   d.bindingCount = uint32_t(b.size());
   d.groupsX = (width + 7) / 8;
   d.groupsY = (height + 7) / 8;
-  gpu.dispatch(d);
+  // A zone of its own, so --timings shows the composite (with --haze-composite: the v3 far fog, ground-level fog and
+  // segments per pixel).
+  // repeat (--composite-repeat) runs it more than once inside the zone, so a timing averages over the runs; the
+  // zone then shows the sum. Timing only: with --accumulate each run would add to the running average again.
+  GpuZone zone(gpu, "Viewer Composite");
+  for (uint32_t i = 0; i < repeat; ++i) {
+    gpu.dispatch(d);
+  }
 }
 
 std::string pipelineCachePath(const std::string& root) {
