@@ -937,7 +937,8 @@ map covering ~100 km) would drop in here unchanged.
   `numosEvaluateAir` (everything that depends only on the pixel's ray and distance: near field, lamp
   glow, fog, far field, returned as a `NumosAirComposite`) followed by `numosApplyAir` (laying that
   over a radiance, with the host's throughput, volumetrics attenuation and cloud layer), then the
-  debug view. A host that composites several layers of one pixel evaluates once and applies per
+  debug view. `numosApplyEvaluatedAir(...)` is the second half alone, `numosApplyAir` and the debug
+  view, for a host that keeps an evaluated composite. A host that composites several layers of one pixel evaluates once and applies per
   layer.
 * `numosAerialPerspectiveAlongRay(dirWorld, distanceWorld, ...)`: far LUT + fog for any direction
   from the camera, returning in-scatter and RGB transmittance. For reflections and other secondary

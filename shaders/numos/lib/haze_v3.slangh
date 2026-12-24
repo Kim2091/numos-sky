@@ -39,8 +39,14 @@ static const float kHazeTauClamp = 16.0f;
 static const float kHazeSigmaFloorPerKm = 1e-3f;
 static const float kHazeInfiniteKm = 2000.0f;
 
+// Whether the v3 haze, or its reference, runs. A host that builds a shader for each haze defines NUMOS_HAZE_V3 as 0 or 1,
+// which leaves the other haze's code out of it.
 bool hazeV3Active(AtmosphereArgs args) {
+#ifdef NUMOS_HAZE_V3
+  return NUMOS_HAZE_V3 != 0 && args.apFroxelSizeX != 0u;
+#else
   return args.apHazeMode != kHazeModeLegacy && args.apFroxelSizeX != 0u;
+#endif
 }
 
 // ============================================================================

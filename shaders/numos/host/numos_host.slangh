@@ -632,6 +632,44 @@ vec3 apDebugViewColor(
   return apDebugVisibilityColor(saturate(sun ? aux.a : aux.r));
 }
 
+// Lays an evaluated composite (numosEvaluateAir with the tile depth) over `radianceOutput`, then the debug
+// view (rtx.atmosphere.aerialPerspectiveDebugView) over its result. A host with several layers of one pixel
+// (the same ray and distance) evaluates once and calls this per layer: the lamp glow in the air, which walks
+// every lamp near the ray, is the dear part. The host skips both while args.apFroxelSizeX is 0 or it overrides
+// the sky, as numosApplyAerialPerspective does.
+void numosApplyEvaluatedAir(
+  NumosAirComposite c,
+  Camera camera,
+  AtmosphereArgs args,
+  Texture3D<float4> apFroxelAux,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool primaryMiss,
+  float viewDistance,
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput)
+{
+  vec3 airInScatter;
+  vec3 airTransmittance;
+  numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
+  if (args.apDebugView == kApDebugViewFarCarry)
+  {
+    // The sun visibility the fog past the range takes; pixels whose surface lies inside the range show black.
+    vec3 legend;
+    const bool inLegend = apDebugLegend(args.apDebugView, cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate)), legend);
+    radianceOutput = (inLegend ? legend : (c.mode == kNumosAirNear ? vec3(0.0f) : apDebugVisibilityColor(c.edgeVisibility.x)))
+                   * args.apDebugRadianceScale;
+  }
+  else if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
+  {
+    radianceOutput = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss,
+                                      viewDistance, airInScatter, airTransmittance)
+                   * args.apDebugRadianceScale;
+  }
+}
+
 // The composite with the depth-aware near-field upsample (FrameOutputs::apTileDepth), then the debug
 // view (rtx.atmosphere.aerialPerspectiveDebugView) over its result.
 void numosApplyAerialPerspective(
@@ -658,26 +696,11 @@ void numosApplyAerialPerspective(
   {
     return;
   }
-  vec3 airInScatter;
-  vec3 airTransmittance;
   const NumosAirComposite c = numosEvaluateAir(camera, args, apNearScatter, apTileDepth, apFarScatter,
                                                apFarTransmittance, apFroxelAux, apLights, apLightClusters, apSampler,
                                                pixelCoordinate, primaryMiss, viewDistance);
-  numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
-  if (args.apDebugView == kApDebugViewFarCarry)
-  {
-    // The sun visibility the fog past the range takes; pixels whose surface lies inside the range show black.
-    vec3 legend;
-    const bool inLegend = apDebugLegend(args.apDebugView, cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate)), legend);
-    radianceOutput = (inLegend ? legend : (c.mode == kNumosAirNear ? vec3(0.0f) : apDebugVisibilityColor(c.edgeVisibility.x)))
-                   * args.apDebugRadianceScale;
-  }
-  else if (args.apDebugView != kApDebugViewOff && args.apDebugView != kApDebugViewNoSunOrSky)
-  {
-    radianceOutput = apDebugViewColor(camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss,
-                                      viewDistance, airInScatter, airTransmittance)
-                   * args.apDebugRadianceScale;
-  }
+  numosApplyEvaluatedAir(c, camera, args, apFroxelAux, apSampler, pixelCoordinate, primaryMiss, viewDistance,
+                         volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput);
 }
 
 void numosApplyAerialPerspective(
