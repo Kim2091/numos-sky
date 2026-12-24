@@ -97,6 +97,33 @@ Options parse(int argc, char** argv) {
     else if (a == "--accumulate") o.accumulate = uint32_t(std::stoul(next()));
     else if (a == "--secondary-sky") o.secondarySky = true;
     else if (a == "--timings") o.timings = true;
+    else if (a == "--timings-avg") o.timingsAvg = uint32_t(std::stoul(next()));
+    else if (a == "--fog-volumes") {
+      const std::string path = next();
+      std::ifstream f(path);
+      if (!f) throw std::runtime_error("--fog-volumes: cannot open " + path);
+      std::string line;
+      while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        float v[11] = {};
+        v[10] = 1.0f;
+        const int n = std::sscanf(line.c_str(), "%f %f %f %f %f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4],
+                                  &v[5], &v[6], &v[7], &v[8], &v[9], &v[10]);
+        if (n < 10) throw std::runtime_error("--fog-volumes: bad line: " + line);
+        FogVolume fv;
+        fv.shape = v[0] != 0.0f ? FogVolume::Ellipsoid : FogVolume::Box;
+        fv.blend = uint32_t(v[1]);
+        fv.center = Vector3(v[2], v[3], v[4]);
+        fv.halfAxisX = Vector3(v[5], 0.0f, 0.0f);
+        fv.halfAxisY = Vector3(0.0f, v[6], 0.0f);
+        fv.halfAxisZ = Vector3(0.0f, 0.0f, v[7]);
+        fv.softness = v[8];
+        fv.visibilityMeters = v[9];
+        fv.subtractShare = v[10];
+        o.fogVolumes.push_back(fv);
+      }
+      std::printf("fog volumes: %zu from %s\n", o.fogVolumes.size(), path.c_str());
+    }
     else if (a == "--composite-repeat") o.compositeRepeat = std::max(uint32_t(std::stoul(next())), 1u);
     else if (a == "--out") o.out = next();
     else if (a == "--hdr-out") o.hdrOut = next();

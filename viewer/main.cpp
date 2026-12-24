@@ -9,6 +9,7 @@
 //   numos_viewer [--conf rtx.conf] [--sun-elevation deg] [--sun-azimuth deg] [--yaw deg] [--pitch deg]
 //                [--eye-height m] [--width w] [--height h] [--frames n] [--exposure e]
 //                [--set key=value]... [--fov-y DEG] [--accumulate n] [--secondary-sky] [--timings] [--composite-repeat n] [--out file.ppm]
+//                [--timings-avg n] [--fog-volumes file]  (viewer_shared.h)
 //                [--night-sky dir] [--no-ground] [--sky-ambient-check n]
 //                [--light x,y,z,r,g,b,radius]...   (sphere light in metres, radiance in viewer units)
 //                [--weather Preset] [--lightning-at frame]... [--lightning-pos x,y,z]  (strike there, metres)
@@ -315,6 +316,8 @@ int main(int argc, char** argv) try {
       writePpm(opt.sequenceDir + name, opt.width, opt.height, static_cast<const uint8_t*>(mapped));
       vkUnmapMemory(device, seqMemory);
     };
+    std::vector<std::pair<std::string, std::vector<double>>> zoneSamples;  // --timings-avg
+    std::vector<std::pair<std::string, uint32_t>> zoneOrder;
     for (uint32_t frame = 1; frame <= opt.frames; ++frame) {
       const uint32_t slot = frame % kFramesInFlight;
       check(vkWaitForFences(device, 1, &fences[slot], VK_TRUE, UINT64_MAX), "vkWaitForFences");
@@ -371,6 +374,8 @@ int main(int argc, char** argv) try {
       in.hostReadsSunLobe = opt.hazeComposite;
       in.localLights = opt.lights.empty() ? nullptr : opt.lights.data();
       in.localLightCount = uint32_t(opt.lights.size());
+      in.fogVolumes = opt.fogVolumes.empty() ? nullptr : opt.fogVolumes.data();
+      in.fogVolumeCount = uint32_t(opt.fogVolumes.size());
       in.lightningStrike = std::find(opt.lightningAt.begin(), opt.lightningAt.end(), frame) != opt.lightningAt.end();
       in.lightningStrikeAtPosition = opt.lightningAtPosition;
       in.lightningStrikePosition = opt.lightningPosition;
@@ -436,6 +441,19 @@ int main(int argc, char** argv) try {
       si.commandBufferCount = 1;
       si.pCommandBuffers = &cmd;
       check(vkQueueSubmit(queue, 1, &si, fences[slot]), "vkQueueSubmit");
+      // --timings-avg: this frame's zone times, once the GPU is done with it.
+      if (opt.timingsAvg > 0 && frame + opt.timingsAvg > opt.frames) {
+        check(vkWaitForFences(device, 1, &fences[slot], VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        for (const auto& z : gpu.collectZoneTimings()) {
+          auto it = std::find_if(zoneSamples.begin(), zoneSamples.end(), [&](const auto& e) { return e.first == z.name; });
+          if (it == zoneSamples.end()) {
+            zoneOrder.push_back({ z.name, z.depth });
+            zoneSamples.push_back({ z.name, {} });
+            it = zoneSamples.end() - 1;
+          }
+          it->second.push_back(z.ms);
+        }
+      }
       if (!opt.sequenceDir.empty() && frame % opt.sequenceEvery == 0) {
         writeSequenceFrame(frame);
       }
@@ -445,6 +463,14 @@ int main(int argc, char** argv) try {
     if (seqBuffer) {
       vkDestroyBuffer(device, seqBuffer, nullptr);
       vkFreeMemory(device, seqMemory, nullptr);
+    }
+    for (size_t i = 0; i < zoneSamples.size(); ++i) {
+      std::vector<double> v = zoneSamples[i].second;
+      std::sort(v.begin(), v.end());
+      double sum = 0.0;
+      for (double x : v) sum += x;
+      std::printf("gpuavg %*s%-48s median %7.4f ms mean %7.4f ms n %zu\n", int(zoneOrder[i].second * 2), "",
+                  zoneSamples[i].first.c_str(), v[v.size() / 2], sum / double(v.size()), v.size());
     }
     if (opt.timings) {
       // GPU time of the last frame's NUMOS zones (timestamp queries).

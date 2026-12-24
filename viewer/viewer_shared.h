@@ -52,6 +52,11 @@ struct Options {
   uint32_t accumulate = 0;  // average the last n frames in linear light (still-camera denoise)
   bool secondarySky = false;  // sky through the secondary-ray path (reflection dome LUT)
   bool timings = false;  // print per-zone GPU times of the last frame
+  uint32_t timingsAvg = 0;  // --timings-avg n: median and mean of each zone over the last n frames (waits for the GPU)
+  // --fog-volumes FILE: local fog volumes for the v3 haze (FrameInputs::fogVolumes), one per line in metres:
+  // shape (0 box, 1 ellipsoid), blend (0 add, 1 subtract, 2 replace), centre x y z, half size x y z, softness,
+  // visibility [, share of the fog a subtracting volume removes]. Lowest priority first; # starts a comment line.
+  std::vector<FogVolume> fogVolumes;
   uint32_t compositeRepeat = 1;  // --composite-repeat n: the composite n times per frame (timing only; one zone)
   std::vector<LocalLight> lights;
   std::string out = "viewer.ppm";
