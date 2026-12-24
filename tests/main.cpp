@@ -852,9 +852,11 @@ static void testHazeSunLobe() {
 }
 
 // One v3 haze frame on `gpu` with a scene TLAS (Scene Shadows default on), 64x32, a still camera.
+// With `worldOrigin` the host renders around it, and `position` is relative to it.
 static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, uint32_t frame, uint32_t width = 64,
-                         uint32_t height = 32, bool cut = false) {
-  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+                         uint32_t height = 32, bool cut = false, const Vector3& position = Vector3(0.0f, 2.0f, 0.0f),
+                         const Vector3* worldOrigin = nullptr) {
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  position.x, position.y, position.z, 1 };
   const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
   FrameInputs in;
   in.frameIndex = frame;
@@ -862,7 +864,7 @@ static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, 
   in.cameraCut = frame == 1;
   in.lastCameraCutFrame = 1;
   in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, width, height, 0.1f, false);
-  in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+  in.cameraPosition = position;
   in.cameraPositionGame = in.cameraPosition;
   in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
   std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
@@ -872,8 +874,68 @@ static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, 
   in.renderHeight = height;
   in.opaqueTlas = 999;
   in.cameraCut = in.cameraCut || cut;
+  if (worldOrigin != nullptr) {
+    in.hasWorldOrigin = true;
+    in.worldOrigin = *worldOrigin;
+  }
   renderer.beginFrame(gpu, in);
   renderer.dispatchPostDepth(gpu, depth, 1e9f);
+}
+
+// A move of the host's world origin leaves the sun shadow map where it is in the world. Two renderers take the same
+// walk, one with a fixed origin and one whose origin moves during a build, on a build's first frame, and twice in a row.
+static void testHazeSunMapOriginMove() {
+  constexpr uint32_t kFrames = 40;
+  const auto originAt = [](uint32_t frame) {
+    Vector3 origin(0.0f, 0.0f, 0.0f);
+    if (frame >= 13) { origin = Vector3(4096.0f, 0.0f, 0.0f); }
+    if (frame >= 25) { origin = Vector3(4096.0f, 0.0f, 8192.0f); }
+    if (frame >= 30) { origin = Vector3(8192.0f, 0.0f, 8192.0f); }
+    if (frame >= 31) { origin = Vector3(8192.0f, 4096.0f, 4096.0f); }
+    return origin;
+  };
+  std::vector<HazeSunMapArgs> built[2];
+  std::vector<HazeSunMapArgs> read[2];
+  for (int moving = 0; moving <= 1; ++moving) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeSunShadowMap = 1;
+    s.hazeSunShadowMapFrames = 8;
+    renderer.setSettings(s);
+    for (uint32_t f = 1; f <= kFrames; ++f) {
+      const Vector3 origin = moving ? originAt(f) : Vector3(0.0f, 0.0f, 0.0f);
+      const Vector3 world(4000.0f + 0.25f * float(f), 2.0f, 4000.0f + 0.5f * float(f));
+      runHazeFrame(gpu, renderer, depth, f, 64, 32, false, world - origin, &origin);
+    }
+    built[moving] = gpu.bound<HazeSunMapArgs>(PassId::haze_v3_sun_map, HAZE_SUN_MAP_ARGS);
+    read[moving] = gpu.bound<HazeSunMapArgs>(PassId::aerial_perspective_froxel_lighting_traced_sunmap,
+                                             AP_LIGHTING_SUN_MAP_ARGS);
+    renderer.releaseGpuResources(gpu);
+  }
+  CHECK(built[0].size() == kFrames && built[1].size() == kFrames);
+  CHECK(read[0].size() == kFrames - 7u && read[1].size() == read[0].size());
+  const auto same = [&](const HazeSunMapArgs& a, const HazeSunMapArgs& b, uint32_t frame) {
+    const Vector3 origin = originAt(frame);
+    const float texel = a.cascade[0].z;
+    bool ok = std::fabs(a.anchor.x - (b.anchor.x + origin.x)) < 2e-3f && std::fabs(a.anchor.y - (b.anchor.y + origin.y)) < 2e-3f
+           && std::fabs(a.anchor.z - (b.anchor.z + origin.z)) < 2e-3f;
+    ok = ok && std::fabs(a.planeOffset - b.planeOffset) < 1e-3f * a.planeOffset
+            && std::fabs(a.depthRange - b.depthRange) < 1e-3f * a.depthRange;
+    for (uint32_t c = 0; c < 4u; ++c) {
+      ok = ok && std::fabs(a.cascade[c].x - b.cascade[c].x) < 0.05f * texel
+              && std::fabs(a.cascade[c].y - b.cascade[c].y) < 0.05f * texel;
+    }
+    return ok;
+  };
+  for (uint32_t i = 0; i < kFrames; ++i) {
+    CHECK(same(built[0][i], built[1][i], i + 1u));
+  }
+  for (uint32_t i = 0; i < read[0].size(); ++i) {
+    CHECK(same(read[0][i], read[1][i], i + 8u));
+  }
 }
 
 // The haze sun shadow map (WP4 4a, hazeSunShadowMap). Mode 1 builds it over hazeSunShadowMapFrames frames, one
@@ -3868,6 +3930,7 @@ int main(int argc, char** argv) {
   testHazeSkyCells();
   testHazeSkyCellFilter();
   testHazeSunMap();
+  testHazeSunMapOriginMove();
   testHazeFogLightTable();
   testHazeCloudFogShortcut();
   testHazeSkyFogLut();
