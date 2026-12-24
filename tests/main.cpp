@@ -2363,6 +2363,76 @@ static void testCloudShadowSchedule() {
 
 // The rolling fog's wind offset (src/haze_roll.h): wrapped to the noise's period, it must stand for the same
 // fog as the unwrapped distance in every octave, and still move every frame after days of wind.
+// A host that renders around a moving world origin: a point of the world keeps its place in the rolling fog.
+static void testHazeRollOrigin() {
+  const double period = double(HAZE_ROLL_PERIOD_CELLS);
+  CHECK(hazeRollOriginCells(1.0, 0.0) == 0.0);
+  for (double cells : kHazeRollOctaveCells) {
+    CHECK(cells * kHazeRollBankFeatures == std::floor(cells * kHazeRollBankFeatures));  // whole periods per wrap
+  }
+
+  // A world point as the shader sees it from several origins. The unit is a centimeter, Z is up.
+  const double featureMeters = 6.0, featureKm = 0.001 * featureMeters;
+  const double point[3] = { -123456.0, 98765.0, 4321.0 };
+  const float origins[][3] = {
+    { 0.0f, 0.0f, 0.0f }, { -122880.0f, 98304.0f, 4096.0f }, { -126976.0f, 98304.0f, 0.0f }, { 4096000.0f, -4096000.0f, -8192.0f }
+  };
+  Settings s;
+  s.hazeMode = 1;
+  s.hazeRollTurbulence = 1.0f;
+  s.hazeRollWindSpeed = 0.0f;
+  s.hazeRollFeatureMeters = float(featureMeters);
+  for (bool flip : { false, true }) {
+    LifetimeGpu gpu;
+    Renderer renderer;
+    s.flipUpAxis = flip;
+    renderer.setSettings(s);
+    double worst = 0.0;
+    bool inRange = true;
+    double kmPerUnit = 0.0;
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      const float* origin = origins[frame - 1];
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 0.016f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraForward = Vector3(0.0f, 1.0f, 0.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.zUp = true;
+      in.hostUnitsPerMeter = 100.0f;
+      in.hasWorldOrigin = frame != 1;
+      in.worldOrigin = Vector3(origin[0], origin[1], origin[2]);
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      renderer.beginFrame(gpu, in);
+      const AtmosphereArgs& a = renderer.outputs().args;
+      kmPerUnit = 1.0 / a.apWorldUnitsPerKm;
+      const float sent[3] = { a.hazeRollOriginX, a.hazeRollOriginY, a.hazeRollOriginZ };
+      const int axisOf[3] = { 0, 2, 1 };
+      for (int axis = 0; axis < 3; ++axis) {
+        inRange = inRange && sent[axis] >= 0.0f && sent[axis] <= float(kHazeRollBankFeatures * period);
+        const double sign = axis == 1 && flip ? -1.0 : 1.0;
+        const double relative = sign * (point[axisOf[axis]] - double(origin[axisOf[axis]])) * kmPerUnit / featureKm;
+        const double absolute = sign * point[axisOf[axis]] * kmPerUnit / featureKm;
+        for (double cells : kHazeRollOctaveCells) {
+          const double d = cells * (relative + double(sent[axis]) - absolute);
+          worst = std::max(worst, std::fabs(d - period * std::round(d / period)));
+        }
+      }
+    }
+    CHECK(inRange && kmPerUnit > 0.0);
+    if (worst > 2e-3) {
+      std::printf("FAILED haze roll origin: octave position off by %g cells\n", worst);
+    }
+    CHECK(worst <= 2e-3);
+  }
+}
+
 static void testHazeRollWind() {
   const double period = double(HAZE_ROLL_PERIOD_CELLS);
   CHECK((HAZE_ROLL_PERIOD_CELLS & (HAZE_ROLL_PERIOD_CELLS - 1u)) == 0u);  // the shader wraps the lattice with a mask
@@ -4220,6 +4290,7 @@ int main(int argc, char** argv) {
   testHazeInteriorDimLamps();
   testCloudShadowSchedule();
   testHazeRollWind();
+  testHazeRollOrigin();
   testHazeVolumeSelection();
   testHazeVolumes();
   testHazeSpeedOptionsWithVolumes();

@@ -487,6 +487,9 @@ struct AtmosphereArgs {
   float hazeRollOffsetX;             // rolling fog: the wind's displacement of the noise, Y-up, in bank cells (8 features), wrapped to [0, HAZE_ROLL_PERIOD_CELLS)
   float hazeRollOffsetY;
   float hazeRollOffsetZ;
+  float hazeRollOriginX;             // rolling fog: the host's world origin (FrameInputs::worldOrigin), Y-up, in feature cells, wrapped to [0, 8 x HAZE_ROLL_PERIOD_CELLS)
+  float hazeRollOriginY;
+  float hazeRollOriginZ;
   uint  hazeVolumeCount;             // local fog volumes in the volume buffer (HazeFogVolume)
   float hazeFogDiffusion;            // gain on the fog's diffuse sun and sky light (0: the orders' octaves only)
   uint  hazeRefLights;               // which lights the haze takes, in v3 and the reference (kHazeLights*)

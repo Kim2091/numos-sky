@@ -5,14 +5,14 @@
 // NUMOS_PASS_BINDING(slot, set, kind, dim, spirvImageFormat, "shader variable")
 
 #ifdef NUMOS_PASS
-NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0x6e17830575f2faf9ull, 8, 8, 1, 0, 0, 36)
-NUMOS_PASS(viewer_composite_cfs, "viewer_composite_cfs.comp.spv", 0xb1833b1d8f778862ull, 8, 8, 1, 0, 36, 36)
-NUMOS_PASS(viewer_composite_cfs_sfl, "viewer_composite_cfs_sfl.comp.spv", 0x16c1ab8c23c1e9f4ull, 8, 8, 1, 0, 72, 37)
-NUMOS_PASS(viewer_composite_sfl, "viewer_composite_sfl.comp.spv", 0x888ebde9c3ee0048ull, 8, 8, 1, 0, 109, 37)
-NUMOS_PASS(viewer_composite_table, "viewer_composite_table.comp.spv", 0x63cd8bbe47160871ull, 8, 8, 1, 0, 146, 37)
-NUMOS_PASS(viewer_composite_table_cfs, "viewer_composite_table_cfs.comp.spv", 0x51c359f0696d62cdull, 8, 8, 1, 0, 183, 37)
-NUMOS_PASS(viewer_composite_table_cfs_sfl, "viewer_composite_table_cfs_sfl.comp.spv", 0x384a3b21a2ef612dull, 8, 8, 1, 0, 220, 38)
-NUMOS_PASS(viewer_composite_table_sfl, "viewer_composite_table_sfl.comp.spv", 0x820b2860e3902febull, 8, 8, 1, 0, 258, 38)
+NUMOS_PASS(viewer_composite, "viewer_composite.comp.spv", 0x4b94e78bbd281fa9ull, 8, 8, 1, 0, 0, 36)
+NUMOS_PASS(viewer_composite_cfs, "viewer_composite_cfs.comp.spv", 0xb4c94a68c52da68dull, 8, 8, 1, 0, 36, 36)
+NUMOS_PASS(viewer_composite_cfs_sfl, "viewer_composite_cfs_sfl.comp.spv", 0xec49945168b0bd82ull, 8, 8, 1, 0, 72, 37)
+NUMOS_PASS(viewer_composite_sfl, "viewer_composite_sfl.comp.spv", 0x61a767f37008e750ull, 8, 8, 1, 0, 109, 37)
+NUMOS_PASS(viewer_composite_table, "viewer_composite_table.comp.spv", 0xf8531624bcb305deull, 8, 8, 1, 0, 146, 37)
+NUMOS_PASS(viewer_composite_table_cfs, "viewer_composite_table_cfs.comp.spv", 0xd0e2d4fb5022aa7full, 8, 8, 1, 0, 183, 37)
+NUMOS_PASS(viewer_composite_table_cfs_sfl, "viewer_composite_table_cfs_sfl.comp.spv", 0x63eb93f9837955d4ull, 8, 8, 1, 0, 220, 38)
+NUMOS_PASS(viewer_composite_table_sfl, "viewer_composite_table_sfl.comp.spv", 0x29a92dcbaa6db06dull, 8, 8, 1, 0, 258, 38)
 NUMOS_PASS(viewer_depth, "viewer_depth.comp.spv", 0x90ace3f2bb5759edull, 8, 8, 1, 0, 296, 3)
 #undef NUMOS_PASS
 #endif
