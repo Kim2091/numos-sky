@@ -403,6 +403,9 @@ struct NightSkyAssets {
   // Optional surface maps for the game moons (Settings::moons[i]), in the moon.bin format; a game
   // moon without one wears `moon`. tools/build_nightsky_assets.py --custom-moon makes them.
   const void* gameMoons[kMaxMoons] = {}; size_t gameMoonSizes[kMaxMoons] = {};
+  // True: that map's average color shows on the disc too (a red moon looks red), while its light keeps
+  // moon<N>.color. False: the map only says where the surface is brighter or darker.
+  bool gameMoonOwnColor[kMaxMoons] = {};
 };
 
 // What the renderer's own clocks have accumulated: with the Settings and the weather it fixes the

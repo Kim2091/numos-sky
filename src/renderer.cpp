@@ -698,7 +698,7 @@ namespace {
 }
 
 namespace {
-  struct MoonMap { uint32_t width, height; const uint8_t* texels; };
+  struct MoonMap { uint32_t width, height; const uint8_t* texels; bool ownColor; };
 
   // Must match kMoonAlbedoRange in atmosphere_sky.slangh and tools/build_nightsky_assets.py.
   constexpr float kMoonAlbedoRange = 3.5f;
@@ -707,7 +707,8 @@ namespace {
   // size or below, stacked top to bottom. Each band's colour is scaled so its near side (longitude
   // -90..90, weighted as a full disk shows it) averages 1 / kMoonAlbedoRange: the moon's measured
   // brightness and colour stay in its light, and a map, the real one or a game's, only says where
-  // its surface is brighter or darker. The alpha (height) is kept. Mips are box-filtered within each
+  // its surface is brighter or darker. A map with ownColor is scaled by its luminance instead, so its
+  // disc keeps the map's average color. The alpha (height) is kept. Mips are box-filtered within each
   // band so no band bleeds into the next.
   void buildMoonAtlas(Renderer::Impl::NightSkyData& d, const MoonMap* maps, size_t count) {
     uint32_t bandHeight = 1;
@@ -744,6 +745,9 @@ namespace {
             weightSum += weight;
           }
         }
+      }
+      if (m.ownColor) {
+        sum[0] = sum[1] = sum[2] = 0.2126 * sum[0] + 0.7152 * sum[1] + 0.0722 * sum[2];
       }
       for (int c = 0; c < 3; ++c) {
         const float scale = sum[c] > 0.0 ? float(weightSum / (sum[c] * kMoonAlbedoRange)) : 0.0f;
@@ -817,7 +821,7 @@ bool Renderer::Impl::setNightSkyAssets(const NightSkyAssets& assets) {
       uint32_t h[2] = {};
       if (data == nullptr) return false;
       if (nightSkyHeader(data, size, "NMON", 2, h) && h[0] >= 2 && h[1] >= 1 && size >= 16 + size_t(h[0]) * h[1] * 4u) {
-        map = { h[0], h[1], static_cast<const uint8_t*>(data) + 16 };
+        map = { h[0], h[1], static_cast<const uint8_t*>(data) + 16, false };
         return true;
       }
       ok = false;
@@ -833,6 +837,7 @@ bool Renderer::Impl::setNightSkyAssets(const NightSkyAssets& assets) {
       d.moonLayers[1 + i] = d.moonLayers[0];
       if (parse(assets.gameMoons[i], assets.gameMoonSizes[i], map)) {
         d.moonLayers[1 + i] = int32_t(maps.size());
+        map.ownColor = assets.gameMoonOwnColor[i];
         maps.push_back(map);
       }
     }
