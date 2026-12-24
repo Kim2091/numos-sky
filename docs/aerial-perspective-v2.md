@@ -335,7 +335,11 @@ One participating medium, evaluated identically by both volumes:
       more than `aerialPerspectiveUpsampleDepthTolerance` in front of the pixel, as the legacy near field
       does. Such a column's froxels at the pixel's depth took their sun and sky visibility from samples moved
       in front of its surfaces, so the air in front of posts and roof edges bled one column onto shafts and
-      sky. Where every column covers the pixel, the read stays one bilinear tap.
+      sky. Where every column covers the pixel, the read stays one bilinear tap. With the nearest surfaces too
+      (`FrameOutputs::apTileDepth` as `Texture2D<float2>`), a column that lies wholly behind the pixel is left
+      out as well, so the light behind a post does not bleed onto it. Both tests end at the froxel range, as the
+      pixel's own distance does (2026-12-24). Before, a sky pixel counted the sky's own columns as behind it: next
+      to an outline it kept the outline's column alone, a flat band one froxel wide along the horizon.
     * `hazeNearJitter` (0 by default, up to 0.5 froxel): dithers the lookup's screen position per pixel and
       frame (interleaved gradient noise) before the column weights. The upscaler then resolves the large
       froxels' bilinear steps along shafts and outlines. The depth-aware weights still apply, so the dither
