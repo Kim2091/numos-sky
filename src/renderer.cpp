@@ -3390,6 +3390,14 @@ bool Renderer::Impl::dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs&
   const bool flip = args.flipUpAxis != 0u;
   const Vector3 sunYUp = normalize(Vector3(args.sunDirection.x, args.sunDirection.y, args.sunDirection.z));
   const Vector3 cam = m_apCameraPosition;
+  // The positions kept from earlier frames follow a move of the host's world origin.
+  const Vector3 origin = m_inputs.hasWorldOrigin ? m_inputs.worldOrigin : Vector3(0.0f, 0.0f, 0.0f);
+  const Vector3 originShift = m_hazeSunMapOrigin - origin;
+  m_hazeSunMapOrigin = origin;
+  m_hazeSunMapLastCamera = m_hazeSunMapLastCamera + originShift;
+  for (HazeSunMapArgs& map : m_hazeSunMapArgs) {
+    map.anchor = toShaderVec3(fromShaderVec3(map.anchor) + originShift);
+  }
   const bool gap = m_inputs.cameraCut || m_hazeSunMapLastFrame + 1u != m_apNearFrame || args.apHistoryReset != 0u;
   const Vector3 velocity = gap ? Vector3(0.0f, 0.0f, 0.0f) : cam - m_hazeSunMapLastCamera;
   m_hazeSunMapLastCamera = cam;
@@ -3452,10 +3460,15 @@ bool Renderer::Impl::dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs&
     b.resolution = float(n);
     b.anchor = toShaderVec3(cam);
     b.cascadeCount = float(kHazeSunMapCascades);
-    const double anchorU = double(cam.x) * u.x + double(cam.y) * u.y + double(cam.z) * u.z;
-    const double anchorV = double(cam.x) * v.x + double(cam.y) * v.y + double(cam.z) * v.z;
-    const double targetU = double(target.x) * u.x + double(target.y) * u.y + double(target.z) * u.z;
-    const double targetV = double(target.x) * v.x + double(target.y) * v.y + double(target.z) * v.z;
+    // Along the plane's axes from the world's zero point, so that the texel lines stay when the origin moves.
+    const auto along = [&origin](const Vector3& position, const Vector3& direction) {
+      return (double(position.x) + origin.x) * direction.x + (double(position.y) + origin.y) * direction.y
+           + (double(position.z) + origin.z) * direction.z;
+    };
+    const double anchorU = along(cam, u);
+    const double anchorV = along(cam, v);
+    const double targetU = along(target, u);
+    const double targetV = along(target, v);
     for (uint32_t c = 0; c < kHazeSunMapCascades; ++c) {
       const double radius = double(kHazeSunMapRadius[c]) * reach + (c + 1u == kHazeSunMapCascades ? travel : 0.0f);
       const double texel = 2.0 * radius / double(n);

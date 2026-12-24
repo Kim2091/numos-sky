@@ -466,6 +466,7 @@ One participating medium, evaluated identically by both volumes:
       `hazeSunShadowMapFrames` frames (1-16, 8 by default; one interleave phase a frame) into the back map, then
       swaps it to the front. A build freezes the sun direction, the plane's axes and the cascade centres (ahead
       by the camera's travel, snapped to whole texels, so texels stay on world lines while the sun is still).
+      When the host moves its world origin (`FrameInputs::worldOrigin`), both maps keep their place in the world.
       Each texel traces two rays from a plane 1.05 reaches toward the sun: an any-hit ray toward the sun (a hit
       stores -1: the column is shadowed), else a closest-hit ray down the column over 2.2 reaches (its distance,
       or no hit). Both origins stay within a few kilometres of the camera: one closest-hit ray from far upstream

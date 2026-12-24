@@ -446,6 +446,7 @@ struct Renderer::Impl {
   uint32_t m_hazeSunMapFrames = 0u;          // frames per build (gx x gy) of the map being built
   uint32_t m_hazeSunMapLastFrame = UINT32_MAX - 1u;
   Vector3  m_hazeSunMapLastCamera {};        // camera position of the last map frame (velocity)
+  Vector3  m_hazeSunMapOrigin {};            // the host's world origin the anchors and the last camera are relative to
   uint32_t m_hazeSunMapBuilds = 0u;          // completed builds (tests, logs)
   // Compare mode's counters (HAZE_SUN_MAP_STATS_COUNT uints) and their readback ring.
   Buffer   m_hazeSunMapStats;
