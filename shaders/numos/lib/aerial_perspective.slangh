@@ -19,6 +19,7 @@
 
 #include "numos/util/camera.slangh"
 #include "numos/lib/atmosphere_common.slangh"
+#include "numos/lib/exponential_column.h"
 
 // ============================================================================
 // Slice distributions
@@ -384,12 +385,11 @@ void apIntegrateSegment(vec3 worldPos, vec3 viewDirYUp, float lengthWorld, bool 
 // ============================================================================
 
 // Integral of exp(-(h0 + mu x) / H) over x in [0, length]: the column of an exponential layer
-// along a straight segment (flat earth, fine within the froxel range and the fog's reach).
+// along a straight segment (flat earth, fine within the froxel range and the fog's reach). Finite and
+// exact for any camera height (lib/exponential_column.h): a column straight down from many scale
+// heights up no longer overflows.
 float apExponentialColumn(float h0, float mu, float length, float scaleHeight) {
-  const float H = max(scaleHeight, 1e-4f);
-  const float a = mu * length / H;
-  const float shape = abs(a) < 1e-3f ? 1.0f - 0.5f * a + a * a / 6.0f : (1.0f - exp(-a)) / a;
-  return length * exp(-max(h0, -30.0f * H) / H) * shape;
+  return numosExponentialColumn(h0, mu, length, scaleHeight);
 }
 
 // Fog optical depth between two distances along a camera ray (world units). Infinite distances are

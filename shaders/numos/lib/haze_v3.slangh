@@ -1383,17 +1383,11 @@ vec3 hazeFogSourcePerExtinction(HazeMedium m, vec3 viewDirYUp, HazeSun sun, floa
 }
 
 // hazeFogInvertColumn for the exponential profile alone: a segment that stays above the ground level.
+// Works in logs when the start's density is tiny (lib/exponential_column.h), so a segment from far above
+// the fog still finds its depth.
 float hazeFogInvertExponential(float tau, float y0, float mu, float lengthKm, AtmosphereArgs args) {
-  const float H = max(args.fogScaleHeightKm, 1e-4f);
-  const float density0 = args.fogExtinctionPerKm * exp(-max(y0 - args.fogBaseAltitudeKm, -30.0f * H) / H);
-  const float x = tau / max(density0, 1e-12f);  // the length at the start's density
-  const float a = mu / H;
-  if (abs(a * x) < 1e-3f) {
-    return clamp(x * (1.0f + 0.5f * a * x), 0.0f, lengthKm);
-  }
-  // tau = density0 (1 - e^{-a s}) / a  ->  s = -ln(1 - a tau / density0) / a
-  const float inner = 1.0f - a * x;
-  return inner > 1e-6f ? clamp(-log(inner) / a, 0.0f, lengthKm) : lengthKm;
+  return numosExponentialColumnInvert(tau, y0 - args.fogBaseAltitudeKm, mu, lengthKm, args.fogScaleHeightKm,
+                                      args.fogExtinctionPerKm);
 }
 
 // The distance (km from the segment start) at which the fog optical depth along the segment reaches
@@ -1410,28 +1404,39 @@ float hazeFogInvertColumn(float tau, float y0, float mu, float lengthKm, Atmosph
     }
     return clamp(enter + tau / max(sigma, 1e-12f), 0.0f, lengthKm);
   }
-  if (args.hazeInterior != 0u) {
-    return hazeFogInvertExponential(tau, y0, mu, lengthKm, args);
-  }
-  const float ground = max(apFogExtinctionAt(0.0f, args), 1e-12f);
-  if (y0 > 0.0f) {
-    // Down to the ground level in the exponential, then on under it.
-    const float aboveLength = mu < 0.0f ? min(lengthKm, y0 / -mu) : lengthKm;
-    if (aboveLength >= lengthKm) {
-      return hazeFogInvertExponential(tau, y0, mu, lengthKm, args);
+  // One call of the exponential's inverse at the end (it is inlined at every far-fog node): which part of the
+  // segment it works on is picked first.
+  float expTau = tau;
+  float expY0 = y0;
+  float expLength = lengthKm;
+  float expStart = 0.0f;
+  if (args.hazeInterior == 0u) {
+    const float ground = max(apFogExtinctionAt(0.0f, args), 1e-12f);
+    if (y0 > 0.0f) {
+      // Down to the ground level in the exponential, then on under it.
+      const float aboveLength = mu < 0.0f ? min(lengthKm, y0 / -mu) : lengthKm;
+      if (aboveLength < lengthKm) {
+        const float tauAbove = args.fogExtinctionPerKm
+                             * apExponentialColumn(y0 - args.fogBaseAltitudeKm, mu, aboveLength, args.fogScaleHeightKm);
+        if (tau > tauAbove) {
+          return min(aboveLength + (tau - tauAbove) / ground, lengthKm);
+        }
+        expLength = aboveLength;
+      }
+    } else {
+      // From under the ground level: at the ground's density, then up into the exponential if the segment climbs out.
+      const float belowLength = mu > 0.0f ? min(lengthKm, -y0 / mu) : lengthKm;
+      const float s = max(tau, 0.0f) / ground;
+      if (s <= belowLength || belowLength >= lengthKm) {
+        return min(s, lengthKm);
+      }
+      expTau = tau - ground * belowLength;
+      expY0 = 0.0f;
+      expLength = lengthKm - belowLength;
+      expStart = belowLength;
     }
-    const float tauAbove = args.fogExtinctionPerKm
-                         * apExponentialColumn(y0 - args.fogBaseAltitudeKm, mu, aboveLength, args.fogScaleHeightKm);
-    return tau <= tauAbove ? hazeFogInvertExponential(tau, y0, mu, aboveLength, args)
-                           : min(aboveLength + (tau - tauAbove) / ground, lengthKm);
   }
-  // From under the ground level: at the ground's density, then up into the exponential if the segment climbs out.
-  const float belowLength = mu > 0.0f ? min(lengthKm, -y0 / mu) : lengthKm;
-  const float s = max(tau, 0.0f) / ground;
-  if (s <= belowLength || belowLength >= lengthKm) {
-    return min(s, lengthKm);
-  }
-  return belowLength + hazeFogInvertExponential(tau - ground * belowLength, 0.0f, mu, lengthKm - belowLength, args);
+  return expStart + hazeFogInvertExponential(expTau, expY0, mu, expLength, args);
 }
 
 // The cloud shadow over a far ray's fog. The sun and sky at a node change slowly along the ray and two nodes
