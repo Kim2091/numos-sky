@@ -2090,6 +2090,73 @@ static void testHazeRollOrigin() {
   }
 }
 
+// The automatic feature size follows the visibility: the pattern stays still at the camera while the weather changes,
+// also far from the world's zero point and when the origin moves meanwhile.
+static void testHazeRollHold() {
+  const double period = double(HAZE_ROLL_PERIOD_CELLS) * kHazeRollBankFeatures;
+  double hold[3] = { 0.0, 0.0, 0.0 };
+  const double distant[3] = { 1.0e6, 0.0, -2.0e6 };
+  hazeRollHold(hold, distant, 0.0, 100.0);    // the first frame
+  hazeRollHold(hold, distant, 100.0, 100.0);  // no change
+  CHECK(hold[0] == 0.0 && hold[1] == 0.0 && hold[2] == 0.0);
+
+  Settings s;
+  s.hazeMode = 1;
+  s.hazeRollTurbulence = 1.0f;
+  s.hazeRollWindSpeed = 0.0f;
+  s.hazeRollFeatureMeters = 0.0f;
+  for (bool flip : { false, true }) {
+    s.flipUpAxis = flip;
+    LifetimeGpu gpu;
+    Renderer renderer;
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+    const double camera[3] = { 1003456.0, -902345.0, 12345.0 };  // 13 km from the zero point, in centimeters, Z up
+    double last[3] = {}, worst = 0.0, firstFeatureKm = 0.0, lastFeatureKm = 0.0;
+    for (uint32_t frame = 1; frame <= 40; ++frame) {
+      s.fogVisibilityMeters = 900.0f - 20.0f * float(frame);
+      renderer.setSettings(s);
+      const float origin[3] = { frame < 20 ? 999424.0f : 1003520.0f, -901120.0f, 12288.0f };
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 0.016f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(float(camera[0] - origin[0]), float(camera[1] - origin[1]), float(camera[2] - origin[2]));
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 1.0f, 0.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.zUp = true;
+      in.hostUnitsPerMeter = 100.0f;
+      in.hasWorldOrigin = true;
+      in.worldOrigin = Vector3(origin[0], origin[1], origin[2]);
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      renderer.beginFrame(gpu, in);
+      const AtmosphereArgs& a = renderer.outputs().args;
+      const double unitsPerFeature = double(a.apWorldUnitsPerKm) * a.hazeRollFeatureKm;
+      const double cells[3] = {
+        in.cameraPosition.x / unitsPerFeature + a.hazeRollOriginX,
+        (flip ? -in.cameraPosition.z : in.cameraPosition.z) / unitsPerFeature + a.hazeRollOriginY,
+        in.cameraPosition.y / unitsPerFeature + a.hazeRollOriginZ
+      };
+      for (int axis = 0; axis < 3; ++axis) {
+        const double d = cells[axis] - last[axis];
+        worst = frame == 1 ? 0.0 : std::max(worst, std::fabs(d - period * std::round(d / period)));
+        last[axis] = cells[axis];
+      }
+      (frame == 1 ? firstFeatureKm : lastFeatureKm) = a.hazeRollFeatureKm;
+    }
+    CHECK(lastFeatureKm < 0.5 * firstFeatureKm);  // the weather did resize the pattern
+    if (worst > 2e-3) {
+      std::printf("FAILED haze roll hold: the pattern moved %g features at the camera in one frame\n", worst);
+    }
+    CHECK(worst <= 2e-3);
+  }
+}
+
 static void testHazeRollWind() {
   const double period = double(HAZE_ROLL_PERIOD_CELLS);
   CHECK((HAZE_ROLL_PERIOD_CELLS & (HAZE_ROLL_PERIOD_CELLS - 1u)) == 0u);  // the shader wraps the lattice with a mask
@@ -3817,6 +3884,7 @@ int main(int argc, char** argv) {
   testCloudShadowSchedule();
   testHazeRollWind();
   testHazeRollOrigin();
+  testHazeRollHold();
   testSkyLutsStayCached();
   testWorldScaleInvariance();
   testGroundField();
