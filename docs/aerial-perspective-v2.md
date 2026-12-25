@@ -871,6 +871,11 @@ moving sun, camera altitude or cloud cover up to n - 1 frames late in the rows n
 kilometer scales shows only while those change fast. At 1 the pass is today's `aerial_perspective_far`,
 byte for byte. The LUT costs 0.22 ms a frame at 1080p on an RTX 5080; at 2 0.12 ms, at 4 0.066 ms
 (viewer, median of 7 rounds, 2026-12-21).
+The turns stop, and the whole LUT is rebuilt, on every frame in which an input moves too fast for them
+(`src/bake_turns.h`): more than a visible step within one round (0.1 degrees of sun or moon, 1 % of an air,
+light or cloud value, 50 m of the camera's height), a setting that changed, a world change or a jump of the
+cloud anchor. So a weather command or a new time of day reaches every direction in the same frame, and the
+rows never stand more than one step apart.
 
 Height fog is not in this LUT. Its density is exponential in height, so optical depth along any
 ray has a closed form and its in-scatter, lit by the sun and Psi_ms at the fog base, is

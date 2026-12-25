@@ -295,6 +295,19 @@ cloud, cirrus or altocumulus brings every pass back on its first frame. In clear
 options) the cloud passes went from 0.33 to 0.00 ms at 1080p and from 0.54 to 0.00 ms at 1440p; cloudy frames are
 unchanged (`testCloudClearSkip`; the byte-identity checks are in the 2026-12-21 cloud-cost notes).
 
+**The dome's row turns** (`rtx.atmosphere.cloudSecondaryLutInterleaveMode`, a quarter of the rows a frame by
+default). Any change of the clouds' cache key bakes the whole dome in that frame. The key holds the cloud and air
+values as they are, so a weather transition or a moving moon changes it on every frame and the turns never come to
+work. `rtx.atmosphere.cloudSecondaryLutDriftInterleave` (off by default) judges the change by its size instead
+(`src/bake_turns.h`, `testBakeTurns`). Each frame's args are compared with the last frame's: the values a game and its
+weather move (sun, moons, light, air, the cloud layers and sheets) in steps of about the smallest visible change, and
+everything else, by the cache key with those values held, as a setting. The dome keeps its turns while its lag, four
+blends of four turns, holds less than two steps: 2 % of a cloud value or 0.2 degrees of sun, so a full change of
+weather over 10 seconds at 80 fps. Anything faster, a setting, or the wind's and the camera's own key steps bake it
+whole and blended as before. A jump of five steps in one frame or a switched layer starts the dome over in that frame,
+like a camera cut, and bakes it whole for eight more so that the march's noise averages out. Without the option a jump
+fades in over about ten frames.
+
 ## What it costs and what to check in game
 
 - One more RGBA16F pair at the cloud render resolution; per pixel a few more ALU in the resolve.

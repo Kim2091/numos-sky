@@ -7,6 +7,7 @@
 // NUMOS renderer. GPU work goes through PassRecorder/IGpu, options come from m_settings, and the
 // host's scene, camera and lights arrive as FrameInputs.
 #include "renderer_impl.h"
+#include "bake_turns.h"
 #include "blue_noise_128x128x64.h"
 #include "celestial.h"
 #include "cloud_shadow_schedule.h"
@@ -1974,6 +1975,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     memset(&m_cachedVoxelGridKey, 0, sizeof(m_cachedVoxelGridKey));
   }
 
+  updateBakeDrift();
   resolveCloudInterleave(voxelKeyChanged);
 
   // The cloud screen march runs later, in dispatchPostDepth, because it needs the host's depth.
@@ -2034,6 +2036,27 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   rec.barrier();
 }
 
+// Compares this frame's args with the last frame's for the bakes that take turns: how far the sun, the moons, the air
+// and the weather moved, and whether anything else the bakes read changed. "Anything else" is judged by the voxel key,
+// which leaves out what moves every frame and takes the wind and the camera in steps.
+void Renderer::Impl::updateBakeDrift() {
+  const AtmosphereArgs args = getAtmosphereArgs();
+  if (m_bakeLastArgsValid) {
+    m_bakeDriftSteps = bakeDriftSteps(m_bakeLastArgs, args);
+    AtmosphereArgs held = args;
+    holdBakeDrift(m_bakeLastArgs, held);
+    AtmosphereArgs last = m_bakeLastArgs;
+    normalizeForVoxelGridKey(held, m_settings);
+    normalizeForVoxelGridKey(last, m_settings);
+    m_bakeSettingsChanged = !sameArgs(held, last);
+  } else {
+    m_bakeDriftSteps = 0.0f;
+    m_bakeSettingsChanged = true;
+  }
+  m_bakeLastArgs = args;
+  m_bakeLastArgsValid = true;
+}
+
 void Renderer::Impl::resolveCloudInterleave(bool cloudInputsChanged) {
   // isCameraCut never fires on an engine that keeps translation out of the view matrix (see the
   // anchor block in updateFrame), which is why the anchor-delta cut is tested alongside it.
@@ -2041,8 +2064,21 @@ void Renderer::Impl::resolveCloudInterleave(bool cloudInputsChanged) {
 
   // The dome is marched from the exact camera position, so a jump moves every texel at once.
   m_cloudDomeResetThisFrame = cameraJumped || !m_cloudDomeHistoryValid;
-  m_cloudDomePeriodThisFrame = (cloudInputsChanged || cameraJumped || !m_cloudDomeHistoryValid)
-    ? 1u : cloudInterleavePeriod(m_settings.cloudSecondaryLutInterleaveMode);
+  const uint32_t domePeriod = cloudInterleavePeriod(m_settings.cloudSecondaryLutInterleaveMode);
+  if (m_settings.cloudSecondaryLutDriftInterleave) {
+    // Each update moves a texel a quarter of the way (kCloudDomeBlend), so it trails its inputs by four updates. Two
+    // steps of lag, 2 % of a weather's change or 0.2 degrees of sun, do not show in a reflection.
+    constexpr float kDomeBlendUpdates = 4.0f;
+    constexpr float kDomeLagSteps = 2.0f;
+    constexpr uint32_t kDomeSettleFrames = 8u;
+    const BakeTurn turn = bakeTurn(m_bakeDriftSteps, m_bakeSettingsChanged, kDomeBlendUpdates * float(domePeriod),
+                                   kDomeLagSteps);
+    m_cloudDomeResetThisFrame = m_cloudDomeResetThisFrame || turn == BakeTurn::Fresh;
+    cloudInputsChanged = turn != BakeTurn::Part || m_cloudDomeSettleFrames > 0u;
+    m_cloudDomeSettleFrames = m_cloudDomeResetThisFrame ? kDomeSettleFrames
+                            : m_cloudDomeSettleFrames > 0u ? m_cloudDomeSettleFrames - 1u : 0u;
+  }
+  m_cloudDomePeriodThisFrame = (cloudInputsChanged || cameraJumped || !m_cloudDomeHistoryValid) ? 1u : domePeriod;
   // The temporal filter's history only has to describe the same view: its neighbourhood clamp
   // absorbs a lighting re-bake, and a lightning flash rescales it (cloudTemporalHistory), so only a
   // cut drops it.
@@ -2693,10 +2729,16 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
     // aerialPerspectiveFarLutInterval above 1 (off at 1): one row of directions in `interval` is rebuilt per frame,
     // in turn; the LUT is world-aligned around the camera, so a turn changes nothing in it and the rest keeps last
     // frames' rows. The whole LUT is rebuilt while it holds nothing usable: first, after a cut, a history reset, a
-    // frame gap or an idle refresh.
+    // frame gap or an idle refresh. It is also rebuilt whole while its inputs move by more than a visible step within
+    // one round of turns (bake_turns.h; for the camera's height the step the sky is recalculated at), so a sudden
+    // change of sun or weather arrives everywhere at once.
     const uint32_t farInterval = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFarLutInterval, 1, 4));
+    const bool farMoved = bakeTurn(m_bakeDriftSteps, m_bakeSettingsChanged, float(farInterval), 1.0f) != BakeTurn::Part
+      || m_cloudAnchorCutThisFrame || m_inputs.worldChanged
+      || !(std::fabs(args.apCameraAltitudeKm - m_apFarAltitudeKm) * float(farInterval) <= 0.05f);
     const bool farWhole = farInterval == 1u || !m_apFarValid || m_inputs.cameraCut || args.apHistoryReset != 0u
-      || farIdle || m_apFarUpdateFrame + 1u != m_inputs.frameIndex;
+      || farIdle || farMoved || m_apFarUpdateFrame + 1u != m_inputs.frameIndex;
+    m_apFarAltitudeKm = args.apCameraAltitudeKm;
     m_apFarUpdateFrame = m_inputs.frameIndex;
     m_apFarValid = true;
     rec.bindConstants(AP_FAR_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
