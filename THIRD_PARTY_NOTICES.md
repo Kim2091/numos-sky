@@ -56,6 +56,14 @@ listed in the previous section.
 The world-origin handling (`rtx.worldOrigin.enable`) follows an idea from BetaRT
 (https://github.com/sambow23/dxvk-remix-gmod); no code from it is included.
 
+### Contributors to NUMOS
+
+Contributed to NUMOS itself, under its licence (Apache-2.0). The files name them in their header.
+
+| Contributor | Contribution | Files |
+| --- | --- | --- |
+| Veitaserum4 | the cirrus clouds, 2026 | `shaders/numos/lib/cloud_cirrus.slangh`, `cloud_sheet.slangh`, `cloud_sheet_noise.slangh`; `shaders/numos/passes/cloud_cirrus_*.comp.slang` |
+
 ### Blender sky model
 
 - Source: Blender, `intern/sky/source/sky_multiple_scattering.cpp`
