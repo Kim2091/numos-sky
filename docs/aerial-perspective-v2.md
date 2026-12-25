@@ -314,6 +314,13 @@ One participating medium, evaluated identically by both volumes:
       at the same distance reuses the last glow (`s_numosGlow*`): the sky layer always, and the PSR layers
       that end at the reflecting surface. The result is identical, and the glow work per pixel falls to
       about half with the sky layer, and to a third or less at reflections.
+    * The sky layer no longer runs `numosApplyHaze` at all (2026-12-25). Only the last, cheap step depends on the
+      radiance, so the host lays the haze of the layer it belongs to over it (`numosApplySameHaze`). The cloud
+      composite is split the same way: `numosEvaluateCloud` once, `numosLayCloud` for each radiance;
+      `numosApplyCloudComposite` still does both for one. A host whose reflected path ends at the reflecting surface
+      can add it to the main layer with its throughput instead of giving it a layer of its own: laying the haze is
+      linear in both. The haze is then evaluated once per pixel on land instead of twice, and twice on water
+      instead of four to six times.
     * Hidden froxels (`aerialPerspectiveSkipHiddenFroxels`, on by default) now skip the lit medium too
       (`AtmosphereArgs::hazeSkipHidden`, with the hidden depth bound to the lit medium and the integration).
       A froxel past the hidden depth is not lit. The integration carries the last visible slice's source and

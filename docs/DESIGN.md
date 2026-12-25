@@ -88,7 +88,7 @@ Every crossing, and the side it converts on:
 | Cloud vertical offset `cloudVerticalOffsetWorldUnits` | in | `cloudFrameCameraKm`; "Center Layer at Player" back out (`getCloudOffsetAtPlayer`) |
 | Linear view Z -> surface distance for the cloud march | in | `cloudSurfaceDistanceKm` (cloud_render) |
 | Cloud temporal reprojection (cloud distance, wind step, layer-2 follow step, camera move; docs/cloud-temporal-filter.md) | out / in | `cloudTemporalHistory` (cloud_render) |
-| Cloud depth (`cloudDepth`) vs a surface: alpha-blend hit distance, fog in front of the cloud | in / out | `numosApplyCloudComposite` |
+| Cloud depth (`cloudDepth`) vs a surface: alpha-blend hit distance, fog in front of the cloud | in / out | `numosApplyCloudComposite`, or `numosEvaluateCloud` and `numosLayCloud` |
 | `foregroundDepthKm` | in (host converts with `numosWorldToKm`) | `numosApplyCloudComposite` |
 | Surface / volume point -> cloud shadow map | in | `sampleCloudGroundShadowFromMap` / `_OptionB`, `apCloudSunTransmittance` (`numosWorldToCloudKm`) |
 | Froxel range `aerialPerspectiveFroxelRangeMeters` -> grid in world units | out | `apGrid` |
