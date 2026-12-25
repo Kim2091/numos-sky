@@ -378,14 +378,16 @@ shares its code (`lib/cloud_sheet.slangh`: the sphere, the sky's light, the air 
   ripples, patches and fine noise. It is a map of its own because both channels of the cirrus's are in use
   and a wider one would cost every host that has only cirrus. It is made (5.6 MB) and baked when the layer
   is first drawn, and baked again only for another seed.
-- **Pattern.** `altocumulusColumnShare` takes four taps, or one where the sky between the patches is clear.
+- **Pattern.** `altocumulusColumnShare` takes five taps, or one where the sky between the patches is clear.
   The patch tap spans 90 km and says where the patches are, how thick each is and where its rim runs;
   toward the rim only the thickest lumps are left, so a patch breaks up into smaller and smaller
-  cloudlets. Two taps of cloudlets, of unrelated size and angle, and one of fine noise keep the tile from
-  showing. The patch values are spread evenly over [0, 1], so coverage behaves the same with every seed.
+  cloudlets. In its middle they stay apart too, or a thick patch would be a smudge without edges. Two taps
+  of cloudlets, of unrelated size and angle, and one of fine noise keep the tile from showing; another of
+  the noise, finer still, tears the edges of cloudlets close overhead. The patch values are spread evenly over [0, 1], so coverage behaves the same with every seed.
 - **Distance.** The mip is chosen from what a texel covers of the sheet. Averaged lumps would fall below the
-  threshold and thin out toward the horizon, so it softens and drops with the mip: at a coverage of 0.5 the
-  mean stays within about 10% up to a footprint of 1 km.
+  threshold and thin out toward the horizon, so it softens and drops with the mip: at coverages of 0.42 and
+  0.6 the mean stays within about 6% up to a footprint of 2 km. Low in the sky a texel covers a long thin
+  strip of the sheet; up to four looks along it keep the cloudlets sharp across it.
 - **Light.** Droplets have a strong forward lobe and no halo, so cloudlets shine near the sun. Three orders
   of scattering, each weaker, less forward and less shaded; the second and third grow with the cloudlet's
   own depth, so thin ones take the sky's blue and thick ones are white and shade themselves a little. The

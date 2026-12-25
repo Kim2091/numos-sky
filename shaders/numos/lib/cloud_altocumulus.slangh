@@ -30,6 +30,12 @@ static const float kAltocumulusDetailScale = 3.7f;
 static const vec2  kAltocumulusPatchRotation = vec2(0.809f, 0.588f);
 static const vec2  kAltocumulusSecondRotation = vec2(0.921f, 0.391f);
 static const vec2  kAltocumulusDetailRotation = vec2(0.485f, 0.875f);
+// And one more at the fine noise, smaller still: it tears the edges of cloudlets seen from close below, where
+// the map's own texels are several pixels wide.
+static const float kAltocumulusFrayScale = 11.0f;
+static const vec2  kAltocumulusFrayRotation = vec2(-0.610f, 0.792f);
+// A texel covers a long thin strip of the sheet toward the horizon. Up to this many looks along it.
+static const uint  kAltocumulusMaxLooks = 4u;
 // How far the patch tap's noise bends the lattice of the finer taps, in map spans (0.03 is one cloudlet).
 static const float kAltocumulusBend = 0.03f;
 // The share of the optical depth that is an even veil between the cloudlets of a patch.
@@ -60,7 +66,7 @@ float altocumulusLod(float footprintKm, float spanKm) {
 }
 
 // The sheet's optical depth at a point on it, as a share of its thickest cloudlets', from the map; `world`
-// is its world position in km, `footprintKm` what the caller's texel covers of the sheet. Four taps, one in
+// is its world position in km, `footprintKm` what the caller's texel covers of the sheet. Five taps, one in
 // the clear sky between the patches.
 float altocumulusColumnShare(vec2 world, float footprintKm, AtmosphereArgs args, Texture2D<float4> altocumulusMap,
                              SamplerState mapSampler) {
@@ -85,17 +91,37 @@ float altocumulusColumnShare(vec2 world, float footprintKm, AtmosphereArgs args,
                                                  altocumulusLod(footprintKm, spanKm / kAltocumulusSecondScale));
   const float detail = altocumulusMap.SampleLevel(mapSampler, cloudSheetRotate(uv, kAltocumulusDetailRotation) * kAltocumulusDetailScale,
                                                   altocumulusLod(footprintKm, spanKm / kAltocumulusDetailScale)).w;
+  const float fray = altocumulusMap.SampleLevel(mapSampler, cloudSheetRotate(uv, kAltocumulusFrayRotation) * kAltocumulusFrayScale,
+                                                altocumulusLod(footprintKm, spanKm / kAltocumulusFrayScale)).w;
   // Ripples in some places, loose cloudlets in the others.
   const float ripple = args.cloudAltocumulusRippleAmount * smoothstep(0.40f, 0.62f, second.w);
   const float lumps = lerp(first.x * 0.6f + second.x * 0.4f, first.y * 0.75f + second.x * 0.25f, ripple);
-  const float shape = lumps + (detail - 0.5f) * 0.45f + (second.w - 0.5f) * 0.30f;
-  // Toward a patch's rim only the thickest lumps are left, so it breaks into cloudlets that grow smaller.
+  const float shape = lumps + (detail - 0.5f) * 0.45f + (second.w - 0.5f) * 0.30f + (fray - 0.5f) * 0.45f;
+  // Toward a patch's rim only the thickest lumps are left, so it breaks into cloudlets that grow smaller. In
+  // its middle they stay apart too: a lower threshold runs them together into a smudge without edges.
   // Lumps finer than the footprint are averaged away in the map: a softer threshold keeps their mean.
-  const float lost = saturate(altocumulusLod(footprintKm, spanKm) * (1.0f / 6.0f) - 0.25f);
-  const float x = saturate((shape - (1.0f - 0.8f * moist) + 0.18f * lost) / (0.8f + 0.5f * lost));
+  const float lost = saturate(altocumulusLod(footprintKm, spanKm) * (1.0f / 6.0f));
+  const float x = saturate((shape - (1.0f - 0.64f * moist) + 0.36f * lost) / (0.46f + 0.9f * lost));
   const float cloudlets = x * sqrt(x) * (0.35f + 0.65f * moist);
   const float veil = moist * moist * (0.3f + 0.7f * broad.w) * (0.6f + 0.8f * detail);
   return lerp(cloudlets, veil, kAltocumulusVeil) * smoothstep(0.0f, 0.2f, moist);
+}
+
+// altocumulusColumnShare of a texel that covers `footprintKm` along `along` and `slantCos` times that across.
+// One look with the long side's mip would blur the short side as much, into streaks low in the sky.
+float altocumulusColumnShareStrip(vec2 world, vec2 along, float footprintKm, float slantCos, AtmosphereArgs args,
+                                  Texture2D<float4> altocumulusMap, SamplerState mapSampler) {
+  // No more looks than there are map texels to tell apart.
+  const float texelKm = args.cloudAltocumulusCellSizeKm * kAltocumulusCellsPerTile / kAltocumulusMapSize;
+  const float shortKm = max(footprintKm * slantCos, texelKm / kAltocumulusDetailScale);
+  const uint looks = uint(clamp(ceil(footprintKm / shortKm), 1.0f, float(kAltocumulusMaxLooks)));
+  const float stepKm = footprintKm / float(looks);
+  float sum = 0.0f;
+  for (uint i = 0u; i < looks; ++i) {
+    const float offsetKm = (float(i) + 0.5f) * stepKm - 0.5f * footprintKm;
+    sum += altocumulusColumnShare(world + along * offsetKm, max(stepKm, min(shortKm, footprintKm)), args, altocumulusMap, mapSampler);
+  }
+  return sum / float(looks);
 }
 
 // The share of the key light a cloudlet sends to a camera whose ray makes the angle of cosine `cosTheta`
@@ -136,8 +162,10 @@ vec4 altocumulusEvaluate(vec3 viewDirYUp, AtmosphereArgs args, float pixelAngle,
   if (!cloudSheetIntersect(viewDirYUp, args.cloudAltocumulusAltitude, pixelAngle, args, hit)) {
     return vec4(0.0f);
   }
+  const vec2 along = viewDirYUp.xz / max(length(viewDirYUp.xz), 1e-4f);
   const float column = args.cloudAltocumulusOpticalDepth
-                     * altocumulusColumnShare(args.cameraWorldPosYUpKm.xz + hit.position.xz, hit.footprintKm, args, altocumulusMap, mapSampler);
+                     * altocumulusColumnShareStrip(args.cameraWorldPosYUpKm.xz + hit.position.xz, along, hit.footprintKm,
+                                                   max(hit.slantCos, kCloudSheetMinSlantCos), args, altocumulusMap, mapSampler);
   const float opacity = 1.0f - exp(-column / max(hit.slantCos, kAltocumulusMinSlantCos));
   if (opacity <= 0.0f) {
     return vec4(0.0f);
