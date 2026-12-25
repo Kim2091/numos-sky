@@ -2049,9 +2049,17 @@ void Renderer::Impl::updateBakeDrift() {
     normalizeForVoxelGridKey(held, m_settings);
     normalizeForVoxelGridKey(last, m_settings);
     m_bakeSettingsChanged = !sameArgs(held, last);
+    // The far LUT sees the clouds through their shadow map only, which follows the wind and the camera every frame.
+    for (AtmosphereArgs* key : { &held, &last }) {
+      key->cloudWindOffset = vec2(0.0f, 0.0f);
+      key->cloudEvolutionOffsetX = key->cloudEvolutionOffsetY = 0.0f;
+      key->cameraWorldPosYUpKm = vec3(0.0f, 0.0f, 0.0f);
+    }
+    m_farLutSettingsChanged = !sameArgs(held, last);
   } else {
     m_bakeDriftSteps = 0.0f;
     m_bakeSettingsChanged = true;
+    m_farLutSettingsChanged = true;
   }
   m_bakeLastArgs = args;
   m_bakeLastArgsValid = true;
@@ -2733,7 +2741,7 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
     // one round of turns (bake_turns.h; for the camera's height the step the sky is recalculated at), so a sudden
     // change of sun or weather arrives everywhere at once.
     const uint32_t farInterval = static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveFarLutInterval, 1, 4));
-    const bool farMoved = bakeTurn(m_bakeDriftSteps, m_bakeSettingsChanged, float(farInterval), 1.0f) != BakeTurn::Part
+    const bool farMoved = bakeTurn(m_bakeDriftSteps, m_farLutSettingsChanged, float(farInterval), 1.0f) != BakeTurn::Part
       || m_cloudAnchorCutThisFrame || m_inputs.worldChanged
       || !(std::fabs(args.apCameraAltitudeKm - m_apFarAltitudeKm) * float(farInterval) <= 0.05f);
     const bool farWhole = farInterval == 1u || !m_apFarValid || m_inputs.cameraCut || args.apHistoryReset != 0u

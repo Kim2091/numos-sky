@@ -685,6 +685,7 @@ struct Renderer::Impl {
   bool     m_bakeLastArgsValid = false;
   float    m_bakeDriftSteps = 0.0f;
   bool     m_bakeSettingsChanged = true;
+  bool     m_farLutSettingsChanged = true;  // the same without the wind's and the camera's steps
   // After the dome started over, the frames for which it is still baked whole, so its noise averages out quickly.
   uint32_t m_cloudDomeSettleFrames = 0u;
   // The dome has no history to blend with this frame (camera cut, or never baked).

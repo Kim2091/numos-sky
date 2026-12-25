@@ -3078,7 +3078,8 @@ static void testBakeTurnsRenderer() {
     Settings s;
     s.hazeMode = 1;
     s.cloudCoverageMean = 0.5f;
-    s.cloudWindSpeed = 0.0f;
+    // The clouds start at a random place, so their own motion would pass a step of the dome's key at random.
+    s.cloudWindSpeed = s.cloudEvolutionSpeed = s.cloudBoilSpeed = 0.0f;
     s.cloudSecondaryLutDriftInterleave = on;
     s.aerialPerspectiveFarLutInterval = 4;
     uint32_t frame = 1u;
