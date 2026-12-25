@@ -85,7 +85,7 @@ namespace {
     args.cloudLayer2MapCenterX       = 0.0f;
     args.cloudLayer2MapCenterZ       = 0.0f;
     args.cloudLayer2MapValid         = 0.0f;
-    // The sky LUTs do not see the cirrus; only the dome, the screen composite and the sun's light read these.
+    // The sky LUTs do not see the cloud sheets; only the dome, the screen composite and the sun's light read these.
     args.cloudCirrusEnable           = 0u;
     args.cloudCirrusAltitude         = 0.0f;
     args.cloudCirrusCoverageMean     = 0.0f;
@@ -104,6 +104,22 @@ namespace {
     args.cloudCirrusShadowCenterX    = 0.0f;
     args.cloudCirrusShadowCenterZ    = 0.0f;
     args.cloudCirrusHaloStrength     = 0.0f;
+    args.cloudAltocumulusEnable        = 0u;
+    args.cloudAltocumulusAltitude      = 0.0f;
+    args.cloudAltocumulusCoverageMean  = 0.0f;
+    args.cloudAltocumulusOpticalDepth  = 0.0f;
+    args.cloudAltocumulusWindOffsetX   = 0.0f;
+    args.cloudAltocumulusWindOffsetZ   = 0.0f;
+    args.cloudAltocumulusRippleCos     = 0.0f;
+    args.cloudAltocumulusRippleSin     = 0.0f;
+    args.cloudAltocumulusCellSizeKm    = 0.0f;
+    args.cloudAltocumulusRippleAmount  = 0.0f;
+    args.cloudAltocumulusNoiseSeed     = 0.0f;
+    args.cloudAltocumulusSunMeanDepth  = 0.0f;
+    args.cloudAltocumulusShadowLive    = 0u;
+    args.cloudAltocumulusShadowHalfKm  = 0.0f;
+    args.cloudAltocumulusShadowCenterX = 0.0f;
+    args.cloudAltocumulusShadowCenterZ = 0.0f;
     args.cloudEvolutionOffsetX       = 0.0f;
     args.cloudEvolutionOffsetY       = 0.0f;
     // The detail drift follows the wind direction, so a preset that rotates the wind would
@@ -309,6 +325,11 @@ namespace {
   // cirrusEvaluate's own early-out (lib/cloud_cirrus.slangh): no cirrus, so the dome's clear texels are constant.
   bool cloudArgsNoCirrus(const AtmosphereArgs& args) {
     return args.cloudCirrusEnable == 0u || args.cloudCirrusCoverageMean <= 0.0f || args.cloudCirrusOpticalDepth <= 0.0f;
+  }
+
+  // altocumulusActive (lib/cloud_altocumulus.slangh), likewise.
+  bool cloudArgsNoAltocumulus(const AtmosphereArgs& args) {
+    return args.cloudAltocumulusEnable == 0u || args.cloudAltocumulusCoverageMean <= 0.0f || args.cloudAltocumulusOpticalDepth <= 0.0f;
   }
 
   // The sky LUT bakes read the clouds only through the analytical multiscattering fit's ground
@@ -1553,12 +1574,32 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.cloudCirrusSunMeanDepth = m_cloudCirrusShadow.meanDepth;
     args.cloudCirrusShadowLive   = m_cloudCirrusShadow.live ? 1u : 0u;
     args.cloudCirrusShadowHalfKm = kCloudCirrusShadowHalfKm;
-    args.cloudCirrusShadowDirX   = m_cloudCirrusShadow.dirX;
-    args.cloudCirrusShadowDirY   = m_cloudCirrusShadow.dirY;
-    args.cloudCirrusShadowDirZ   = m_cloudCirrusShadow.dirZ;
+    args.cloudCirrusShadowDirX   = m_cloudSheetShadowDir.x;
+    args.cloudCirrusShadowDirY   = m_cloudSheetShadowDir.y;
+    args.cloudCirrusShadowDirZ   = m_cloudSheetShadowDir.z;
     args.cloudCirrusShadowCenterX = m_cloudCirrusShadow.centerX;
     args.cloudCirrusShadowCenterZ = m_cloudCirrusShadow.centerZ;
     args.cloudCirrusHaloStrength = std::max(m_settings.cloudCirrusHaloStrength, 0.0f);
+  }
+
+  {
+    const float rippleAngle = m_settings.cloudAltocumulusRippleDirection * kDegreesToRadians;
+    args.cloudAltocumulusEnable        = m_settings.cloudAltocumulusEnable && m_settings.cloudEnabled ? 1u : 0u;
+    args.cloudAltocumulusAltitude      = std::max(m_settings.cloudAltocumulusBaseHeightMeters, 0.0f) * 0.001f;
+    args.cloudAltocumulusCoverageMean  = m_settings.cloudAltocumulusCoverageMean;
+    args.cloudAltocumulusOpticalDepth  = std::max(m_settings.cloudAltocumulusOpticalDepth, 0.0f);
+    args.cloudAltocumulusWindOffsetX   = m_cloudAdvectOffset.x * m_settings.cloudAltocumulusWindScale;
+    args.cloudAltocumulusWindOffsetZ   = m_cloudAdvectOffset.y * m_settings.cloudAltocumulusWindScale;
+    args.cloudAltocumulusRippleCos     = std::cos(rippleAngle);
+    args.cloudAltocumulusRippleSin     = -std::sin(rippleAngle);
+    args.cloudAltocumulusCellSizeKm    = std::max(m_settings.cloudAltocumulusCellSizeMeters, 20.0f) * 0.001f;
+    args.cloudAltocumulusRippleAmount  = std::clamp(m_settings.cloudAltocumulusRippleAmount, 0.0f, 1.0f);
+    args.cloudAltocumulusNoiseSeed     = m_settings.cloudAltocumulusNoiseSeed;
+    args.cloudAltocumulusSunMeanDepth  = m_cloudAltocumulusShadow.meanDepth;
+    args.cloudAltocumulusShadowLive    = m_cloudAltocumulusShadow.live ? 1u : 0u;
+    args.cloudAltocumulusShadowHalfKm  = kCloudAltocumulusShadowHalfKm;
+    args.cloudAltocumulusShadowCenterX = m_cloudAltocumulusShadow.centerX;
+    args.cloudAltocumulusShadowCenterZ = m_cloudAltocumulusShadow.centerZ;
   }
 
   args.cloudLightingLodThreshold = m_settings.cloudLightingLodThreshold;
@@ -1750,7 +1791,7 @@ void Renderer::Impl::createLutResources(PassRecorder& rec) {
 
   // Cloud shadow maps (lib/cloud_shadow_map.slangh): per slot, 256^2 rays x 32 depths of cumulative
   // optical depth (sun map: body, soft body; horizon map: body); one slot per cascade plus a spare,
-  // and a last layer for the cirrus's shadow.
+  // and a last layer for the cloud sheets' shadows.
   replaceTexture(rec, m_cloudShadowMap, createTexture(rec, "Atmosphere Cloud Shadow Map", TextureType::Tex3D,
     Format::RG16Float, kCloudShadowMapSize, kCloudShadowMapSize, kCloudShadowMapLayers, 1));
   replaceTexture(rec, m_cloudVerticalOd, createTexture(rec, "Atmosphere Cloud Vertical Optical Depth", TextureType::Tex3D,
@@ -1938,7 +1979,10 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   if (cloudsEnabled && m_settings.cloudCirrusEnable) {
     updateCloudCirrusMap(rec);
   }
-  updateCloudCirrusShadow(rec);
+  if (cloudsEnabled && m_settings.cloudAltocumulusEnable) {
+    updateCloudAltocumulusMap(rec);
+  }
+  updateCloudSheetShadows(rec);
 
   // Aerial perspective. Camera-fitted, so it runs every frame; after the cloud shadow map because
   // its cloud-shadow hook (apCloudSunTransmittance) reads it. The composite skips it under a host
@@ -4193,69 +4237,115 @@ void Renderer::Impl::updateCloudCirrusMap(PassRecorder& rec) {
   // Shader declares [numthreads(8, 8, 1)].
   rec.dispatch((kCloudCirrusMapSize + 7u) / 8u, (kCloudCirrusMapSize + 7u) / 8u, 1u);
 
-  // A linear tap at each destination texel's centre is the 2x2 box over the source level, and repeat
-  // addressing wraps the tiling map's edges into it.
-  const GpuHandle boxSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
-  rec.setPass(PassId::cloud_cirrus_map_mip);
-  for (uint32_t level = 1; level < kCloudCirrusMapMipLevels; ++level) {
-    rec.barrier();
-    rec.bindTexture(0, m_cloudCirrusMap, level - 1);
-    rec.bindSampler(1, boxSampler);
-    rec.bindTexture(2, m_cloudCirrusMap, level);
-    const uint32_t size = std::max(kCloudCirrusMapSize >> level, 1u);
-    rec.dispatch((size + 7u) / 8u, (size + 7u) / 8u, 1u);
-  }
-  rec.barrier();
+  bakeCloudSheetMips(rec, m_cloudCirrusMap, PassId::cloud_cirrus_map_mip);
   m_cloudCirrusMapBaked = true;
   m_cloudCirrusMapSeed = m_settings.cloudCirrusNoiseSeed;
 }
 
-// The sun beam through the cirrus (cloud_cirrus_shadow.comp, cirrusShadowMapSunOpticalDepth): the
-// sheet's mean, and with cloud shadows on, this frame's shadow in the cloud shadow map's last layer.
-void Renderer::Impl::updateCloudCirrusShadow(PassRecorder& rec) {
-  m_cloudCirrusShadow = CloudCirrusShadow {};
+// Altocumulus map (cloud_altocumulus_map.comp, lib/cloud_altocumulus.slangh), likewise; ~6 MB, made on first use.
+void Renderer::Impl::updateCloudAltocumulusMap(PassRecorder& rec) {
+  if (m_cloudAltocumulusMapBaked && m_cloudAltocumulusMapSeed == m_settings.cloudAltocumulusNoiseSeed) {
+    return;
+  }
+  if (!m_cloudAltocumulusMap.isValid()) {
+    replaceTexture(rec, m_cloudAltocumulusMap, createTexture(rec, "Atmosphere Cloud Altocumulus Map", TextureType::Tex2D,
+      Format::RGBA8Unorm, kCloudAltocumulusMapSize, kCloudAltocumulusMapSize, 1, kCloudAltocumulusMapMipLevels));
+  }
+  GpuZone zone(rec.gpu(), "Atmosphere Cloud Altocumulus Map Bake");
+  const AtmosphereArgs args = getAtmosphereArgs();
+  rec.bindConstants(0, &args, sizeof(AtmosphereArgs));
+  rec.bindTexture(1, m_cloudAltocumulusMap, 0);
+  rec.setPass(PassId::cloud_altocumulus_map);
+  // Shader declares [numthreads(8, 8, 1)].
+  rec.dispatch((kCloudAltocumulusMapSize + 7u) / 8u, (kCloudAltocumulusMapSize + 7u) / 8u, 1u);
+  bakeCloudSheetMips(rec, m_cloudAltocumulusMap, PassId::cloud_altocumulus_map_mip);
+  m_cloudAltocumulusMapBaked = true;
+  m_cloudAltocumulusMapSeed = m_settings.cloudAltocumulusNoiseSeed;
+}
+
+// A linear tap at each destination texel's centre is the 2x2 box over the source level, and repeat
+// addressing wraps the tiling map's edges into it.
+void Renderer::Impl::bakeCloudSheetMips(PassRecorder& rec, const Texture& map, PassId pass) {
+  const GpuHandle boxSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f);
+  rec.setPass(pass);
+  for (uint32_t level = 1; level < map.desc.mipLevels; ++level) {
+    rec.barrier();
+    rec.bindTexture(0, map, level - 1);
+    rec.bindSampler(1, boxSampler);
+    rec.bindTexture(2, map, level);
+    const uint32_t size = std::max(map.desc.width >> level, 1u);
+    rec.dispatch((size + 7u) / 8u, (size + 7u) / 8u, 1u);
+  }
+  rec.barrier();
+}
+
+// The sun beam through the cloud sheets (cloud_cirrus_shadow.comp, cloudSheetShadowMapSunOpticalDepth): each
+// sheet's mean, and with cloud shadows on, this frame's shadows in the cloud shadow map's last layer.
+void Renderer::Impl::updateCloudSheetShadows(PassRecorder& rec) {
+  m_cloudCirrusShadow = CloudSheetShadow {};
+  m_cloudAltocumulusShadow = CloudSheetShadow {};
+  m_cloudSheetShadowDir = Vector3(0.0f, 0.0f, 0.0f);
   const AtmosphereArgs key = getCloudArgs();
   const float length = std::sqrt(key.sunDirection.x * key.sunDirection.x + key.sunDirection.y * key.sunDirection.y
                                  + key.sunDirection.z * key.sunDirection.z);
   const float dirY = key.sunDirection.y / std::max(length, 1e-6f);
-  if (key.cloudCirrusEnable == 0u || !m_cloudCirrusMapBaked || dirY <= 0.0f
-      || key.cloudCirrusCoverageMean <= 0.0f || key.cloudCirrusOpticalDepth <= 0.0f) {
+  const bool cirrus = !cloudArgsNoCirrus(key) && m_cloudCirrusMapBaked;
+  const bool altocumulus = !cloudArgsNoAltocumulus(key) && m_cloudAltocumulusMapBaked;
+  if (dirY <= 0.0f || (!cirrus && !altocumulus)) {
     return;
   }
-  // Mean of the sheet's column over its map, against coverage (cirrusColumnShare). Measured from the
-  // bake: filaments fill about 10.7% of an open sheet, within 5% across seeds.
-  const float open = std::clamp((key.cloudCirrusCoverageMean - 0.2f) / 0.65f, 0.0f, 1.0f);
-  const float meanColumn = 0.107f * open * open * (3.0f - 2.0f * open);
-  // kCirrusBeamDepthScale and kCirrusMinSlantCos in lib/cloud_cirrus.slangh.
-  const float kCirrusBeamDepthScale = 1.0f - 0.75f * 0.75f;
-  m_cloudCirrusShadow.meanDepth = kCirrusBeamDepthScale * key.cloudCirrusOpticalDepth * meanColumn / std::max(dirY, 0.05f);
+  if (cirrus) {
+    // Mean of the sheet's column over its map, against coverage (cirrusColumnShare). Measured from the
+    // bake: filaments fill about 10.7% of an open sheet, within 5% across seeds.
+    const float open = std::clamp((key.cloudCirrusCoverageMean - 0.2f) / 0.65f, 0.0f, 1.0f);
+    const float meanColumn = 0.107f * open * open * (3.0f - 2.0f * open);
+    // kCirrusBeamDepthScale in lib/cloud_cirrus.slangh and kCloudSheetMinSlantCos in lib/cloud_sheet.slangh.
+    const float kCirrusBeamDepthScale = 1.0f - 0.75f * 0.75f;
+    m_cloudCirrusShadow.meanDepth = kCirrusBeamDepthScale * key.cloudCirrusOpticalDepth * meanColumn / std::max(dirY, 0.05f);
+  }
+  if (altocumulus) {
+    // Likewise (altocumulusColumnShare), within 8% across seeds and 10% across ripple amounts.
+    const float open = std::clamp((key.cloudAltocumulusCoverageMean - 0.15f) / 0.85f, 0.0f, 1.0f);
+    const float meanColumn = 0.25f * open * open * (3.0f - 2.0f * open);
+    // kAltocumulusBeamDepthScale and kAltocumulusMinSlantCos in lib/cloud_altocumulus.slangh.
+    const float kAltocumulusBeamDepthScale = 1.0f - 0.85f * 0.85f;
+    m_cloudAltocumulusShadow.meanDepth = kAltocumulusBeamDepthScale * key.cloudAltocumulusOpticalDepth * meanColumn / std::max(dirY, 0.3f);
+  }
   if (!m_settings.cloudVoxelShadowsEnable) {
     return;
   }
-  m_cloudCirrusShadow.dirX = key.sunDirection.x / length;
-  m_cloudCirrusShadow.dirY = dirY;
-  m_cloudCirrusShadow.dirZ = key.sunDirection.z / length;
-  // The window centres where the camera's sun ray meets the sheet, or the ground's from above it.
-  const float radius = key.planetRadius + key.cloudCirrusAltitude;
-  const float rho = std::min(key.planetRadius + key.cameraWorldPosYUpKm.y, radius - 0.1f);
-  const float along = rho * dirY;
-  const float toSheet = -along + std::sqrt(along * along + (radius - rho) * (radius + rho));
-  // Whole texels of the drifting sheet, so the shadow holds still on it as the camera moves.
-  const float texelKm = 2.0f * kCloudCirrusShadowHalfKm / float(kCloudShadowMapSize);
-  const auto onSheet = [&](float camera, float dir, float wind) {
-    return wind + std::round((camera + dir * toSheet - wind) / texelKm) * texelKm;
+  m_cloudSheetShadowDir = Vector3(key.sunDirection.x / length, dirY, key.sunDirection.z / length);
+  // A window centres where the camera's sun ray meets the sheet, or the ground's from above it.
+  const auto place = [&](CloudSheetShadow& shadow, float altitude, float halfKm, float windX, float windZ) {
+    const float radius = key.planetRadius + altitude;
+    const float rho = std::min(key.planetRadius + key.cameraWorldPosYUpKm.y, radius - 0.1f);
+    const float along = rho * dirY;
+    const float toSheet = -along + std::sqrt(along * along + (radius - rho) * (radius + rho));
+    // Whole texels of the drifting sheet, so the shadow holds still on it as the camera moves.
+    const float texelKm = 2.0f * halfKm / float(kCloudShadowMapSize);
+    const auto onSheet = [&](float camera, float dir, float wind) {
+      return wind + std::round((camera + dir * toSheet - wind) / texelKm) * texelKm;
+    };
+    shadow.centerX = onSheet(key.cameraWorldPosYUpKm.x, m_cloudSheetShadowDir.x, windX);
+    shadow.centerZ = onSheet(key.cameraWorldPosYUpKm.z, m_cloudSheetShadowDir.z, windZ);
+    shadow.live = true;
   };
-  m_cloudCirrusShadow.centerX = onSheet(key.cameraWorldPosYUpKm.x, m_cloudCirrusShadow.dirX, key.cloudCirrusWindOffsetX);
-  m_cloudCirrusShadow.centerZ = onSheet(key.cameraWorldPosYUpKm.z, m_cloudCirrusShadow.dirZ, key.cloudCirrusWindOffsetZ);
-  m_cloudCirrusShadow.live = true;
+  if (cirrus) {
+    place(m_cloudCirrusShadow, key.cloudCirrusAltitude, kCloudCirrusShadowHalfKm, key.cloudCirrusWindOffsetX, key.cloudCirrusWindOffsetZ);
+  }
+  if (altocumulus) {
+    place(m_cloudAltocumulusShadow, key.cloudAltocumulusAltitude, kCloudAltocumulusShadowHalfKm,
+          key.cloudAltocumulusWindOffsetX, key.cloudAltocumulusWindOffsetZ);
+  }
 
-  GpuZone zone(rec.gpu(), "Atmosphere Cloud Cirrus Shadow");
+  GpuZone zone(rec.gpu(), "Atmosphere Cloud Sheet Shadows");
   const AtmosphereArgs args = getCloudArgs();
   rec.barrier();
   rec.bindConstants(0, &args, sizeof(AtmosphereArgs));
   rec.bindTexture(1, m_cloudShadowMap);
   rec.bindSampler(2, sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::Repeat, SamplerDesc::kLodClampNone));
   rec.bindTexture(3, m_cloudCirrusMap);
+  rec.bindTexture(4, cloudAltocumulusMapOrStandIn());
   rec.setPass(PassId::cloud_cirrus_shadow);
   rec.dispatch((kCloudShadowMapSize + 7u) / 8u, (kCloudShadowMapSize + 7u) / 8u, 1u);
   rec.barrier();
@@ -5774,11 +5864,11 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
 
   AtmosphereArgs args = getCloudArgs();
 
-  // Clear-sky skip. With no cloud and no cirrus the bake writes the same constant to every texel of the rows it
+  // Clear-sky skip. With no cloud and no cloud sheet the bake writes the same constant to every texel of the rows it
   // covers (its clear path, no blend). Once every row phase (mod 4: the periods 1, 2 and 4 divide it) has been
   // written that way since the last other write, and the mip chain was built from that, the whole LUT holds what
   // another clear frame would write: nothing is dispatched.
-  const bool domeClear = cloudArgsClearSky(args) && cloudArgsNoCirrus(args);
+  const bool domeClear = cloudArgsClearSky(args) && cloudArgsNoCirrus(args) && cloudArgsNoAltocumulus(args);
   if (domeClear && m_cloudDomeClearFinal) {
     m_cloudDomeSkippedThisFrame = true;
     return;
@@ -5805,6 +5895,7 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
   rec.bindTexture(23, m_cloudLayer2Map);
   rec.bindTexture(24, m_cloudBeerMap);
   rec.bindTexture(30, m_cloudCirrusMap);
+  rec.bindTexture(31, cloudAltocumulusMapOrStandIn());
 
   rec.setPass(PassId::cloud_secondary_lut);
 
@@ -5837,15 +5928,16 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
 
 // Gaussian mip chain: each level from the previous one with the generate_mipmap pass (3x3
 // Gaussian), a linear/clamp sampler and 16x16 groups, with a barrier between levels.
-// The cirrus layered with the filtered cloud render, into its own texture: m_cloudRenderRT is next frame's
+// The cloud sheets layered with the filtered cloud render, into their own texture: m_cloudRenderRT is next frame's
 // history and may be what the host would composite, so it is never written. Off, none of this runs
 // and the host composites the cloud render itself.
 void Renderer::Impl::dispatchCloudCirrusComposite(PassRecorder& rec, GpuHandle linearViewZ) {
   m_cloudCirrusThisFrame = false;
-  if (!m_settings.cloudCirrusEnable || !m_cloudCirrusMapBaked) {
+  if (!(m_settings.cloudCirrusEnable && m_cloudCirrusMapBaked)
+      && !(m_settings.cloudAltocumulusEnable && m_cloudAltocumulusMapBaked)) {
     return;
   }
-  GpuZone zone(rec.gpu(), "Atmosphere Cloud Cirrus Composite");
+  GpuZone zone(rec.gpu(), "Atmosphere Cloud Sheet Composite");
   const uint32_t width = m_cloudRenderExtentWidth;
   const uint32_t height = m_cloudRenderExtentHeight;
   if (!m_cloudCirrusRT.isValid() || m_cloudCirrusRT.desc.width != width || m_cloudCirrusRT.desc.height != height) {
@@ -5869,6 +5961,7 @@ void Renderer::Impl::dispatchCloudCirrusComposite(PassRecorder& rec, GpuHandle l
   rec.bindTexture(9, m_cloudDepthRT);
   rec.bindTexture(10, m_cloudCirrusRT);
   rec.bindTexture(11, linearViewZ);
+  rec.bindTexture(12, cloudAltocumulusMapOrStandIn());
   const float missLinearViewZ = m_missLinearViewZ;
   rec.pushConstants(&missLinearViewZ, sizeof(missLinearViewZ));
   rec.dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);

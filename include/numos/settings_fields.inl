@@ -593,6 +593,24 @@ NUMOS_SETTING(uint32_t, cloudLayer2StepMax, 32, "rtx.atmosphere.cloudLayer2StepM
   "Deprecated and ignored: layer 2 uses the main deck's step limit (rtx.atmosphere.cloudViewSamplesMax). Save the config again to stop the notice.")
 NUMOS_SETTING(Vector3, cloudLayer2Color, Vector3(0.89f, 0.92f, 1.0f), "rtx.atmosphere.cloudLayer2Color", NUMOS_NO_MIN, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,
   "Deprecated: replaced by rtx.atmosphere.cloudLayer2Albedo. Layer 2 uses the main deck's Cloud Color with its own albedo. An existing value is migrated. Save the config again to stop the notice.")
+NUMOS_SETTING(bool, cloudAltocumulusEnable, false, "rtx.atmosphere.cloudAltocumulusEnable", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Draws altocumulus: thin broken clouds, patches of small soft cloudlets with clear sky between them, below the cirrus and above the other clouds. Like the cirrus it is a textured sheet rather than a marched volume, so it costs little. It casts a faint shadow and shows in reflections. Off, it costs nothing.")
+NUMOS_SETTING(float, cloudAltocumulusBaseHeightMeters, 5500.0f, "rtx.atmosphere.cloudAltocumulusBaseHeightMeters", 0.0f, NUMOS_NO_MAX, 0,
+  "The height of the sheet of thin broken clouds, in metres. Real ones form from about 2000 to 7000. Higher up the cloudlets look smaller.")
+NUMOS_SETTING(float, cloudAltocumulusCoverageMean, 0.5f, "rtx.atmosphere.cloudAltocumulusCoverageMean", 0.0f, 1.0f, 0,
+  "The share of the sky the patches of thin broken clouds take, from 0 to 1. The gaps between the cloudlets of a patch come on top. Toward the edge of a patch the cloudlets grow smaller and fewer.")
+NUMOS_SETTING(float, cloudAltocumulusOpticalDepth, 0.5f, "rtx.atmosphere.cloudAltocumulusOpticalDepth", 0.0f, 5.0f, 0,
+  "How opaque the thickest cloudlets are looking straight up. Around 0.3 is a faint veil of cloudlets the blue shows through, 1 is white, and above 2 they turn grey underneath.")
+NUMOS_SETTING(float, cloudAltocumulusCellSizeMeters, 400.0f, "rtx.atmosphere.cloudAltocumulusCellSizeMeters", 20.0f, NUMOS_NO_MAX, 0,
+  "The size of one cloudlet with the gap beside it, in metres. 200 gives the fine grains of cirrocumulus, 400 altocumulus, 1000 large loose lumps. Use one size for all weathers: while it changes, the whole pattern slides across the sky.")
+NUMOS_SETTING(float, cloudAltocumulusRippleAmount, 0.3f, "rtx.atmosphere.cloudAltocumulusRippleAmount", 0.0f, 1.0f, 0,
+  "How strongly the cloudlets line up in ripples, in the parts of the sky that have them. 0 leaves loose cloudlets everywhere.")
+NUMOS_SETTING(float, cloudAltocumulusRippleDirection, 60.0f, "rtx.atmosphere.cloudAltocumulusRippleDirection", 0.0f, 360.0f, 0,
+  "The compass direction the ripples follow one another in, in degrees. The rolls themselves lie across it.")
+NUMOS_SETTING(float, cloudAltocumulusWindScale, 1.5f, "rtx.atmosphere.cloudAltocumulusWindScale", 0.0f, NUMOS_NO_MAX, 0,
+  "How fast the thin broken clouds drift, as a multiple of Cloud Wind Speed and along Cloud Wind Direction.")
+NUMOS_SETTING(float, cloudAltocumulusNoiseSeed, 1.0f, "rtx.atmosphere.cloudAltocumulusNoiseSeed", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Picks a different pattern of thin broken clouds. Changing it bakes the pattern again, which takes a fraction of a millisecond.")
 NUMOS_SETTING(bool, cloudCirrusEnable, false, "rtx.atmosphere.cloudCirrusEnable", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Draws cirrus: thin, streaked ice cloud high above the other layers. It is a textured sheet rather than a marched volume, so it costs little, and from below it sits behind every other cloud. It lights up at sunset after the lower clouds have gone dark. It casts a faint shadow, stronger with a low sun, which Cloud Shadow Strength fades.")
 NUMOS_SETTING(float, cloudCirrusBaseHeightMeters, 9500.0f, "rtx.atmosphere.cloudCirrusBaseHeightMeters", 0.0f, NUMOS_NO_MAX, 0,

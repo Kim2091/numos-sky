@@ -1,0 +1,47 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// Copyright 2026 Veitaserum4
+// SPDX-License-Identifier: Apache-2.0
+
+// The noise of the cloud sheets' map bakes (cloud_cirrus_map.comp, cloud_altocumulus_map.comp). Every
+// lattice wraps at an integer period, so the maps tile exactly.
+#pragma once
+
+float cloudSheetHash(int2 cell, int2 period, uint seed) {
+  const int2 wrapped = ((cell % period) + period) % period;
+  uint h = uint(wrapped.x) * 73856093u ^ uint(wrapped.y) * 19349663u ^ seed * 83492791u;
+  h = (h ^ (h >> 16u)) * 0x45d9f3bu;
+  h = (h ^ (h >> 16u)) * 0x45d9f3bu;
+  return float(h ^ (h >> 16u)) / 4294967295.0f;
+}
+
+// Gradient noise over `period` cells across the unit square, in [0, 1]; tiles exactly. Value noise
+// would change every row at the same lattice lines, and the map's sharpening would draw those lines
+// as straight edges across the streaks.
+float cloudSheetGradient(int2 cell, vec2 offset, int2 period, uint seed) {
+  const float angle = cloudSheetHash(cell, period, seed) * 6.2831853f;
+  return dot(vec2(cos(angle), sin(angle)), offset);
+}
+
+float cloudSheetNoise(vec2 uv, int2 period, uint seed) {
+  const vec2 p = uv * vec2(period);
+  const vec2 base = floor(p);
+  const int2 cell = int2(base);
+  const vec2 r = p - base;
+  const vec2 f = r * r * r * (r * (r * 6.0f - 15.0f) + 10.0f);
+  const float bottom = lerp(cloudSheetGradient(cell, r, period, seed),
+                            cloudSheetGradient(cell + int2(1, 0), r - vec2(1.0f, 0.0f), period, seed), f.x);
+  const float top = lerp(cloudSheetGradient(cell + int2(0, 1), r - vec2(0.0f, 1.0f), period, seed),
+                         cloudSheetGradient(cell + int2(1, 1), r - vec2(1.0f, 1.0f), period, seed), f.x);
+  return saturate(0.5f + 0.7071f * lerp(bottom, top, f.y));
+}
+
+float cloudSheetFbm(vec2 uv, int2 period, uint octaves, uint seed) {
+  float sum = 0.0f, weight = 0.5f, total = 0.0f;
+  for (uint i = 0u; i < octaves; ++i) {
+    sum += weight * cloudSheetNoise(uv, period, seed + i);
+    total += weight;
+    weight *= 0.5f;
+    period *= 2;
+  }
+  return sum / total;
+}
