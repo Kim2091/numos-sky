@@ -298,6 +298,7 @@ struct Renderer::Impl {
     return m_cloudAltocumulusMap.isValid() ? m_cloudAltocumulusMap : m_cloudCirrusMap;
   }
   void dispatchCloudRender(PassRecorder& rec, GpuHandle linearViewZ);
+  void prepareCloudScreenTiles(PassRecorder& rec, bool cellSchedule, AtmosphereArgs& args);
   void dispatchCloudDenoise(PassRecorder& rec);
   // Scales this frame's effective settings by rtx.atmosphere.qualityLevel. High leaves them unchanged.
   void applyQualityLevel();
@@ -671,6 +672,12 @@ struct Renderer::Impl {
   Texture  m_cloudFreshAux;
   Texture  m_cloudFallbackTiles;  // R32Uint, one texel per 16x16 pixels (cloud_render binding 31)
   CloudFreshLayout m_cloudFreshLayout = CloudFreshLayout::Sixteenth;  // the layout ensureCloudFreshTextures made
+  // The tiles without cloud (cloudSkipUnseenTiles, cloud_screen_tiles.slangh): R32Uint, one texel per 16x16 pixels, the
+  // schedule and the frame its counts are of, and whether this frame's screen passes use them.
+  Texture  m_cloudScreenTiles;
+  CloudFreshLayout m_cloudScreenTilesLayout = CloudFreshLayout::Sixteenth;
+  uint32_t m_cloudScreenTilesFrame = 0u;
+  bool     m_cloudScreenTilesThisFrame = false;
   Texture  m_cloudDenoisedRT;  // cloudSpatialDenoise output; composited instead of m_cloudRenderRT
   bool     m_cloudDenoisedThisFrame = false;
   Texture  m_cloudCirrusRT;  // the cloud render with the cloud sheets behind it; composited when valid this frame

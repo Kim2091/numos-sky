@@ -17,9 +17,10 @@
 // Output RGBA16F, the cloud render's format (premultiplied radiance, view-ray transmittance).
 
 #include "numos/util/shader_types.h"
+#include "numos/lib/cloud_screen_tiles.slangh"
 
 // x: relative brightness scale (cloudSpatialDenoise, > 0), y: opacity scale, z: surface distance
-// tolerance (relative), w: unused.
+// tolerance (relative), w: 1 while cloudScreenTiles is in use.
 struct CloudDenoiseArgs {
   vec4 params;
 };
@@ -35,6 +36,10 @@ Texture2D<float4> cloudDepthInput;
 
 layout(binding = 3, rgba16f)
 RWTexture2D<float4> cloudDenoiseOutput;
+
+// The tiles without cloud (cloud_screen_tiles.slangh).
+layout(binding = 4)
+Texture2D<uint> cloudScreenTiles;
 
 static const float kCloudDenoiseNoSurfaceKm = 1e8f;  // depth.z at or beyond this = sky
 static const float kCloudDenoiseSpatialSigmaPx = 1.5f;
@@ -69,6 +74,12 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThread : SV_GroupThreadID) {
   const int2 tileOrigin = int2(groupId.xy) * DN_GROUP - 3;
   const uint lane = groupThread.y * DN_GROUP + groupThread.x;
   const int2 p = int2(groupId.xy) * DN_GROUP + int2(groupThread.xy);
+
+  // Every pixel the group reads has been empty for long enough that the output holds the same empty values already.
+  if (denoiseArgs.params.w > 0.0f
+      && cloudScreenTilesIdle(cloudScreenTiles, tileOrigin, tileOrigin + DN_TILE - 1, dim)) {
+    return;
+  }
 
   // Group-level early-out. A pixel is filtered only if some pixel of its 3x3 neighbourhood lost
   // history, so a group where no pixel of the group or its 1 px apron did copies its input, exactly

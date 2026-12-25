@@ -1,0 +1,33 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+// The screen tiles in which only surfaces in front of every cloud show (rtx.atmosphere.cloudSkipUnseenTiles,
+// docs/cloud-temporal-filter.md "Tiles without cloud"). cloud_render_tiles writes one value per tile of 16x16 pixels
+// before the cell march: the number of frames in a row in which that has been so, up to kCloudScreenTileIdle.
+#pragma once
+
+#include "numos/util/shader_types.h"
+
+static const uint kCloudScreenTilePixels = 16u;
+// From this count on, both copies of the clouds' ping-pong targets, and everything filtered from them, hold the
+// tile's empty values from the frames before, so a pass that would write them again leaves the tile alone.
+static const uint kCloudScreenTileIdle = 3u;
+// AtmosphereArgs::cloudScreenInterleave, set for the screen passes only: the tiles are in use, and the counts of the
+// frames before describe other targets or another schedule.
+static const uint kCloudScreenTilesBit = 0x40000000u;
+static const uint kCloudScreenTilesRestartBit = 0x80000000u;
+
+// Whether every tile under the pixels [first, last] is idle. The pixels may lie outside the image.
+bool cloudScreenTilesIdle(Texture2D<uint> tiles, int2 first, int2 last, uint2 imageSize) {
+  const int2 maxPixel = int2(imageSize) - 1;
+  const int2 tile0 = clamp(first, int2(0), maxPixel) / int(kCloudScreenTilePixels);
+  const int2 tile1 = clamp(last, int2(0), maxPixel) / int(kCloudScreenTilePixels);
+  for (int y = tile0.y; y <= tile1.y; ++y) {
+    for (int x = tile0.x; x <= tile1.x; ++x) {
+      if (tiles.Load(int3(x, y, 0)) < kCloudScreenTileIdle) {
+        return false;
+      }
+    }
+  }
+  return true;
+}

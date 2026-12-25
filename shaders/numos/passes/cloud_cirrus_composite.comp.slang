@@ -13,6 +13,7 @@
 #include "numos/util/shader_types.h"
 #include "numos/lib/atmosphere_args.h"
 #include "numos/util/camera.slangh"
+#include "numos/lib/cloud_screen_tiles.slangh"
 
 layout(binding = 0)
 ConstantBuffer<AtmosphereArgs> atmosphereArgs;
@@ -53,6 +54,10 @@ Texture2D<float> linearViewZ;
 layout(binding = 12)
 Texture2D<float4> altocumulusMap;
 
+// The tiles without cloud, in use while kCloudScreenTilesBit is set (cloud_screen_tiles.slangh).
+layout(binding = 13)
+Texture2D<uint> cloudScreenTiles;
+
 struct CirrusCompositePush {
   float missLinearViewZ;  // FrameInputs: texels at or beyond this are sky
 };
@@ -79,6 +84,13 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   uint2 size;
   cloudOutput.GetDimensions(size.x, size.y);
   if (any(pixel >= size)) {
+    return;
+  }
+  // Below the sheets only surfaces show here, and no cloud within the denoise's reach (cloud_denoise reads 3 pixels
+  // around its groups of 8x8): the output holds the same empty values already.
+  const int2 group = int2(pixel / 8u) * 8;
+  if ((atmosphereArgs.cloudScreenInterleave & kCloudScreenTilesBit) != 0u
+      && cloudScreenTilesIdle(cloudScreenTiles, group - 3, group + 10, size)) {
     return;
   }
   const vec4 cloud = cloudInput.Load(int3(pixel, 0));
