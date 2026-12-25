@@ -11,6 +11,7 @@
 #include "celestial.h"
 #include "cloud_shadow_schedule.h"
 #include "night_gain.h"
+#include "numos/detail/layout_checks.h"
 
 #include <algorithm>
 #include <chrono>
@@ -180,6 +181,13 @@ namespace {
     // LUTs, and reset the cloud interleave, on every frame.
     std::memset(&args.apHazeMode, 0,
                 offsetof(AtmosphereArgs, hazeSealed) + sizeof(args.hazeSealed) - offsetof(AtmosphereArgs, apHazeMode));
+  }
+
+  // Compares the members only: the struct's size is rounded up to its alignment, and the bytes past the last member
+  // hold whatever the stack held. Compared too, they re-baked the sky LUTs every frame and dropped the sky fog LUT,
+  // depending on the compiler.
+  bool sameArgs(const AtmosphereArgs& a, const AtmosphereArgs& b) {
+    return std::memcmp(&a, &b, detail::kAtmosphereArgsBytes) == 0;
   }
 
   float quantizeDirComponent(float v, float stepRad) {
@@ -1677,7 +1685,7 @@ bool Renderer::Impl::needsLutRecompute() const {
   // only fires when a real sky parameter changed.
   AtmosphereArgs currentArgs = getAtmosphereArgs();
   normalizeForSkyLutCache(currentArgs);
-  return memcmp(&currentArgs, &m_cachedArgs, sizeof(AtmosphereArgs)) != 0;
+  return !sameArgs(currentArgs, m_cachedArgs);
 }
 
 bool Renderer::Impl::needsCloudPlacementRebake() const {
@@ -1893,9 +1901,9 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     quantizeMediumForSkyKeys(skyViewKey);
 
     const bool tmsDirty = m_lutsNeedRecompute
-        || memcmp(&tmsKey, &m_cachedTransmittanceMsKey, sizeof(AtmosphereArgs)) != 0;
+        || !sameArgs(tmsKey, m_cachedTransmittanceMsKey);
     const bool skyViewDirty = tmsDirty
-        || memcmp(&skyViewKey, &m_cachedSkyViewKey, sizeof(AtmosphereArgs)) != 0;
+        || !sameArgs(skyViewKey, m_cachedSkyViewKey);
 
     if (tmsDirty) {
       dispatchTransmittanceLut(rec);
@@ -1954,7 +1962,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   {
     AtmosphereArgs voxelKey = getAtmosphereArgs();
     normalizeForVoxelGridKey(voxelKey, m_settings);
-    voxelKeyChanged = memcmp(&voxelKey, &m_cachedVoxelGridKey, sizeof(AtmosphereArgs)) != 0;
+    voxelKeyChanged = !sameArgs(voxelKey, m_cachedVoxelGridKey);
     if (voxelKeyChanged) {
       m_cachedVoxelGridKey = voxelKey;
     }
@@ -6221,7 +6229,7 @@ void Renderer::Impl::publishOutputs() {
     // out of the comparison (it would drop the LUT on every first frame otherwise).
     AtmosphereArgs now = getAtmosphereArgs();
     now.cloudScreenInterleave = m_hazeSkyFogLutArgs.cloudScreenInterleave;
-    if (std::memcmp(&now, &m_hazeSkyFogLutArgs, sizeof(AtmosphereArgs)) != 0) {
+    if (!sameArgs(now, m_hazeSkyFogLutArgs)) {
       skyFogLut = false;
       if (!m_hazeSkyFogLutMismatchLogged) {
         m_hazeSkyFogLutMismatchLogged = true;

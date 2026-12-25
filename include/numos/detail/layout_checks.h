@@ -291,6 +291,7 @@ static_assert(offsetof(AtmosphereArgs, cloudAltocumulusShadowHalfKm) == 1808, "A
 static_assert(offsetof(AtmosphereArgs, cloudAltocumulusShadowCenterX) == 1812, "AtmosphereArgs::cloudAltocumulusShadowCenterX offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, cloudAltocumulusShadowCenterZ) == 1816, "AtmosphereArgs::cloudAltocumulusShadowCenterZ offset differs from the shader");
 static_assert(sizeof(AtmosphereArgs) >= 1820, "AtmosphereArgs is smaller than the shader layout");
+inline constexpr size_t kAtmosphereArgsBytes = 1820;
 
 // MoonParams: 12 members, 96 bytes in the shader layout
 static_assert(offsetof(MoonParams, direction) == 0, "MoonParams::direction offset differs from the shader");

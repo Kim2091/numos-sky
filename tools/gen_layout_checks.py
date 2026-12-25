@@ -108,6 +108,9 @@ def generate(spirv_dir):
             member = m.members[t][idx]
             out.append(f'static_assert(offsetof({name}, {member}) == {m.offsets[t][idx]}, "{name}::{member} offset differs from the shader");')
         out.append(f'static_assert(sizeof({name}) >= {m.size(t)}, "{name} is smaller than the shader layout");')
+        if name == 'AtmosphereArgs':
+            # The renderer compares args by their bytes. Past the last member the struct has padding no one writes.
+            out.append(f'inline constexpr size_t k{name}Bytes = {m.size(t)};')
         out.append('')
     out.append('} // namespace numos::detail')
     out.append('')
