@@ -853,9 +853,11 @@ static void testHazeSunLobe() {
 }
 
 // One v3 haze frame on `gpu` with a scene TLAS (Scene Shadows default on), 64x32, a still camera.
+// With `worldOrigin` the host renders around it, and `position` is relative to it.
 static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, uint32_t frame, uint32_t width = 64,
-                         uint32_t height = 32, bool cut = false) {
-  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+                         uint32_t height = 32, bool cut = false, const Vector3& position = Vector3(0.0f, 2.0f, 0.0f),
+                         const Vector3* worldOrigin = nullptr) {
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  position.x, position.y, position.z, 1 };
   const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
   FrameInputs in;
   in.frameIndex = frame;
@@ -863,7 +865,7 @@ static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, 
   in.cameraCut = frame == 1;
   in.lastCameraCutFrame = 1;
   in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, width, height, 0.1f, false);
-  in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+  in.cameraPosition = position;
   in.cameraPositionGame = in.cameraPosition;
   in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
   std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
@@ -873,8 +875,68 @@ static void runHazeFrame(LifetimeGpu& gpu, Renderer& renderer, GpuHandle depth, 
   in.renderHeight = height;
   in.opaqueTlas = 999;
   in.cameraCut = in.cameraCut || cut;
+  if (worldOrigin != nullptr) {
+    in.hasWorldOrigin = true;
+    in.worldOrigin = *worldOrigin;
+  }
   renderer.beginFrame(gpu, in);
   renderer.dispatchPostDepth(gpu, depth, 1e9f);
+}
+
+// A move of the host's world origin leaves the sun shadow map where it is in the world. Two renderers take the same
+// walk, one with a fixed origin and one whose origin moves during a build, on a build's first frame, and twice in a row.
+static void testHazeSunMapOriginMove() {
+  constexpr uint32_t kFrames = 40;
+  const auto originAt = [](uint32_t frame) {
+    Vector3 origin(0.0f, 0.0f, 0.0f);
+    if (frame >= 13) { origin = Vector3(4096.0f, 0.0f, 0.0f); }
+    if (frame >= 25) { origin = Vector3(4096.0f, 0.0f, 8192.0f); }
+    if (frame >= 30) { origin = Vector3(8192.0f, 0.0f, 8192.0f); }
+    if (frame >= 31) { origin = Vector3(8192.0f, 4096.0f, 4096.0f); }
+    return origin;
+  };
+  std::vector<HazeSunMapArgs> built[2];
+  std::vector<HazeSunMapArgs> read[2];
+  for (int moving = 0; moving <= 1; ++moving) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.hazeSunShadowMap = 1;
+    s.hazeSunShadowMapFrames = 8;
+    renderer.setSettings(s);
+    for (uint32_t f = 1; f <= kFrames; ++f) {
+      const Vector3 origin = moving ? originAt(f) : Vector3(0.0f, 0.0f, 0.0f);
+      const Vector3 world(4000.0f + 0.25f * float(f), 2.0f, 4000.0f + 0.5f * float(f));
+      runHazeFrame(gpu, renderer, depth, f, 64, 32, false, world - origin, &origin);
+    }
+    built[moving] = gpu.bound<HazeSunMapArgs>(PassId::haze_v3_sun_map, HAZE_SUN_MAP_ARGS);
+    read[moving] = gpu.bound<HazeSunMapArgs>(PassId::aerial_perspective_froxel_lighting_traced_sunmap,
+                                             AP_LIGHTING_SUN_MAP_ARGS);
+    renderer.releaseGpuResources(gpu);
+  }
+  CHECK(built[0].size() == kFrames && built[1].size() == kFrames);
+  CHECK(read[0].size() == kFrames - 7u && read[1].size() == read[0].size());
+  const auto same = [&](const HazeSunMapArgs& a, const HazeSunMapArgs& b, uint32_t frame) {
+    const Vector3 origin = originAt(frame);
+    const float texel = a.cascade[0].z;
+    bool ok = std::fabs(a.anchor.x - (b.anchor.x + origin.x)) < 2e-3f && std::fabs(a.anchor.y - (b.anchor.y + origin.y)) < 2e-3f
+           && std::fabs(a.anchor.z - (b.anchor.z + origin.z)) < 2e-3f;
+    ok = ok && std::fabs(a.planeOffset - b.planeOffset) < 1e-3f * a.planeOffset
+            && std::fabs(a.depthRange - b.depthRange) < 1e-3f * a.depthRange;
+    for (uint32_t c = 0; c < 4u; ++c) {
+      ok = ok && std::fabs(a.cascade[c].x - b.cascade[c].x) < 0.05f * texel
+              && std::fabs(a.cascade[c].y - b.cascade[c].y) < 0.05f * texel;
+    }
+    return ok;
+  };
+  for (uint32_t i = 0; i < kFrames; ++i) {
+    CHECK(same(built[0][i], built[1][i], i + 1u));
+  }
+  for (uint32_t i = 0; i < read[0].size(); ++i) {
+    CHECK(same(read[0][i], read[1][i], i + 8u));
+  }
 }
 
 // The haze sun shadow map (WP4 4a, hazeSunShadowMap). Mode 1 builds it over hazeSunShadowMapFrames frames, one
@@ -2088,6 +2150,143 @@ static void testCloudShadowSchedule() {
   }
   CHECK(nextCloudShadowLevel(fresh, kLevels, 1.0f, kRebake, kMaxLag) == -1);
   CHECK(nextCloudShadowLevel(fresh, kLevels, 1.0f, 0.0f, kMaxLag) == 0);
+}
+
+// A host that renders around a moving world origin: a point of the world keeps its place in the rolling fog.
+static void testHazeRollOrigin() {
+  const double period = double(HAZE_ROLL_PERIOD_CELLS);
+  CHECK(hazeRollOriginCells(1.0, 0.0) == 0.0);
+  for (double cells : kHazeRollOctaveCells) {
+    CHECK(cells * kHazeRollBankFeatures == std::floor(cells * kHazeRollBankFeatures));  // whole periods per wrap
+  }
+
+  // A world point as the shader sees it from several origins. The unit is a centimeter, Z is up.
+  const double featureMeters = 6.0, featureKm = 0.001 * featureMeters;
+  const double point[3] = { -123456.0, 98765.0, 4321.0 };
+  const float origins[][3] = {
+    { 0.0f, 0.0f, 0.0f }, { -122880.0f, 98304.0f, 4096.0f }, { -126976.0f, 98304.0f, 0.0f }, { 4096000.0f, -4096000.0f, -8192.0f }
+  };
+  Settings s;
+  s.hazeMode = 1;
+  s.hazeRollTurbulence = 1.0f;
+  s.hazeRollWindSpeed = 0.0f;
+  s.hazeRollFeatureMeters = float(featureMeters);
+  for (bool flip : { false, true }) {
+    LifetimeGpu gpu;
+    Renderer renderer;
+    s.flipUpAxis = flip;
+    renderer.setSettings(s);
+    double worst = 0.0;
+    bool inRange = true;
+    double kmPerUnit = 0.0;
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+    for (uint32_t frame = 1; frame <= 4; ++frame) {
+      const float* origin = origins[frame - 1];
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 0.016f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraForward = Vector3(0.0f, 1.0f, 0.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.zUp = true;
+      in.hostUnitsPerMeter = 100.0f;
+      in.hasWorldOrigin = frame != 1;
+      in.worldOrigin = Vector3(origin[0], origin[1], origin[2]);
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      renderer.beginFrame(gpu, in);
+      const AtmosphereArgs& a = renderer.outputs().args;
+      kmPerUnit = 1.0 / a.apWorldUnitsPerKm;
+      const float sent[3] = { a.hazeRollOriginX, a.hazeRollOriginY, a.hazeRollOriginZ };
+      const int axisOf[3] = { 0, 2, 1 };
+      for (int axis = 0; axis < 3; ++axis) {
+        inRange = inRange && sent[axis] >= 0.0f && sent[axis] <= float(kHazeRollBankFeatures * period);
+        const double sign = axis == 1 && flip ? -1.0 : 1.0;
+        const double relative = sign * (point[axisOf[axis]] - double(origin[axisOf[axis]])) * kmPerUnit / featureKm;
+        const double absolute = sign * point[axisOf[axis]] * kmPerUnit / featureKm;
+        for (double cells : kHazeRollOctaveCells) {
+          const double d = cells * (relative + double(sent[axis]) - absolute);
+          worst = std::max(worst, std::fabs(d - period * std::round(d / period)));
+        }
+      }
+    }
+    CHECK(inRange && kmPerUnit > 0.0);
+    if (worst > 2e-3) {
+      std::printf("FAILED haze roll origin: octave position off by %g cells\n", worst);
+    }
+    CHECK(worst <= 2e-3);
+  }
+}
+
+// The automatic feature size follows the visibility: the pattern stays still at the camera while the weather changes,
+// also far from the world's zero point and when the origin moves meanwhile.
+static void testHazeRollHold() {
+  const double period = double(HAZE_ROLL_PERIOD_CELLS) * kHazeRollBankFeatures;
+  double hold[3] = { 0.0, 0.0, 0.0 };
+  const double distant[3] = { 1.0e6, 0.0, -2.0e6 };
+  hazeRollHold(hold, distant, 0.0, 100.0);    // the first frame
+  hazeRollHold(hold, distant, 100.0, 100.0);  // no change
+  CHECK(hold[0] == 0.0 && hold[1] == 0.0 && hold[2] == 0.0);
+
+  Settings s;
+  s.hazeMode = 1;
+  s.hazeRollTurbulence = 1.0f;
+  s.hazeRollWindSpeed = 0.0f;
+  s.hazeRollFeatureMeters = 0.0f;
+  for (bool flip : { false, true }) {
+    s.flipUpAxis = flip;
+    LifetimeGpu gpu;
+    Renderer renderer;
+    const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+    const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+    const double camera[3] = { 1003456.0, -902345.0, 12345.0 };  // 13 km from the zero point, in centimeters, Z up
+    double last[3] = {}, worst = 0.0, firstFeatureKm = 0.0, lastFeatureKm = 0.0;
+    for (uint32_t frame = 1; frame <= 40; ++frame) {
+      s.fogVisibilityMeters = 900.0f - 20.0f * float(frame);
+      renderer.setSettings(s);
+      const float origin[3] = { frame < 20 ? 999424.0f : 1003520.0f, -901120.0f, 12288.0f };
+      FrameInputs in;
+      in.frameIndex = frame;
+      in.deltaSeconds = 0.016f;
+      in.cameraCut = frame == 1;
+      in.lastCameraCutFrame = 1;
+      in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+      in.cameraPosition = Vector3(float(camera[0] - origin[0]), float(camera[1] - origin[1]), float(camera[2] - origin[2]));
+      in.cameraPositionGame = in.cameraPosition;
+      in.cameraForward = Vector3(0.0f, 1.0f, 0.0f);
+      std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+      std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+      in.zUp = true;
+      in.hostUnitsPerMeter = 100.0f;
+      in.hasWorldOrigin = true;
+      in.worldOrigin = Vector3(origin[0], origin[1], origin[2]);
+      in.renderWidth = 64;
+      in.renderHeight = 32;
+      renderer.beginFrame(gpu, in);
+      const AtmosphereArgs& a = renderer.outputs().args;
+      const double unitsPerFeature = double(a.apWorldUnitsPerKm) * a.hazeRollFeatureKm;
+      const double cells[3] = {
+        in.cameraPosition.x / unitsPerFeature + a.hazeRollOriginX,
+        (flip ? -in.cameraPosition.z : in.cameraPosition.z) / unitsPerFeature + a.hazeRollOriginY,
+        in.cameraPosition.y / unitsPerFeature + a.hazeRollOriginZ
+      };
+      for (int axis = 0; axis < 3; ++axis) {
+        const double d = cells[axis] - last[axis];
+        worst = frame == 1 ? 0.0 : std::max(worst, std::fabs(d - period * std::round(d / period)));
+        last[axis] = cells[axis];
+      }
+      (frame == 1 ? firstFeatureKm : lastFeatureKm) = a.hazeRollFeatureKm;
+    }
+    CHECK(lastFeatureKm < 0.5 * firstFeatureKm);  // the weather did resize the pattern
+    if (worst > 2e-3) {
+      std::printf("FAILED haze roll hold: the pattern moved %g features at the camera in one frame\n", worst);
+    }
+    CHECK(worst <= 2e-3);
+  }
 }
 
 static void testHazeRollWind() {
@@ -4064,6 +4263,7 @@ int main(int argc, char** argv) {
   testHazeSkyCells();
   testHazeSkyCellFilter();
   testHazeSunMap();
+  testHazeSunMapOriginMove();
   testHazeFogLightTable();
   testHazeCloudFogShortcut();
   testHazeSkyFogLut();
@@ -4080,6 +4280,8 @@ int main(int argc, char** argv) {
   testHazeInteriorDimLamps();
   testCloudShadowSchedule();
   testHazeRollWind();
+  testHazeRollOrigin();
+  testHazeRollHold();
   testSkyLutsStayCached();
   testWorldScaleInvariance();
   testGroundField();

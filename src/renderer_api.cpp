@@ -73,6 +73,7 @@ void Renderer::Impl::beginFrame(IGpu& gpu, const FrameInputs& inputs) {
   applyQualityLevel();
   settleCloudStart();
   advanceHazeRolling(inputs.deltaSeconds);
+  holdHazeRolling();
   PassRecorder rec(gpu);
   updateFrame(rec, inputs.deltaSeconds);
   publishOutputs();

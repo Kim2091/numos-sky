@@ -1037,6 +1037,16 @@ float Renderer::Impl::hazeWorldUnitsPerKm() const {
 
 namespace {
   Vector3 fhGrazingTransmittance(const AtmosphereArgs& a, float tangentHeightKm);
+
+  // worldToAtmosphereYUp of atmosphere_common.slangh in double precision, for the rolling fog's positions.
+  void hazeRollAxes(const Vector3& v, bool isZUp, bool flipUpAxis, double out[3]) {
+    out[0] = v.x;
+    out[1] = isZUp ? v.z : v.y;
+    out[2] = isZUp ? v.y : v.z;
+    if (flipUpAxis) {
+      out[1] = -out[1];
+    }
+  }
 }
 
 AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
@@ -1522,6 +1532,18 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.hazeRollOffsetX = static_cast<float>(m_hazeRollOffsetCells[0]);
     args.hazeRollOffsetY = static_cast<float>(m_hazeRollOffsetCells[1]);
     args.hazeRollOffsetZ = static_cast<float>(m_hazeRollOffsetCells[2]);
+    {
+      double origin[3] = { 0.0, 0.0, 0.0 };
+      if (m_inputs.hasWorldOrigin) {
+        hazeRollAxes(m_inputs.worldOrigin, args.isZUp != 0u, args.flipUpAxis != 0u, origin);
+      }
+      const double kmPerUnit = 1.0 / std::max(double(args.apWorldUnitsPerKm), 1e-6);
+      float* const cells[3] = { &args.hazeRollOriginX, &args.hazeRollOriginY, &args.hazeRollOriginZ };
+      for (int axis = 0; axis < 3; ++axis) {
+        *cells[axis] = static_cast<float>(hazeRollWrapFeatures(
+          hazeRollOriginCells(origin[axis] * kmPerUnit, args.hazeRollFeatureKm) + m_hazeRollHoldFeatures[axis]));
+      }
+    }
     if (args.hazeInterior != 0u) {
       args.hazeRollTurbulence = args.hazeRollPatchiness = 0.0f;
     }
@@ -2447,6 +2469,23 @@ void Renderer::Impl::advanceHazeRolling(float dt) {
   const float degrees = m_settings.hazeRollFollowCloudWind ? m_settings.cloudWindDirection : m_settings.hazeRollWindDirection;
   hazeRollAdvance(m_hazeRollOffsetCells, std::max(m_settings.hazeRollWindSpeed, 0.0f), degrees * kDegreesToRadians,
                   double(hazeRollFeatureKm()) * 1000.0, dt);
+}
+
+// The automatic feature size follows the fog's visibility, so every weather change resizes the pattern. It grows and
+// shrinks around the camera (hazeRollHold).
+void Renderer::Impl::holdHazeRolling() {
+  const double featureUnits = double(hazeRollFeatureKm()) * std::max(double(hazeWorldUnitsPerKm()), 1e-6);
+  double camera[3];
+  hazeRollAxes(m_inputs.cameraPosition, m_inputs.zUp, m_settings.flipUpAxis, camera);
+  if (m_inputs.hasWorldOrigin) {
+    double origin[3];
+    hazeRollAxes(m_inputs.worldOrigin, m_inputs.zUp, m_settings.flipUpAxis, origin);
+    for (int axis = 0; axis < 3; ++axis) {
+      camera[axis] += origin[axis];
+    }
+  }
+  hazeRollHold(m_hazeRollHoldFeatures, camera, m_hazeRollFeatureUnits, featureUnits);
+  m_hazeRollFeatureUnits = featureUnits;
 }
 
 // Local fog volumes for the v3 haze: the host's (FrameInputs::fogVolumes) and the test volume, the
@@ -3442,6 +3481,14 @@ bool Renderer::Impl::dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs&
   const bool flip = args.flipUpAxis != 0u;
   const Vector3 sunYUp = normalize(Vector3(args.sunDirection.x, args.sunDirection.y, args.sunDirection.z));
   const Vector3 cam = m_apCameraPosition;
+  // The positions kept from earlier frames follow a move of the host's world origin.
+  const Vector3 origin = m_inputs.hasWorldOrigin ? m_inputs.worldOrigin : Vector3(0.0f, 0.0f, 0.0f);
+  const Vector3 originShift = m_hazeSunMapOrigin - origin;
+  m_hazeSunMapOrigin = origin;
+  m_hazeSunMapLastCamera = m_hazeSunMapLastCamera + originShift;
+  for (HazeSunMapArgs& map : m_hazeSunMapArgs) {
+    map.anchor = toShaderVec3(fromShaderVec3(map.anchor) + originShift);
+  }
   const bool gap = m_inputs.cameraCut || m_hazeSunMapLastFrame + 1u != m_apNearFrame || args.apHistoryReset != 0u;
   const Vector3 velocity = gap ? Vector3(0.0f, 0.0f, 0.0f) : cam - m_hazeSunMapLastCamera;
   m_hazeSunMapLastCamera = cam;
@@ -3504,10 +3551,15 @@ bool Renderer::Impl::dispatchHazeSunMap(PassRecorder& rec, const AtmosphereArgs&
     b.resolution = float(n);
     b.anchor = toShaderVec3(cam);
     b.cascadeCount = float(kHazeSunMapCascades);
-    const double anchorU = double(cam.x) * u.x + double(cam.y) * u.y + double(cam.z) * u.z;
-    const double anchorV = double(cam.x) * v.x + double(cam.y) * v.y + double(cam.z) * v.z;
-    const double targetU = double(target.x) * u.x + double(target.y) * u.y + double(target.z) * u.z;
-    const double targetV = double(target.x) * v.x + double(target.y) * v.y + double(target.z) * v.z;
+    // Along the plane's axes from the world's zero point, so that the texel lines stay when the origin moves.
+    const auto along = [&origin](const Vector3& position, const Vector3& direction) {
+      return (double(position.x) + origin.x) * direction.x + (double(position.y) + origin.y) * direction.y
+           + (double(position.z) + origin.z) * direction.z;
+    };
+    const double anchorU = along(cam, u);
+    const double anchorV = along(cam, v);
+    const double targetU = along(target, u);
+    const double targetV = along(target, v);
     for (uint32_t c = 0; c < kHazeSunMapCascades; ++c) {
       const double radius = double(kHazeSunMapRadius[c]) * reach + (c + 1u == kHazeSunMapCascades ? travel : 0.0f);
       const double texel = 2.0 * radius / double(n);

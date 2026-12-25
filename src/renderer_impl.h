@@ -233,6 +233,7 @@ struct Renderer::Impl {
   void buildAerialPerspectiveLights(PassRecorder& rec);
   void buildHazeVolumes(PassRecorder& rec);
   void advanceHazeRolling(float dt);
+  void holdHazeRolling();
   float hazeRollFeatureKm() const;
   void dispatchAerialPerspective(PassRecorder& rec);
   void dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle linearViewZ, float missLinearViewZ);
@@ -457,6 +458,7 @@ struct Renderer::Impl {
   uint32_t m_hazeSunMapFrames = 0u;          // frames per build (gx x gy) of the map being built
   uint32_t m_hazeSunMapLastFrame = UINT32_MAX - 1u;
   Vector3  m_hazeSunMapLastCamera {};        // camera position of the last map frame (velocity)
+  Vector3  m_hazeSunMapOrigin {};            // the host's world origin the anchors and the last camera are relative to
   uint32_t m_hazeSunMapBuilds = 0u;          // completed builds (tests, logs)
   // Compare mode's counters (HAZE_SUN_MAP_STATS_COUNT uints) and their readback ring.
   Buffer   m_hazeSunMapStats;
@@ -532,6 +534,10 @@ struct Renderer::Impl {
   Buffer   m_hazeVolumeBuffer;
   uint32_t m_hazeVolumeCount = 0u;
   double   m_hazeRollOffsetCells[3] = { 0.0, 0.0, 0.0 };
+  // What keeps the rolling fog still at the camera while its feature size changes (feature cells, Y-up, wrapped), and the
+  // last frame's feature size in world units, 0 before the first frame.
+  double   m_hazeRollHoldFeatures[3] = { 0.0, 0.0, 0.0 };
+  double   m_hazeRollFeatureUnits = 0.0;
   bool     m_hazeTestVolumePlaced = false;
   Vector3  m_hazeTestVolumeCenter;
   Vector3  m_hazeTestVolumeOffsetPlaced;
