@@ -2683,7 +2683,11 @@ void Renderer::Impl::dispatchAerialPerspective(PassRecorder& rec) {
   // A far field nothing has read for a while is refreshed every kApFarIdlePeriod frames, so the
   // view that next needs it starts from one at most that old and is current again once the count
   // comes back.
-  const bool farIdle = m_apFarValid && m_apFarIdleFrames >= kApFarIdleFrames && !m_inputs.cameraCut;
+  // The v3 haze reads no far field in an interior (hazeInterior), so with hazeSkipEmptyInterior it is idle there from
+  // the first frame on.
+  const bool farUnread = m_settings.hazeSkipEmptyInterior && args.apHazeMode != 0u && args.hazeInterior != 0u
+    && args.apDebugView == 0u;
+  const bool farIdle = m_apFarValid && !m_inputs.cameraCut && (m_apFarIdleFrames >= kApFarIdleFrames || farUnread);
   if (!farIdle || m_inputs.frameIndex - m_apFarUpdateFrame >= kApFarIdlePeriod) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Far LUT");
     // aerialPerspectiveFarLutInterval above 1 (off at 1): one row of directions in `interval` is rebuilt per frame,
@@ -2851,14 +2855,21 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   if (!sunMapWanted && (m_hazeSunMap[0].isValid() || m_hazeSunMapStats.isValid())) {
     releaseHazeSunMap(rec);
   }
-  if (hazeV3 && !hazeV3SunShadow && !hazeV3LocalShadow) {
+  // hazeSkipEmptyInterior: an interior without fog has nothing to light. The integrated volume holds empty air once one
+  // such frame has written it (dispatchHazeV3), and stays as it is. Only the sky's visibility still has a reader, the
+  // host's particles, so the passes that measure it keep running.
+  const bool emptyAir = hazeInteriorEmpty(m_apNearArgs);
+  if (hazeV3 && ((!hazeV3SunShadow && !hazeV3LocalShadow) || (emptyAir && !hazeV3SkyShadow))) {
+    m_apLightingStale = true;
     dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, false, false, false);
     return;
   }
+  // With the sky on its own cells the lighting pass measures the sun and the lamps only, for the fog alone.
+  const bool skipLighting = emptyAir && skyOnCells;
 
   // ---- sun shadow map (hazeSunShadowMap, off by default): one phase of the map being built ----
   // The tile depth below is independent of it; the barrier after the tile depth covers both for the lighting pass.
-  const bool sunMapRead = sunMapWanted && dispatchHazeSunMap(rec, args, m_apNearGrid);
+  const bool sunMapRead = sunMapWanted && !skipLighting && dispatchHazeSunMap(rec, args, m_apNearGrid);
 
   // ---- tile depth: the deepest surface of every column's screen tile ----
   // Paired with the lighting history: the spare one keeps the previous frame's.
@@ -2889,7 +2900,7 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   const uint32_t sunFilterRadius = hazeV3SunShadow && !clampView
     ? static_cast<uint32_t>(std::clamp(m_settings.aerialPerspectiveSunFilterRadius, 0, 2)) : 0u;
   const uint32_t filterReach = std::max(std::max(localFilter ? localFilterRadius : 0u, skyFilterRadius), sunFilterRadius);
-  if (m_settings.aerialPerspectiveSkipHiddenFroxels) {
+  if (m_settings.aerialPerspectiveSkipHiddenFroxels && !skipLighting) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Hidden Depth");
     const float dilateArgs[4] = { surfaceArgs[0], surfaceArgs[1], float(1u + filterReach), 0.0f };
     rec.bindConstants(AP_TILE_DEPTH_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
@@ -2902,11 +2913,15 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   }
 
   // ---- froxel lighting: previous history -> current ----
-  {
+  if (!skipLighting) {
     GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Lighting");
     const bool traced = m_inputs.opaqueTlas != 0
       && (args.apSceneShadow != 0u || (args.apLocalLightShadows != 0u && args.apLocalLightCount != 0u));
-    rec.bindConstants(AP_LIGHTING_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+    AtmosphereArgs lightingAtmosphere = args;
+    if (m_apLightingStale) {
+      lightingAtmosphere.apHistoryReset = 1u;
+    }
+    rec.bindConstants(AP_LIGHTING_ATMOSPHERE_ARGS, &lightingAtmosphere, sizeof(AtmosphereArgs));
     rec.bindConstants(AP_LIGHTING_CAMERA, &m_inputs.camera, sizeof(Camera));
     if (traced) {
       rec.bindAccelerationStructure(AP_LIGHTING_ACCELERATION_STRUCTURE, m_inputs.opaqueTlas);
@@ -2966,6 +2981,8 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
   }
   rec.barrier();
 
+  m_apLightingStale = skipLighting;
+
   if (hazeV3) {
     // The lit medium reads this frame's sun visibility (lighting A), sky visibility (aux R) and local-light
     // visibility (aux B); the legacy integration does not run. The filter runs over the sky visibility (when
@@ -2973,23 +2990,26 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     // the lit medium, the composite's per-pixel glow and its reflected segments read that filtered copy, so
     // the froxels and the glow they hand over to agree.
     m_apAuxOutputIndex = current;
-    const uint32_t localRadius = hazeV3LocalShadow && localFilter ? localFilterRadius : 0u;
+    const uint32_t localRadius = hazeV3LocalShadow && localFilter && !skipLighting ? localFilterRadius : 0u;
+    const uint32_t sunRadius = skipLighting ? 0u : sunFilterRadius;
     m_hazeSunFiltered = false;
     if (skyOnCells) {
       dispatchHazeSkyVisibility(rec, args, skyCells, depth, surfaceArgs);
     }
-    if (localRadius > 0u || skyFilterRadius > 0u || sunFilterRadius > 0u || m_hazeSkyUpsample) {
-      dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius, sunFilterRadius);
+    if (localRadius > 0u || skyFilterRadius > 0u || sunRadius > 0u || m_hazeSkyUpsample) {
+      dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius, sunRadius);
       rec.barrier();
-      m_hazeSunFiltered = sunFilterRadius > 0u;
+      m_hazeSunFiltered = sunRadius > 0u;
     }
     m_apHistoryIndex = current;
     m_apHistoryValid = true;
     m_apLastFrame = m_apNearFrame;
-    m_hazeLocalShadowValid = hazeV3LocalShadow;
+    m_hazeLocalShadowValid = hazeV3LocalShadow && !skipLighting;
     m_hazeSkyShadowValid = hazeV3SkyShadow;
-    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, hazeV3SunShadow, hazeV3LocalShadow, hazeV3SkyShadow);
-    if (hazeV3SunShadow) {
+    dispatchHazeV3(rec, depth, hazeWidth, hazeHeight, surfaceArgs, hazeV3SunShadow && !skipLighting,
+                   hazeV3LocalShadow && !skipLighting, hazeV3SkyShadow);
+    // The far sun shadow is the far fog's and the far air's, which an interior does not have.
+    if (hazeV3SunShadow && !(m_settings.hazeSkipEmptyInterior && args.hazeInterior != 0u)) {
       dispatchHazeFarSun(rec, depth, surfaceArgs);
     }
     return;
@@ -3070,6 +3090,7 @@ void Renderer::Impl::ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid
       Format::RGBA16Float, grid.x, grid.y, depth, 1));
     replaceTexture(rec, m_hazeIntegrated, createTexture(rec, "Haze v3 Integrated", TextureType::Tex3D,
       Format::RGBA16Float, grid.x, grid.y, depth, 1));
+    m_hazeIntegratedEmpty = false;
     // No other haze v3 volume: the sun-shadow, remainder-share and air-light volumes of the first prototype were
     // allocated and cleared here but no pass read them (about 37 MB at 1080p, 8 px, 96 slices), and are gone.
     if (!m_hazeShapingWhite.isValid()) {
@@ -3773,6 +3794,14 @@ void Renderer::Impl::dispatchHazeSkyFogCheck(PassRecorder& rec, const Atmosphere
   rec.dispatch((HAZE_SKY_FOG_CHECK_SAMPLES_X + 7u) / 8u, (HAZE_SKY_FOG_CHECK_SAMPLES_Y + 7u) / 8u, 1u);
 }
 
+// hazeSkipEmptyInterior: an interior's medium that holds nothing, no fog of its own or from the host and no fog volume.
+// Never in reference mode, a test medium or a debug view, which show the haze's own values.
+bool Renderer::Impl::hazeInteriorEmpty(const AtmosphereArgs& args) const {
+  return m_settings.hazeSkipEmptyInterior && args.apHazeMode == 1u && args.hazeInterior != 0u
+    && !(args.fogExtinctionPerKm > 0.0f) && args.hazeVolumeCount == 0u && args.hazeTestMedium == 0u
+    && args.apDebugView == 0u;
+}
+
 // Haze v3: lit medium and integration every frame, and in reference mode the reference march. Runs
 // in dispatchPostDepth, as the sampling rule and the reference read this frame's linear view Z.
 // sunShadow: the froxel lighting pass traced the sun's visibility this frame (m_apFroxelLighting at
@@ -3794,6 +3823,13 @@ void Renderer::Impl::dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t
   // (or 0 from creation, which would skip every slice but the first): no skip then.
   args.hazeSkipHidden = m_settings.aerialPerspectiveSkipHiddenFroxels && (sunShadow || localShadow) ? 1u : 0u;
   ensureHazeV3Resources(rec, grid, width, height, reference, args.hazeSunLobe != 0u);
+  // Empty air lights nothing and the integration writes every froxel, so one such frame leaves a volume that later ones
+  // can keep.
+  const bool emptyAir = hazeInteriorEmpty(args);
+  if (emptyAir && m_hazeIntegratedEmpty) {
+    return;
+  }
+  m_hazeIntegratedEmpty = emptyAir;
   // The rolling fog's noise volume (hazeRollNoiseTexture), read by the lit medium's _roll variants. Not in reference
   // mode: the reference march keeps the hashed noise, and the two must draw the same wisps to be compared.
   const bool rollNoise = ensureHazeRollNoise(rec, m_settings.hazeRollNoiseTexture && !reference);

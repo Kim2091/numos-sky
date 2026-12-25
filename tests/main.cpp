@@ -56,7 +56,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 309 + 7 * kMaxMoons);  // + cloudMarchHalfAuto, aerialPerspectiveFarLutInterval, hazeLitMediumInterval, the 4 sky fog options
+  CHECK(infos.size() == 310 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -1737,12 +1737,13 @@ struct HazeRun {
   Vector3 hostFogColor = Vector3(1.0f, 1.0f, 1.0f);
   const LocalLight* lights = nullptr;
   uint32_t lightCount = 0u;
+  uint32_t firstFrame = 1u, frames = 4u;
 };
 
 static void runHaze(Renderer& renderer, LifetimeGpu& gpu, GpuHandle depth, const HazeRun& r) {
   const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, -2, 0, 1 };
   const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
-  for (uint32_t frame = 1; frame <= 4; ++frame) {
+  for (uint32_t frame = r.firstFrame; frame < r.firstFrame + r.frames; ++frame) {
     FrameInputs in;
     in.frameIndex = frame;
     in.deltaSeconds = 1.0f / 60.0f;
@@ -1834,6 +1835,74 @@ static void testHazeOpenness() {
     runHaze(renderer, gpu, depth, HazeRun {});
     CHECK(gpu.filterArgs[5] == 0u);
     renderer.releaseGpuResources(gpu);
+  }
+}
+
+// hazeSkipEmptyInterior: in an interior without fog one frame writes the empty integrated volume and the frames after
+// it leave the lighting, the sun map, the lit medium and the integration out. The sky's visibility keeps its passes
+// (the host's particles read it) unless the interior is sealed. Fog brings every pass back in its first frame, with the
+// lighting history restarted, and the far field, idle in every interior, is whole on the first frame outdoors.
+static void testHazeSkipEmptyInterior() {
+  struct Step { bool interior; float fogMeters; uint32_t frames; };
+  const Step steps[] = { { false, 0.0f, 2 }, { true, 0.0f, 10 }, { true, 50.0f, 3 }, { true, 0.0f, 4 }, { false, 0.0f, 2 } };
+  for (int variant = 0; variant < 4; ++variant) {
+    const bool on = variant != 0;
+    const bool skyCells = variant != 2;  // 2: the sky is traced in the lighting pass, which then has to run
+    const bool sealed = variant == 3;
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.fogVisibilityMeters = 1000.0f;
+    s.hazeSkipEmptyInterior = on;
+    s.hazeSkyVisibilityCellPixels = skyCells ? 12 : 0;
+    s.hazeSunShadowMap = 1;
+    renderer.setSettings(s);
+    uint32_t frame = 1u;
+    for (const Step& step : steps) {
+      const bool entered = step.interior && frame > 1u;
+      for (uint32_t i = 0; i < step.frames; ++i, ++frame) {
+        const size_t before = gpu.passes.size();
+        HazeRun r;
+        r.interior = step.interior;
+        r.sealed = sealed;
+        r.hostFogMeters = step.fogMeters;
+        r.firstFrame = frame;
+        r.frames = 1u;
+        runHaze(renderer, gpu, depth, r);
+        const auto n = [&](PassId p) { return uint32_t(std::count(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(p))); };
+        const uint32_t lighting = n(PassId::aerial_perspective_froxel_lighting_traced)
+          + n(PassId::aerial_perspective_froxel_lighting_traced_sunmap);
+        const bool empty = on && step.interior && step.fogMeters <= 0.0f;
+        CHECK(n(PassId::haze_v3_lit_medium) == (empty && i > 0u ? 0u : 1u));
+        CHECK(n(PassId::haze_v3_integrate) == (empty && i > 0u ? 0u : 1u));
+        CHECK(lighting == (empty && (skyCells || sealed) ? 0u : 1u));
+        CHECK(n(PassId::haze_v3_far_sun) == (on && step.interior ? 0u : 1u));
+        const bool skySeen = !(step.interior && sealed);
+        CHECK(n(PassId::haze_v3_sky_visibility) == (skySeen && skyCells ? 1u : 0u));
+        CHECK(renderer.outputs().args.hazeSkyShadow == (skySeen ? 1u : 0u));
+        CHECK(renderer.outputs().apNearScatter != 0u);
+        if (empty) {
+          CHECK(renderer.outputs().args.hazeFarSunShadow == 0u && renderer.outputs().args.hazeLocalShadow == 0u);
+        }
+        // Outdoors the far field is rebuilt every frame, in an interior every 8th.
+        const uint32_t far = n(PassId::aerial_perspective_far);
+        if (!on || !step.interior) {
+          CHECK(far == 1u);
+        } else if (step.fogMeters <= 0.0f && step.frames == 10u) {
+          CHECK(far == (i == 7u ? 1u : 0u));
+        }
+        // The lighting pass starts over when it comes back.
+        if (on && (skyCells || sealed) && entered && lighting == 1u && !gpu.lightingCalls.empty()) {
+          const std::vector<AtmosphereArgs> a = gpu.bound<AtmosphereArgs>(PassId::aerial_perspective_froxel_lighting_traced,
+                                                                         AP_LIGHTING_ATMOSPHERE_ARGS);
+          CHECK(i != 0u || (!a.empty() && a.back().apHistoryReset == 1u));
+        }
+      }
+    }
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
   }
 }
 
@@ -3797,6 +3866,7 @@ int main(int argc, char** argv) {
   testFroxelGridOptions();
   testHazeSunLobe();
   testHazeOpenness();
+  testHazeSkipEmptyInterior();
   testHazeHostFog();
   testHazeInteriorDimLamps();
   testCloudShadowSchedule();

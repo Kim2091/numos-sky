@@ -239,6 +239,7 @@ struct Renderer::Impl {
   // Haze v3 (rtx.atmosphere.hazeMode, lib/haze_v3.slangh).
   void ensureHazeV3Resources(PassRecorder& rec, const ApGrid& grid, uint32_t width, uint32_t height, bool reference,
                              bool sunLobe);
+  bool hazeInteriorEmpty(const AtmosphereArgs& args) const;
   void dispatchHazeV3(PassRecorder& rec, GpuHandle depth, uint32_t width, uint32_t height, const float surfaceArgs[4],
                       bool sunShadow, bool localShadow, bool skyShadow);
   void dispatchHazeFarSun(PassRecorder& rec, GpuHandle depth, const float surfaceArgs[4]);
@@ -419,6 +420,10 @@ struct Renderer::Impl {
   // allocated with their final shapes and hold their "off" values until their phase writes them.
   Texture  m_hazeLitMedium;
   Texture  m_hazeIntegrated;
+  // hazeSkipEmptyInterior: whether m_hazeIntegrated holds empty air in every froxel, and whether the froxel lighting
+  // pass sat out the last frame, so its history belongs to an older camera.
+  bool     m_hazeIntegratedEmpty = false;
+  bool     m_apLightingStale = false;
   // The sun's visibility past the froxel range per froxel column (haze_v3_far_sun), and whether this frame's
   // dispatchPostDepth wrote it (FrameOutputs::hazeFarSun, AtmosphereArgs::hazeFarSunShadow).
   Texture  m_hazeFarSun;

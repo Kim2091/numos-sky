@@ -568,6 +568,15 @@ One participating medium, evaluated identically by both volumes:
       does not change; the bake takes 0.2 ms once. Of what is left, about 0.8 ms (4 / 256, town) is the three fetches
       and 0.35 ms the taps and the threshold (a probe with no noise at all). 128^3 R16F with a 16-cell period ran as
       fast; 256^3 R16F a little slower than R8.
+    * `hazeSkipEmptyInterior` (off by default): an interior whose medium holds nothing (no interior or host fog,
+      no fog volume, no test medium, reference mode or debug view) keeps the integrated volume one such frame wrote,
+      and leaves the lit medium and the integration out until something changes. With the sky's visibility on its own
+      cells it also leaves out the sun map, the hidden depth and the froxel lighting pass, whose sun and lamp
+      visibility only the fog reads. The tile depth, the sky cells and the froxel filter keep running, since the host's
+      particles read aux R, except in a sealed interior, which has no sky visibility. When the fog comes back the
+      lighting pass restarts its history (the sky cells keep theirs). In every interior, with fog or without, the far
+      LUT is idle from the first frame and the far sun shadow is left out: the v3 composite reads neither there. The
+      picture is the same bit for bit, except that the far air's light behind a particle is up to 8 frames old.
     * `hazeLitMediumInterval` (1 by default, 2 at most): every other slice of the lit medium reuses last
       frame's result. The lit medium is half or more of the near field's cost at the planned FO4 options
       (rolling fog taps, the fog light table, the sun term); a probe that skipped half its froxels by slice
