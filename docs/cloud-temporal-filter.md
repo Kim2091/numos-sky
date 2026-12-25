@@ -287,11 +287,11 @@ the same test on the same args (`cloudArgsClearSky`) and, from the third clear f
 same targets (both ping-pong copies then hold the constants), dispatches none of the screen passes; the
 history bookkeeping runs as if it had, so the first cloudy frame is the same as without the skip. The
 spatial denoise is skipped with it once its output was last written from a clear input (the output is a
-function of the two inputs alone). The dome bake (`cloud_secondary_lut`), without cirrus, writes its
+function of the two inputs alone). The dome bake (`cloud_secondary_lut`), without cirrus and altocumulus, writes its
 rows clear without a blend; once every row phase (mod 4) was written so since the last other write and
 the mip chain was built from it, it is skipped too, and the cloud sky-light LUT
 (`cloud_sky_transmittance_lut`, a function of the dome's mip 0 alone) with it. A resize, a new LUT, any
-cloud or cirrus brings every pass back on its first frame. In clear weather on an RTX 5080 (viewer, FO4
+cloud, cirrus or altocumulus brings every pass back on its first frame. In clear weather on an RTX 5080 (viewer, FO4
 options) the cloud passes went from 0.33 to 0.00 ms at 1080p and from 0.54 to 0.00 ms at 1440p; cloudy frames are
 unchanged (`testCloudClearSkip`; the byte-identity checks are in the 2026-12-21 cloud-cost notes).
 

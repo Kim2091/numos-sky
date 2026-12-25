@@ -368,6 +368,36 @@ sky.
   the dome as on screen. Crystal shape and orientation are not modelled: there is no 46 degree halo, no
   sun dogs and no arcs.
 
+## Altocumulus
+
+Altocumulus (`cloudAltocumulus*`, off by default) is the second textured sheet: thin broken clouds, patches
+of small water cloudlets at 5 to 6 km with clear sky between them. It is drawn the way the cirrus is and
+shares its code (`lib/cloud_sheet.slangh`: the sphere, the sky's light, the air in front) and its passes.
+
+- **Map.** `cloud_altocumulus_map` bakes four channels into an RGBA8 map with its own mip chain: cloudlets,
+  ripples, patches and fine noise. It is a map of its own because both channels of the cirrus's are in use
+  and a wider one would cost every host that has only cirrus. It is made (5.6 MB) and baked when the layer
+  is first drawn, and baked again only for another seed.
+- **Pattern.** `altocumulusColumnShare` takes four taps, or one where the sky between the patches is clear.
+  The patch tap spans 90 km and says where the patches are, how thick each is and where its rim runs;
+  toward the rim only the thickest lumps are left, so a patch breaks up into smaller and smaller
+  cloudlets. Two taps of cloudlets, of unrelated size and angle, and one of fine noise keep the tile from
+  showing. The patch values are spread evenly over [0, 1], so coverage behaves the same with every seed.
+- **Distance.** The mip is chosen from what a texel covers of the sheet. Averaged lumps would fall below the
+  threshold and thin out toward the horizon, so it softens and drops with the mip: at a coverage of 0.5 the
+  mean stays within about 10% up to a footprint of 1 km.
+- **Light.** Droplets have a strong forward lobe and no halo, so cloudlets shine near the sun. Three orders
+  of scattering, each weaker, less forward and less shaded; the second and third grow with the cloudlet's
+  own depth, so thin ones take the sky's blue and thick ones are white and shade themselves a little. The
+  sky's light comes from all around, the low sky and the haze below included.
+- **Order.** `cloudSheetsWithCloud` (`lib/cloud_sheet_layers.slangh`) layers both sheets and the clouds by
+  where the eye is. From the ground the altocumulus lies before the cirrus and behind the marched clouds; an
+  eye above a sheet sees it before what is below it.
+- **Sun.** `cloud_cirrus_shadow` writes its beam depth into the second channel of the cirrus's layer of the
+  cloud shadow map, over a window of its own. The cirrus also shades the altocumulus by its mean.
+- **Off.** No pass runs for it, no memory is held, and the picture is the same bit for bit. With only the
+  cirrus on, the shared passes test one constant.
+
 ## Rules
 
 1. **No host types cross the boundary.** No DXVK, Vulkan, D3D or ImGui types in public headers except the optional backends.
