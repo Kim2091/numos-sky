@@ -22,6 +22,7 @@
 #include "numos/lib/aerial_perspective_light.h"
 #include "numos/lib/ground_probe.h"
 #include "numos/lib/atmosphere_args.h"
+#include "numos/lib/exponential_column.h"
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/log.h"
 #include "numos/renderer.h"
@@ -51,7 +52,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 273 + 7 * kMaxMoons);
+  CHECK(infos.size() == 274 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -1311,6 +1312,7 @@ struct ScaledFrame {
 
 static ScaledFrame renderScaledScene(float k) {
   Settings s;
+  s.cloudRandomStart = false;  // both scales must see the same clouds
   s.unitsPerMeter = 10.0f;
   s.worldScale = k;
   s.hazeWorldScale = k;
@@ -2175,6 +2177,112 @@ static void testMarchRate() {
   CHECK(stride(mediumOff, 626, 1080) == 1);
 }
 
+// The exponential column and its inverse (lib/exponential_column.h, the shaders' own code) against a
+// double-precision reference over heights, scale heights, lengths and directions. The plain form
+// L e^(-h0/H) (1 - e^-a) / a gave 0, inf or NaN for a column straight down from more than about 87 scale
+// heights (a camera 2 km above a 23 m fog, 1.3 km above a 15 m one).
+static double referenceLogColumn(double h0, double mu, double L, double sh) {
+  const double H = std::max(sh, double(1e-4f));
+  const double a = mu * L / H;
+  const double e0 = -std::max(h0, -30.0 * H) / H;
+  if (a == 0.0) {
+    return std::log(L) + e0;
+  }
+  const double b = std::fabs(a);
+  // Factor out the denser end: e0 going up, e0 - a going down.
+  return std::log(L) + (a > 0.0 ? e0 : e0 + b) + std::log(-std::expm1(-b) / b);
+}
+
+static void testExponentialColumn() {
+  const float Hs[] = { 1e-4f, 0.005f, 0.015f, 0.023f, 0.05f, 0.2f, 1.2f, 8.0f };
+  const float h0s[] = { -500.0f, -50.0f, -5.0f, -1.0f, -0.3f, -0.05f, -0.01f, 0.0f, 0.002f, 0.05f, 0.3f, 1.0f, 1.3f,
+                        2.0f, 5.0f, 10.0f, 50.0f };
+  const float Ls[] = { 1e-6f, 1e-3f, 0.05f, 0.5f, 1.3f, 2.0f, 5.0f, 10.0f, 100.0f, 2000.0f };
+  const float mus[] = { -1.0f, -0.7f, -0.2f, -0.05f, -1e-3f, -1e-6f, 0.0f, 1e-6f, 1e-3f, 0.05f, 0.2f, 0.7f, 1.0f };
+  int nonFinite = 0, overBound = 0, capped = 0;
+  double worst = 0.0;
+  for (float H : Hs) {
+    for (float h0 : h0s) {
+      for (float L : Ls) {
+        for (float mu : mus) {
+          const float v = numosExponentialColumn(h0, mu, L, H);
+          if (!std::isfinite(v) || v < 0.0f) {
+            ++nonFinite;
+            continue;
+          }
+          const double Hd = std::max(double(H), double(1e-4f));
+          const double e0 = -std::max(double(h0), -30.0 * Hd) / Hd;
+          const double a = double(mu) * double(L) / Hd;
+          if (e0 - std::min(a, 0.0) > 59.9) {
+            // The end lies over 60 e-folds into the profile: capped there, still opaque by far.
+            ++capped;
+            CHECK(v > 1e20f * float(Hd));
+            continue;
+          }
+          const double logRef = referenceLogColumn(h0, mu, L, H);
+          if (logRef < -69.0 || logRef > 69.0) {
+            continue;  // outside the range a shader can tell from 0 or opaque
+          }
+          const double ref = std::exp(logRef);
+          const double err = std::fabs(double(v) - ref) / ref;
+          worst = std::max(worst, err);
+          // float inputs: the exponents carry about ulp(|e0| + |a|), which no form avoids.
+          if (err > 1e-4 + 2.4e-7 * (std::fabs(e0) + std::fabs(a))) {
+            ++overBound;
+          }
+        }
+      }
+    }
+  }
+  CHECK(nonFinite == 0);
+  CHECK(overBound == 0);
+  CHECK(capped > 0);
+  std::printf("  exponential column: worst relative error %.3g (no non-finite, %d capped)\n", worst, capped);
+
+  // The cases that broke: straight down to the fog base from 1.3, 2, 5 and 10 km in a 15 m and a 23 m fog.
+  for (float H : { 0.015f, 0.023f }) {
+    for (float h0 : { 1.3f, 2.0f, 5.0f, 10.0f }) {
+      const float v = numosExponentialColumn(h0, -1.0f, h0, H);
+      const double ref = std::exp(referenceLogColumn(h0, -1.0, h0, H));  // about H
+      CHECK(std::isfinite(v) && std::fabs(v - ref) < 1e-4 * ref + 2.4e-7 * (h0 / H) * ref);
+    }
+  }
+
+  // The inverse: the length back from extinction x the column, as the optical depth it stands for.
+  int inverseBad = 0;
+  double worstInverse = 0.0;
+  const float extinction = 3.0f;
+  for (float H : { 0.005f, 0.015f, 0.023f, 0.2f, 1.2f }) {
+    for (float y0 : h0s) {
+      for (float L : { 0.05f, 0.5f, 2.0f, 10.0f, 100.0f, 2000.0f }) {
+        for (float mu : mus) {
+          for (float share : { 1e-3f, 0.3f, 0.9f, 0.999f }) {
+            const double logTau = referenceLogColumn(y0, mu, double(share) * L, H) + std::log(double(extinction));
+            if (logTau < -60.0 || logTau > 60.0) {
+              continue;
+            }
+            const float tau = float(std::exp(logTau));
+            const float s = numosExponentialColumnInvert(tau, y0, mu, L, H, extinction);
+            if (!std::isfinite(s) || s < 0.0f || s > L) {
+              ++inverseBad;
+              continue;
+            }
+            const double got = s > 0.0f ? extinction * std::exp(referenceLogColumn(y0, mu, s, H)) : 0.0;
+            const double err = std::fabs(got - double(tau)) / double(tau);
+            worstInverse = std::max(worstInverse, err);
+            if (err > 2e-3) {
+              ++inverseBad;
+            }
+          }
+        }
+      }
+    }
+  }
+  CHECK(inverseBad == 0);
+  CHECK(numosExponentialColumnInvert(0.0f, 2.0f, -1.0f, 2.0f, 0.015f, extinction) == 0.0f);
+  std::printf("  exponential column inverse: worst optical-depth error %.3g\n", worstInverse);
+}
+
 // Night gain: none by day or at 0 stops, the full gain at night, and the sky never brightens while the
 // sun sets (twilight from the renderer's relativeSkyLuminance fit, 10^(0.45 h)).
 static void testNightGain() {
@@ -2529,6 +2637,63 @@ static void testWeather() {
 }
 
 // Seeds: a configuration, weather and simulation state survive the trip; damage is rejected.
+// Settings::cloudRandomStart: a random place per renderer, the fixed start when switched off, a seed's place kept.
+static void testCloudRandomStart() {
+  auto frame = [](Renderer& r, CaptureGpu& gpu) {
+    FrameInputs in;
+    in.frameIndex = 1;
+    in.deltaSeconds = 0.0f;  // no drift: only the start moves the clouds
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    r.beginFrame(gpu, in);
+  };
+  auto atStart = [](const SimulationState& st) {
+    return st.cloudAdvectOffset[0] == 0.0f && st.cloudAdvectOffset[1] == 0.0f &&
+           st.cloudEvolutionOffset[0] == 0.0f && st.cloudEvolutionOffset[1] == 0.0f;
+  };
+  Settings s;
+  CHECK(s.cloudRandomStart);
+  Renderer a;
+  Renderer b;
+  CaptureGpu gpuA;
+  CaptureGpu gpuB;
+  a.setSettings(s);
+  b.setSettings(s);
+  frame(a, gpuA);
+  frame(b, gpuB);
+  const SimulationState sa = a.simulationState();
+  CHECK(!atStart(sa));
+  CHECK(sa.cloudAdvectOffset[0] != b.simulationState().cloudAdvectOffset[0]);
+  CHECK(std::fabs(sa.cloudAdvectOffset[0]) <= 200.0f && std::fabs(sa.cloudEvolutionOffset[1]) <= 200.0f);
+  frame(a, gpuA);
+  CHECK(a.simulationState().cloudAdvectOffset[0] == sa.cloudAdvectOffset[0]);
+
+  s.cloudRandomStart = false;
+  a.setSettings(s);
+  frame(a, gpuA);
+  CHECK(atStart(a.simulationState()));
+  Renderer fixed;
+  CaptureGpu gpuF;
+  fixed.setSettings(s);
+  frame(fixed, gpuF);
+  CHECK(atStart(fixed.simulationState()));
+
+  s.cloudRandomStart = true;
+  a.setSettings(s);
+  frame(a, gpuA);
+  CHECK(!atStart(a.simulationState()));
+
+  Renderer seeded;
+  CaptureGpu gpuS;
+  seeded.setSettings(s);
+  SimulationState st;
+  st.cloudAdvectOffset[0] = 5.0f;
+  st.cloudAdvectOffset[1] = 6.0f;
+  seeded.setSimulationState(st);
+  frame(seeded, gpuS);
+  CHECK(seeded.simulationState().cloudAdvectOffset[0] == 5.0f && seeded.simulationState().cloudAdvectOffset[1] == 6.0f);
+}
+
 static void testSeed() {
   {
     std::unordered_set<uint32_t> hashes;
@@ -2584,6 +2749,7 @@ int main(int argc, char** argv) {
   testPasses();
   testWeather();
   testSeed();
+  testCloudRandomStart();
   testGpuLifetime();
   testHazeNoTlas();
   testHazeSunShadow();
@@ -2604,6 +2770,7 @@ int main(int argc, char** argv) {
   testGroundStandIn();
   testGroundWorld(std::getenv("NUMOS_GROUND_REPORT") != nullptr);
   testMarchRate();
+  testExponentialColumn();
   testNightGain();
   testNightGains();
   testMoonReferenceSun();

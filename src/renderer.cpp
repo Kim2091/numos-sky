@@ -64,6 +64,16 @@ void Renderer::Impl::initialize(PassRecorder& rec) {
 }
 
 namespace {
+  // The cache keys below compare AtmosphereArgs byte for byte up to its last member. The C++ struct is padded past
+  // padHaze7 to its 16-byte alignment, and C++ does not promise to zero or copy those tail bytes, so comparing all of
+  // sizeof(AtmosphereArgs) could see a change in every frame, depending on the compiler's code, and re-bake the sky
+  // LUTs (and redo the voxel grid's work) every frame. testSkyLutsStayCached found it.
+  constexpr size_t kAtmosphereArgsKeyBytes = offsetof(AtmosphereArgs, padHaze7) + sizeof(AtmosphereArgs::padHaze7);
+  static_assert(kAtmosphereArgsKeyBytes <= sizeof(AtmosphereArgs), "AtmosphereArgs key past the struct");
+  bool sameAtmosphereKey(const AtmosphereArgs& a, const AtmosphereArgs& b) {
+    return memcmp(&a, &b, kAtmosphereArgsKeyBytes) == 0;
+  }
+
   // Zero per-frame animated fields that never feed any LUT bake, so the memcmp gate only fires on real changes.
   void normalizeForSkyLutCache(AtmosphereArgs& args) {
     args.timeSeconds                 = 0.0f;
@@ -1392,7 +1402,12 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     args.apLightClusterCap = hazeV3 ? AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER : 16u;
     args.hazeGlowTileCap = hazeV3 ? static_cast<uint32_t>(std::clamp(m_settings.hazeGlowTileMaxCount, 0, 64)) : 0u;
     args.hazeLightTaps = m_settings.qualityLevel <= 0 ? 3u : 2u;
-    args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f);
+    // The window is at least as wide on screen as at the default froxel size. In froxel widths alone it shrank
+    // with smaller froxels, and the hand-over to the froxels showed as a ring close around the lamp.
+    constexpr float kGlowWindowReferencePixels = 8.0f;
+    const float froxelPixels = static_cast<float>(std::clamp(m_settings.aerialPerspectiveFroxelSizePixels, 2, 64));
+    args.hazeGlowWindowFroxels = std::clamp(m_settings.hazeGlowWindowFroxels, 1.5f, 8.0f)
+                               * std::max(kGlowWindowReferencePixels / froxelPixels, 1.0f);
     {
       // A froxel column spans 2 / (P00 x columns) of forward distance per unit forward distance.
       const float p00 = std::abs(m_inputs.camera.viewToProjection.m[0].x);
@@ -1605,7 +1620,7 @@ bool Renderer::Impl::needsLutRecompute() const {
   // only fires when a real sky parameter changed.
   AtmosphereArgs currentArgs = getAtmosphereArgs();
   normalizeForSkyLutCache(currentArgs);
-  return memcmp(&currentArgs, &m_cachedArgs, sizeof(AtmosphereArgs)) != 0;
+  return !sameAtmosphereKey(currentArgs, m_cachedArgs);
 }
 
 bool Renderer::Impl::needsCloudPlacementRebake() const {
@@ -1817,9 +1832,9 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     quantizeMediumForSkyKeys(skyViewKey);
 
     const bool tmsDirty = m_lutsNeedRecompute
-        || memcmp(&tmsKey, &m_cachedTransmittanceMsKey, sizeof(AtmosphereArgs)) != 0;
+        || !sameAtmosphereKey(tmsKey, m_cachedTransmittanceMsKey);
     const bool skyViewDirty = tmsDirty
-        || memcmp(&skyViewKey, &m_cachedSkyViewKey, sizeof(AtmosphereArgs)) != 0;
+        || !sameAtmosphereKey(skyViewKey, m_cachedSkyViewKey);
 
     if (tmsDirty) {
       dispatchTransmittanceLut(rec);
@@ -1878,7 +1893,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   {
     AtmosphereArgs voxelKey = getAtmosphereArgs();
     normalizeForVoxelGridKey(voxelKey, m_settings);
-    voxelKeyChanged = memcmp(&voxelKey, &m_cachedVoxelGridKey, sizeof(AtmosphereArgs)) != 0;
+    voxelKeyChanged = !sameAtmosphereKey(voxelKey, m_cachedVoxelGridKey);
     if (voxelKeyChanged) {
       m_cachedVoxelGridKey = voxelKey;
     }

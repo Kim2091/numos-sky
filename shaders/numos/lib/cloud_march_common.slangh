@@ -193,6 +193,8 @@ float cloudShellExitKm(float altKm, float mu, float planetRadiusKm, float slabAl
 static const float kCloudLightMarchMaxKm = 12.0f;
 static const int   kCloudSunDetailTaps   = 4;     // evenly spaced taps at the start of the sun path
 static const float kCloudSunDetailKm     = 0.4f;  // ... over this distance
+static const float kCloudSunGapStepKm    = 0.2f;  // evenly spaced taps from there to the shadow map's next stored depth
+static const int   kCloudSunGapMaxTaps   = 16;    // ... at most this many, for the long gaps of a sun near the horizon
 static const int   kCloudSunFarTaps      = 8;     // sun path past kCloudLightMarchMaxKm ...
 static const float kCloudSunFarKm        = 150.0f; // ... out to here
 
@@ -531,9 +533,23 @@ CloudSunRay cloudSunRay(vec3 posKm, CloudShadeContext ctx, float slabAltitudeKm,
   return cloudRayAlong(posKm, ctx.sunDirYUp, ctx, slabAltitudeKm, slabThicknessKm);
 }
 
-// Optical depth (body, soft) toward the sun from `posKm`, `skipKm` along its sun ray.
-vec2 cloudShadowMapOpticalDepth(vec3 posKm, CloudSunRay ray, float skipKm, AtmosphereArgs args) {
-  const float w = saturate((ray.dSunKm - skipKm) / max(ray.dSunKm + ray.dAntiKm, 1e-4f));
+// Distance (km) along the sun ray from `posKm` to the first of the shadow map's stored depths that
+// lies at least `skipKm` toward the sun.
+// The map holds the cumulative optical depth at kCloudShadowMapSlices depths through the shell, so
+// at a low sun they lie over a kilometre apart. Reading between two of them interpolates in part of
+// the cloud on the far side of the point, behind it, by an amount that repeats with the point's
+// height, and a low sun lights cloud flanks in horizontal bands. The march reads the map at this
+// stored depth and marches the gap to it instead (cloudShadowMapOpticalDepth).
+float cloudShadowMapStoredDepthKm(CloudSunRay ray, float skipKm) {
+  const float sliceKm = max(ray.dSunKm + ray.dAntiKm, 1e-4f) / float(kCloudShadowMapSlices - 1u);
+  const float slice = floor(max(ray.dSunKm - skipKm, 0.0f) / sliceKm);
+  return ray.dSunKm - slice * sliceKm;
+}
+
+// Optical depth (body, soft) toward the sun from `posKm`, from `startKm` along its sun ray to where
+// the ray leaves the shell. `startKm` must be a stored depth (cloudShadowMapStoredDepthKm).
+vec2 cloudShadowMapOpticalDepth(vec3 posKm, CloudSunRay ray, float startKm, AtmosphereArgs args) {
+  const float w = saturate((ray.dSunKm - startKm) / max(ray.dSunKm + ray.dAntiKm, 1e-4f));
   return sampleCloudShadowMap(AtmosphereCloudShadowMap, AtmosphereCloudNoise3DSampler, posKm, w, args);
 }
 #endif
@@ -550,6 +566,11 @@ static float g_cloudFlashAccum = 0.0f;
 // The last sample's sun + sky light on this ray, reused by samples below cloudLightingLodThreshold.
 static vec3 g_cloudLastLight = vec3(0.0f);
 static bool g_cloudHasLight = false;
+// The optical depth toward the key light at the last lit sample, and the running sums of the disk aureole's
+// forward channel over the ray's samples (cloudAureoleRadiance): sum of w exp(-(tauView + tauSun) / 2), sum of w.
+static float g_cloudLastSunTau = 0.0f;
+static float g_cloudAureoleSum = 0.0f;
+static float g_cloudAureoleWeight = 0.0f;
 // Layer 2's share of the ray's depth-companion weight, for the temporal filter's reprojection of a
 // layer that follows the camera (marchCloudLayers sets g_cloudLayer2Share once per ray).
 static float g_cloudLayer2Weight = 0.0f;
@@ -1209,10 +1230,14 @@ bool integrateCloudSample(float tSampleKm,
       } else
 #endif
       {
+        // The gap to the stored depth grows to a slice, about 1.4 km at a 4 degree sun. Its length
+        // jumps at each slice, so too few taps there light the flanks in bands one slice apart.
+        const float storedKm = cloudShadowMapStoredDepthKm(ray, kCloudSunDetailKm);
+        const int gapTaps = clamp(int(ceil((storedKm - kCloudSunDetailKm) / kCloudSunGapStepKm)), 1, kCloudSunGapMaxTaps);
         dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, 0, kCloudSunDetailKm,
-                                           kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
+                                           kCloudSunDetailTaps, kCloudSunDetailKm, gapTaps, storedKm, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
-        const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, kCloudSunDetailKm, args);
+        const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, storedKm, args);
         dSun += far.x;
         dSunSoft += far.y;
       }
@@ -1288,6 +1313,7 @@ bool integrateCloudSample(float tSampleKm,
         samplePos, tauAbove, tauBelow, tauSunward, tauAntiSunward, ctx, args, dSun, dSunSoft, slab);
     surfaceLight = lighting.direct + lighting.ambient;
     g_cloudLastLight = surfaceLight;
+    g_cloudLastSunTau = dSun * args.cloudDensity;
     g_cloudHasLight = true;
   } else {
     surfaceLight = g_cloudLastLight;
@@ -1328,6 +1354,12 @@ bool integrateCloudSample(float tSampleKm,
   if (!slab.primary) {
     g_cloudLayer2Weight += sampleWeight;
   }
+  // Disk aureole: the cloud the key light crossed to reach this sample and then the camera, the view side taken to
+  // the segment's middle.
+  const float aureoleWeight = viewTransmittance * (1.0f - stepTransmittance);
+  g_cloudAureoleSum += aureoleWeight * sqrt(viewTransmittance)
+                     * exp(-0.25f * effectiveDensity * segLenKm - 0.5f * g_cloudLastSunTau);
+  g_cloudAureoleWeight += aureoleWeight;
   viewTransmittance *= stepTransmittance;
   return true;
 }
@@ -1438,20 +1470,6 @@ static float g_cloudExitTransmittance = kCloudExitTransmittance;
 // channel for the sample statistics and debug views. Density evaluation dominates the march
 // (lighting is ~17% of it), so this shows where the march spends its budget.
 static uint g_cloudMarchSamples;
-
-// Where this ray's march stopped on the transmittance limit: the distance (km) of the first sample
-// it skipped and the crossing (marchCloudLayers' sorted index) it was in; -1 = it never stopped
-// early. The disk aureole measures the cloud past that point (cloudCrossingRestOpticalDepth).
-static float g_cloudExitTKm = -1.0f;
-static uint g_cloudExitCrossing = 0u;
-static uint g_cloudCurrentCrossing = 0u;
-
-void cloudNoteExit(float tKm) {
-  if (g_cloudExitTKm < 0.0f) {
-    g_cloudExitTKm = tKm;
-    g_cloudExitCrossing = g_cloudCurrentCrossing;
-  }
-}
 
 // One crossing of a slab by the view ray (cloudSlabSpan's piece), clipped to [tMinClamp, tMaxClamp]
 // (tMaxClamp 0 = no far clip) and to the camera: false when nothing of it is left.
@@ -1617,7 +1635,6 @@ void marchCloudSlab(vec3   viewDirYUp,
         break;
       }
       if (viewTransmittance < g_cloudExitTransmittance) {
-        cloudNoteExit(tEntry + stepLen * float(i));  // the start of the segment not marched
         break;
       }
       tSample = tEntry + stepLen * (float(i) + pixelJitter);
@@ -1626,7 +1643,6 @@ void marchCloudSlab(vec3   viewDirYUp,
     } else if (kind == kStepAdaptive) {
       bool more = i < iterCap && t < tExit;
       if (more && viewTransmittance < g_cloudExitTransmittance) {  // transmittance-limit exit (p.174)
-        cloudNoteExit(t);
         more = false;
       }
       float stepKm = 0.0f;
@@ -1668,9 +1684,6 @@ void marchCloudSlab(vec3   viewDirYUp,
         segKm = stepKm;
       } else {
         // The adaptive march is over: the tail, if the budget ran out short of the exit.
-        if (t < tExit && viewTransmittance <= g_cloudExitTransmittance) {
-          cloudNoteExit(t);  // opaque when the budget ran out: the tail is skipped
-        }
         if (!(t < tExit && viewTransmittance > g_cloudExitTransmittance)) {
           break;
         }
@@ -1687,7 +1700,6 @@ void marchCloudSlab(vec3   viewDirYUp,
         break;
       }
       if (viewTransmittance < g_cloudExitTransmittance) {
-        cloudNoteExit(t + float(i) * tailStepKm);
         break;
       }
       tSample = t + (float(i) + 0.5f) * tailStepKm;
@@ -1734,23 +1746,13 @@ void marchCloudSlab(vec3   viewDirYUp,
 // lobe sized to the droplet's Airy pattern (1 - g = 0.671 lambda / d, per channel) and widened by n
 // peak scatterings to HG with g^n (n: the aureole light's mean count).
 //
-// It is computed in the march because it needs the cloud's true optical depth: past the march's exit
-// (T < kCloudExitTransmittance) the reported transmittance is 0 while the forward channel
-// exp(-(1 - f) tau) is still ~0.1 and decays only over about twice the depth. Read from the
-// reported transmittance, the aureole would fall from ~0.1 of the light to 0 on the exit contour, a
-// hard bright outline around thick cloud near the sun.
-//
-// So a ray that stopped early measures the cloud it did not march (cloudCrossingRestOpticalDepth):
-// density only, no light, with the march's own density field (cloudMarchDensity, the same span and
-// control fields), from where it stopped to the end of that crossing and through every later one.
-// This keeps the aureole continuous across the exit contour: neighbouring rays on either side of it
-// see the same cloud, one marched and one measured, and differ only by quadrature, which vanishes
-// where little cloud is left. Extrapolating the mean extinction over the rest of the slab shell
-// would not work: the shell runs far past the cloud's far side (tens of km toward a low sun) and
-// would jump from 0 to tens of optical depths across the contour. The taps start at the march's own
-// step length and double, so the cloud right behind the stop point is resolved as the march
-// resolves it and distant cloud is still counted. Added to the cloud's own radiance, the aureole
-// goes through the temporal filter and the dome LUT like the rest of the cloud's light.
+// tau is the cloud the key light crossed on its way to the camera: toward the light from a sample, then along the
+// view ray. The march knows both, so it averages the forward channel exp(-(1 - f) tau), with 1 - f ~ 1/2, over the
+// ray's samples by their weight in the pixel, and the aureole reads the mean as an optical depth. Looking at the
+// disk, every sample gives the same total, the cloud in front of the disk, also where the march stopped at its exit:
+// the light path measures the cloud behind the stop. Away from the disk the glow ends where cloud blocks the light.
+// The depth along the view ray alone would light every thin seam of a deck, whatever stands between it and the sun.
+// Added to the cloud's own radiance, the aureole goes through the temporal filter and the dome LUT with it.
 
 // The share of a light that arrives as aureole through cloud of optical depth tau, and the mean
 // number of peak scatterings in it.
@@ -1770,45 +1772,6 @@ vec3 cloudAureoleKernel(vec3 a, vec3 b, vec3 g) {
   return (vec3(1.0f) - g * g) / (4.0f * kPi * denom * sqrt(denom));
 }
 
-// The march's step length at distance tKm (the adaptive march's; marchCloudSlab).
-float cloudMarchStepKmAt(float tKm, AtmosphereArgs args) {
-  const float ceilKm = max(4.0f * args.cloudViewStepKm, args.nubis3AdaptiveStepKm);
-  return max(clamp(args.cloudViewStepKm * sqrt(max(tKm, 0.0f) * (1.0f / 12.0f)), args.nubis3AdaptiveStepKm, ceilKm),
-             0.01f);
-}
-
-// Optical depth (args.cloudDensity applied) of one crossing from tFromKm on, density only:
-// kCloudAureoleRestTaps segments that start at the march's step length and double, each tap
-// jittered inside its segment, stopping at the crossing's end.
-static const uint kCloudAureoleRestTaps = 8u;
-float cloudCrossingRestOpticalDepth(vec3 viewDirYUp, CloudSlab slab, int piece, float tMinClamp, float tMaxClamp,
-                                    float tFromKm, float jitter, CloudShadeContext ctx, AtmosphereArgs args) {
-  float tEntry, tExit;
-  if (!cloudCrossingSpan(viewDirYUp, slab, piece, tMinClamp, tMaxClamp, ctx, tEntry, tExit)) {
-    return 0.0f;
-  }
-  float typeNoiseEntry, typeNoiseExit, coverageNoiseEntry, coverageNoiseExit;
-  cloudCrossingFields(viewDirYUp, slab, tEntry, tExit, args,
-                      typeNoiseEntry, typeNoiseExit, coverageNoiseEntry, coverageNoiseExit);
-  float t = max(tFromKm, tEntry);
-  float segKm = cloudMarchStepKmAt(t, args);
-  float tau = 0.0f;
-  for (uint k = 0u; k < kCloudAureoleRestTaps && t < tExit; ++k) {
-    const float lenKm = min(segKm, tExit - t);
-    const float tSample = t + jitter * lenKm;
-    const float rayFrac = saturate((tSample - tEntry) / max(tExit - tEntry, 1e-6f));
-    vec3 samplePos;
-    float hf, typeLocal, coverageLocal, sdfUnused;
-    tau += cloudMarchDensity(tSample, lenKm, rayFrac, viewDirYUp, slab,
-                             typeNoiseEntry, typeNoiseExit, coverageNoiseEntry, coverageNoiseExit,
-                             ctx, args, samplePos, hf, typeLocal, coverageLocal, sdfUnused)
-         * args.cloudDensity * lenKm;
-    t += lenKm;
-    segKm *= 2.0f;
-  }
-  return tau;
-}
-
 // The aureole of `light` (toward lightDir) through cloud of optical depth tau.
 vec3 cloudAureoleOf(vec3 viewDirYUp, vec3 lightDir, vec3 light, float tau, AtmosphereArgs args) {
   float meanScatters;
@@ -1822,17 +1785,10 @@ vec3 cloudAureoleOf(vec3 viewDirYUp, vec3 lightDir, vec3 light, float tau, Atmos
 }
 
 // The key light's aureole toward viewDirYUp, through the air in front of it (the cloud args' sun
-// slot: the sun, or the moon that lights the clouds at night), in the march's radiance units.
-// viewTransmittance is the marched (unrescaled) one; cloudRadiance the cloud's own light on this ray.
-// A ray that stopped early adds the cloud past its stop over the remaining crossings. That rest only
-// lowers the aureole (its share falls with depth beyond tau ~1.4, and the march stops at 4.6), so the
-// aureole at the marched depth bounds it; where the bound is under 2% of the cloud's own light the
-// measurement is skipped and the bound used: an error under 2% of the pixel, too small to show as an
-// edge, and the measurement's cost stays with the rays the aureole can reach.
-vec3 cloudAureoleRadiance(vec3 viewDirYUp, float viewTransmittance, vec3 cloudRadiance, float pixelJitter,
-                          float tMinClamp, float tMaxClamp, CloudSlab slabs[2], uint crossing[4],
-                          uint crossingCount, CloudShadeContext ctx, AtmosphereArgs args) {
-  if (args.cloudForwardPeakWeight <= 0.0f || viewTransmittance >= 1.0f) {
+// slot: the sun, or the moon that lights the clouds at night), in the march's radiance units, tinted
+// by cloudColor as the cloud's own light is.
+vec3 cloudAureoleRadiance(vec3 viewDirYUp, float tMaxClamp, CloudShadeContext ctx, AtmosphereArgs args) {
+  if (args.cloudForwardPeakWeight <= 0.0f || g_cloudAureoleWeight <= 0.0f) {
     return vec3(0.0f);
   }
   // The aureole is the disk's light carried along the view ray, so it needs the ray to reach the sky.
@@ -1843,20 +1799,8 @@ vec3 cloudAureoleRadiance(vec3 viewDirYUp, float viewTransmittance, vec3 cloudRa
   }
   // Below the horizon its air mass grows steeply, so a set sun or moon fades out.
   const vec3 light = args.sunIlluminance * getAtmosphericTransmittanceForDir(ctx.sunDirYUp, args);
-  float tau = -log(max(viewTransmittance, 1e-30f));
-  vec3 aureole = cloudAureoleOf(viewDirYUp, ctx.sunDirYUp, light, tau, args);
-  const vec3 lumWeights = vec3(0.2126f, 0.7152f, 0.0722f);
-  if (g_cloudExitTKm >= 0.0f && dot(aureole, lumWeights) > 0.02f * dot(cloudRadiance, lumWeights)) {
-    const float jitter = frac(pixelJitter + 0.3819660113f);  // decorrelated from the view samples
-    for (uint c = g_cloudExitCrossing; c < crossingCount && tau < 24.0f; ++c) {
-      const uint layer = crossing[c] >> 1u;
-      const float fromKm = c == g_cloudExitCrossing ? g_cloudExitTKm : 0.0f;
-      tau += cloudCrossingRestOpticalDepth(viewDirYUp, slabs[layer], int(crossing[c] & 1u), tMinClamp, tMaxClamp,
-                                           fromKm, jitter, ctx, args);
-    }
-    aureole = cloudAureoleOf(viewDirYUp, ctx.sunDirYUp, light, tau, args);
-  }
-  return min(aureole, vec3(6.0e4f));
+  const float tau = -2.0f * log(clamp(g_cloudAureoleSum / g_cloudAureoleWeight, 1e-15f, 1.0f));
+  return min(args.cloudColor * cloudAureoleOf(viewDirYUp, ctx.sunDirYUp, light, tau, args), vec3(6.0e4f));
 }
 
 // =============================================================================
@@ -1899,7 +1843,8 @@ void marchCloudLayers(vec3  viewDirYUp,
   float sumWeightedDistKm = 0.0f;
   float sumWeight = 0.0f;
   g_cloudLayer2Weight = 0.0f;
-  g_cloudExitTKm = -1.0f;
+  g_cloudAureoleSum = 0.0f;
+  g_cloudAureoleWeight = 0.0f;
 
   CloudSlab slabs[2];
   slabs[0] = cloudPrimarySlab(args);
@@ -1945,13 +1890,10 @@ void marchCloudLayers(vec3  viewDirYUp,
     g_cloudFlashAccum = 0.0f;
 #endif
     g_cloudHasLight = false;
-    const vec3 emptyAureole = cloudAureoleRadiance(viewDirYUp, viewTransmittance, accumColor, pixelJitter, tMinClamp,
-                                                   tMaxClamp, slabs, crossing, crossingCount, ctx, args);
     accumColor *= exitRescale;
     viewTransmittance = earlyExit
       ? max(0.0f, (viewTransmittance - kCloudEarlyExitTransmittance) * (1.0f / (1.0f - kCloudEarlyExitTransmittance)))
       : max(0.0f, (viewTransmittance - kCloudExitTransmittance) * (1.0f / (1.0f - kCloudExitTransmittance)));
-    accumColor += emptyAureole;
     meanCloudDepthKm = 0.0f;
     g_cloudLayer2Share = 0.0f;
     return;
@@ -1962,9 +1904,7 @@ void marchCloudLayers(vec3  viewDirYUp,
 
   uint lastLayer = 0u;
   for (uint c = 0u; c < crossingCount; ++c) {
-    g_cloudCurrentCrossing = c;
     if (viewTransmittance < g_cloudExitTransmittance) {
-      cloudNoteExit(crossingEntry[c]);  // the crossings from here on were not marched
       break;
     }
     const uint layer = crossing[c] >> 1u;
@@ -2002,10 +1942,9 @@ void marchCloudLayers(vec3  viewDirYUp,
     accumColor += g_cloudAirAccum
                 * (entryDistanceKm > 0.0f ? cloudAirLightKeep(entryDistanceKm, ctx, args) : vec3(1.0f));
   }
-  // The key light's aureole (cloudAureoleRadiance), from the ray's true optical depth: before the
-  // rescale below, which is for the sharp disk and the background only.
-  const vec3 aureole = cloudAureoleRadiance(viewDirYUp, viewTransmittance, accumColor, pixelJitter, tMinClamp,
-                                            tMaxClamp, slabs, crossing, crossingCount, ctx, args);
+  // The key light's aureole (cloudAureoleRadiance), not scaled by the exit rescale below, which is for
+  // the sharp disk and the background only.
+  const vec3 aureole = cloudAureoleRadiance(viewDirYUp, tMaxClamp, ctx, args);
   accumColor        *= exitRescale;
 #if CLOUD_MARCH_LIGHTNING
   g_cloudFlashAccum *= exitRescale;

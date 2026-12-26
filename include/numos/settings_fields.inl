@@ -133,8 +133,8 @@ NUMOS_SETTING(int32_t, hazeReferenceSteps, 32, "rtx.atmosphere.hazeReferenceStep
   "Reference haze: march steps per pixel per frame along the view ray, jittered every frame.")
 NUMOS_SETTING(int32_t, hazeGlowTileMaxCount, 8, "rtx.atmosphere.hazeGlowTileMaxCount", 0, 64, 0,
   "v3 haze: the most local lights one screen tile (8 x 8 froxels) renders per pixel near the lamps, where the froxels are too coarse for the bright core around an emitter. Lights past the count stay in the froxels. 0 turns the per-pixel glow off.")
-NUMOS_SETTING(float, hazeGlowWindowFroxels, 3.0f, "rtx.atmosphere.hazeGlowWindowFroxels", 1.5f, 8.0f, 0,
-  "v3 haze: how far from a lamp, in froxel widths at the lamp's distance, its per-pixel glow reaches. Within one width the pixel glow carries all of the lamp's haze; it hands over to the froxels smoothly out to this distance.")
+NUMOS_SETTING(float, hazeGlowWindowFroxels, 5.0f, "rtx.atmosphere.hazeGlowWindowFroxels", 1.5f, 8.0f, 0,
+  "v3 haze: how far from a lamp, in froxel widths at the lamp's distance, its per-pixel glow reaches. Within one width the pixel glow carries all of the lamp's haze; it hands over to the froxels smoothly out to this distance. Froxels smaller than 8 pixels count as 8 here, so the glow keeps its size on screen. Raise it if a ring shows around lamps; the cost grows with the area it covers.")
 NUMOS_SETTING(int32_t, hazeTestMedium, 0, "rtx.atmosphere.hazeTestMedium", 0, 3, NUMOS_SETTING_NO_SEED,
   "Test medium for the v3 and reference haze, replacing the atmosphere and the fog: 0: Off. 1: a homogeneous fog slab from Fog Base Height up Fog Height Falloff, lit by the sun alone (closed-form single scattering). 2: the same slab a thousand times denser. 3: emission only, no extinction.")
 NUMOS_SETTING(float, hazeTestEmission, 0.01f, "rtx.atmosphere.hazeTestEmission", 0.0f, NUMOS_NO_MAX, NUMOS_SETTING_NO_SEED,
@@ -329,6 +329,8 @@ NUMOS_SETTING(float, cloudWindSpeed, 0.02f, "rtx.atmosphere.cloudWindSpeed", NUM
   "How fast the clouds drift, in kilometers per second.")
 NUMOS_SETTING(float, cloudWindDirection, 45.0f, "rtx.atmosphere.cloudWindDirection", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "The direction the clouds drift toward, in degrees (0 = +X, 90 = +Z).")
+NUMOS_SETTING(bool, cloudRandomStart, true, "rtx.atmosphere.cloudRandomStart", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Starts the clouds at a random place in their drift and evolution when the renderer starts, so each session opens on a different sky. Turn it off for identical clouds on every start, for example to compare captures. Switching it off returns the clouds to that fixed start, and switching it on picks a new random place. A seed with clocks sets the clouds' place either way.")
 NUMOS_SETTING(float, nubis3JitterAnimateKm, 1.0e9f, "rtx.atmosphere.nubis3JitterAnimateKm", 0.0f, NUMOS_NO_MAX, 0,
   "The distance, in kilometers, beyond which the cloud sampling noise stops changing every frame. By default it never stops. Lower values make distant cloud noise hold still on screen instead of shimmering.")
 NUMOS_SETTING(float, cloudEvolutionSpeed, 0.002f, "rtx.atmosphere.cloudEvolutionSpeed", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
@@ -450,7 +452,7 @@ NUMOS_SETTING(bool, cloudTemporalSmoothLagGradient, true, "rtx.atmosphere.cloudT
 NUMOS_SETTING(bool, cloudTemporalStableDepth, true, "rtx.atmosphere.cloudTemporalStableDepth", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Inside a cloud or fog bank the cloud filter finds last frame's image at the cloud's average depth, which in-cloud wobbles by tens of percent from frame to frame and makes the history swim. With this on, such pixels use a depth averaged over time instead, so the history holds still while the camera moves. The cloud depth handed to the haze is that steadier one too. Off uses this frame's depth.")
 NUMOS_SETTING(int32_t, cloudWeatherJumpResetFrames, 4, "rtx.atmosphere.cloudWeatherJumpResetFrames", 0, 30, 0,
-  "When the weather changes in a frame or two (a preset switch with no or a very short ease), the cloud filter keeps only a couple of frames of history for this many frames, so the whole sky takes on the new weather together instead of patch by patch, with stale patches and blocky fill. A gradual ease does not trigger it. 0 turns it off.")
+  "When the weather changes in a frame or two (a preset switch with no or a very short ease), the cloud filter drops nearly all of its history for this many frames, so the whole sky takes on the new weather together instead of patch by patch, with stale patches and blocky fill. A gradual ease does not trigger it. 0 turns it off.")
 NUMOS_SETTING(int32_t, cloudMarchRate, 0, "rtx.atmosphere.cloudMarchRate", 0, 3, 0,
   "How many cloud pixels are marched each frame. The others are rebuilt from neighbouring samples and the cloud filter's history.\n0: Auto, chosen from the render and output resolution: quarter rate at native resolution and mild upscaling with at least 720 render lines, full rate otherwise.\n1: Full, every pixel every frame.\n2: Quarter, one pixel of each 2x2 block per frame, for a quarter of the cost. A still view looks the same as at full rate.\n3: Sixteenth, one pixel of each 4x4 block per frame, for a sixteenth of the cost. Noisy and soft in motion.\nThe quarter and sixteenth rates need Cloud Temporal History Weight above 0.")
 NUMOS_SETTING(bool, cloudFullRateInsideCloud, true, "rtx.atmosphere.cloudFullRateInsideCloud", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
