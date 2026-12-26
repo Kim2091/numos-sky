@@ -26,7 +26,6 @@
 #include "numos/lib/haze_v3_sky_fog_lut.h"
 #include "numos/lib/haze_v3_roll_noise.h"
 #include "numos/lib/cloud_nvdf.h"
-#include "numos/lib/generate_mipmap.h"
 #include "numos/lib/aerial_perspective_binding_indices.h"
 #include "numos/lib/haze_v3_binding_indices.h"
 #include "numos/lib/multiscattering_lut_binding_indices.h"
@@ -328,7 +327,6 @@ struct Renderer::Impl {
   void ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout);
   void dispatchCloudSampleStatistics(PassRecorder& rec);
   void dispatchCloudSecondaryLut(PassRecorder& rec);
-  void generateMipmapGaussian(PassRecorder& rec, const Texture& texture);
   void resolveCloudInterleave(bool cloudInputsChanged);
 
   // Resource helpers.
@@ -359,7 +357,6 @@ struct Renderer::Impl {
   static constexpr uint32_t kCloudDetailNoise3DMipLevels = 8;
   static constexpr uint32_t kCloudSecondaryLutWidth  = 256;
   static constexpr uint32_t kCloudSecondaryLutHeight = 256;
-  static constexpr uint32_t kCloudSecondaryLutMipLevels = 6;
   static constexpr uint32_t kCloudPlacementMapSize = 512;
   // Must match lib/cloud_shadow_map.slangh.
   static constexpr uint32_t kCloudShadowMapSize = 256;
@@ -686,7 +683,7 @@ struct Renderer::Impl {
   // constants over targets that already hold them is not dispatched. m_cloudClearFrames: consecutive screen-pass
   // frames that took the clear path (both ping-pong targets hold it from 2 on). m_cloudDenoisedClear: the denoise
   // output was last written from a clear input. m_cloudDomeClearRows: dome LUT row phases (mod 4) written clear since
-  // the last non-clear write; m_cloudDomeClearFinal: all four were, and the mip chain was built from them.
+  // the last non-clear write; m_cloudDomeClearFinal: all four were.
   // m_cloudSkyTFromClearDome: the cloud sky-light LUT was last built from that final clear dome.
   uint32_t m_cloudClearFrames = 0u;
   bool     m_cloudClearSkipThisFrame = false;
@@ -696,7 +693,7 @@ struct Renderer::Impl {
   bool     m_cloudDomeSkippedThisFrame = false;
   bool     m_cloudSkyTFromClearDome = false;
 
-  Texture m_cloudSecondaryLut;  // kCloudSecondaryLutMipLevels mips
+  Texture m_cloudSecondaryLut;
   Texture m_cloudPlacementMap;
   Texture m_blueNoise;  // 128x128x64 R8 fallback when FrameInputs::blueNoise is 0
   GpuHandle blueNoise() const { return m_inputs.blueNoise ? m_inputs.blueNoise : m_blueNoise.handle; }

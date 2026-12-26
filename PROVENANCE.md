@@ -29,10 +29,6 @@ paths; the SPIR-V built after the move was byte-identical to Remix's own build:
 | `rtx/pass/atmosphere/*` (other) | `shaders/numos/lib/` |
 | `rtx/utility/*`, `rtx/concept/camera/*`, `rtx/pass/common_binding_indices.h`, `rtx/pass/instance_definitions.h` | `shaders/numos/util/` |
 
-Later, Remix's mip-chain pass (`rtx/pass/image_utils/generate_mipmap.comp.slang` and
-`generate_mipmap.h`) was added as `shaders/numos/passes/generate_mipmap.comp.slang` and
-`shaders/numos/lib/generate_mipmap.h`, for the cloud reflection table's mip chain.
-
 ## The host-independent core
 
 The Remix integration was ported into the library in `src/`: Remix's options became a plain

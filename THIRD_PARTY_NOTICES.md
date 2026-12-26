@@ -17,8 +17,6 @@ are part of these notices and must be kept. Full licence texts are in `licenses/
 | `src/blue_noise_128x128x64.h` | unmodified |
 | `shaders/numos/util/instance_definitions.h` | unmodified |
 | `shaders/numos/util/camera.h` | include path changed, wrapped in `NUMOS_SHARED_BEGIN/END` |
-| `shaders/numos/lib/generate_mipmap.h` | include path changed, wrapped in `NUMOS_SHARED_BEGIN/END` |
-| `shaders/numos/passes/generate_mipmap.comp.slang` | include paths changed |
 | `shaders/numos/util/camera.slangh`, `math.slangh`, `shader_types.h`, `shader_types.slangh` | reduced to what NUMOS uses and modified |
 | `shaders/numos/util/common_binding_indices.h` | modified: NUMOS binding slots added |
 
