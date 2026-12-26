@@ -5124,6 +5124,12 @@ namespace {
   // in arrive while the camera stands.
   constexpr float  kGroundMetersPerMeterTravelled = 0.1f;
   constexpr float  kGroundCreepMetersPerSecond = 0.25f;
+  // Further than this from the measured ground, the level in force is wrong by itself: with the fog's base far above
+  // the land, all of it lies in fog that nothing shows through (it doubles every 60 m down with a falloff of 90 m).
+  // That happens after a load on a mountain top, whose first two seconds saw only the summit, and at the edge
+  // of a high plain. Then the level closes the rest of the gap by this share a second, a lifting mist.
+  constexpr float  kGroundFarMeters = 40.0f;       // (true metres)
+  constexpr float  kGroundFarPerSecond = 0.2f;
   constexpr float  kGroundEyeHeightMeters = 1.7f;  // the camera's feet (and an interior's floor) are this far below it
   constexpr float  kGroundVisibilitySlack = 0.02f; // a probe hit is hidden if a blocker lies in front of its last 2 %
   constexpr float  kGroundFrustumMargin = 0.9f;    // a probe hit counts inside this fraction of the frustum's extent
@@ -5281,7 +5287,9 @@ void Renderer::Impl::updateGroundLevel(PassRecorder& rec, const Vector3& renderT
       if (!m_groundOutputValid || fast) {
         m_groundOutputYUp = height;
       } else {
-        const float perSecond = now <= m_groundSettleUntil ? kGroundSettleMetersPerSecond : kGroundCreepMetersPerSecond;
+        const float gapMeters = std::fabs(height - m_groundOutputYUp) / std::max(unitsPerMeter, 1e-6f);
+        const float perSecond = std::max(now <= m_groundSettleUntil ? kGroundSettleMetersPerSecond : kGroundCreepMetersPerSecond,
+                                         (gapMeters - kGroundFarMeters) * kGroundFarPerSecond);
         const float step = perSecond * unitsPerMeter * dt + kGroundMetersPerMeterTravelled * std::sqrt(dx * dx + dz * dz);
         m_groundOutputYUp += std::min(std::max(height - m_groundOutputYUp, -step), step);
       }

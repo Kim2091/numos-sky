@@ -203,6 +203,10 @@ fog and the deck stay where they were and the player rises out of them.
   as the land changes. Within 2 s of a camera cut (a load, a teleport) the level is the field's own, and
   for 8 s more it may move 4 true metres a second: an arrival settles while the picture fades in. A
   re-measurement (a new `groundSmoothingMeters`, which discards the field) glides at that rate too.
+- *Far off*: a level more than 40 true metres from the field closes the rest of the gap by a fifth a second,
+  like a mist that lifts. An arrival on a mountain top sees only the summit in its first two seconds, and at the
+  creep rate the fog's base stayed there for half an hour: all land below it lay in fog that grows by e per
+  falloff height, which from the Throat of the World in Skyrim was one flat grey sheet to the horizon.
 - *Nothing measured*: without a TLAS and without ground points, or with a TLAS in which the camera sees
   no ground (open sea, the first frames after a load), the configured level stays in force
   and `FrameOutputs::groundLevelMeasured` is false. The v3 haze then stands its height fog on the

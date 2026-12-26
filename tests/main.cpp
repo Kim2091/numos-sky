@@ -3089,6 +3089,23 @@ static void testGroundWorld(bool report) {
     }
     CHECK(zUp.accepted > 1000 && worst < 0.05);
   }
+  // An arrival on a mountain that sees only the high ground at first (it faces the slope for 5 s), then the valley:
+  // the level goes down to the region's low ground in well under a minute, not at the creep rate of the last metres.
+  {
+    Settings s;
+    s.worldScale = 0.25f;
+    const double x = 3800.0, z = 1250.0, eye = gw::eyeOnLand(x, z);
+    const gw::Trace trace = gw::simulate(frustum, 70.0, s, 200.0, [&](double t) {
+      return gw::poseAt(x, eye, z, t < 5.0 ? 90.0 : 270.0, t < 5.0 ? 25.0 : -10.0);
+    });
+    const double first = gw::datumAt(trace, 4.9), soon = gw::datumAt(trace, 45.0), last = trace.datum.back();
+    if (report || first - last <= 100.0 || soon - last >= 45.0) {
+      std::printf("== mountain: eye %.1f, level %.1f facing the slope, %.1f after 40 s of valley, %.1f at the end\n", eye, first, soon, last);
+    }
+    CHECK(first - last > 100.0);
+    CHECK(soon - last < 45.0);
+    CHECK(gw::span(trace, 20.0, 200.0).lo > last - 1.0);
+  }
   // No TLAS, and a TLAS with nothing in reach: nothing measured, the configured level.
   {
     Settings s;
