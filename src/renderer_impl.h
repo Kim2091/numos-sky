@@ -328,6 +328,7 @@ struct Renderer::Impl {
   void ensureCloudFreshTextures(PassRecorder& rec, CloudFreshLayout layout);
   void dispatchCloudSampleStatistics(PassRecorder& rec);
   void dispatchCloudSecondaryLut(PassRecorder& rec);
+  void updateBakeDrift();
   void resolveCloudInterleave(bool cloudInputsChanged);
 
   // Resource helpers.
@@ -375,6 +376,7 @@ struct Renderer::Impl {
   static constexpr uint32_t kApFarSizeY = 64;
   // aerialPerspectiveFarLutInterval: the row phase the far LUT rebuilt last (0 after a whole rebuild).
   uint32_t m_apFarIntervalPhase = 0u;
+  float    m_apFarAltitudeKm = 0.0f;  // the camera's at the last rebuild
   static constexpr uint32_t kApFarSlices = 48;
   static constexpr float kApFarRangeKm = 400.0f;
   static constexpr float kApFarLinearDepthKm = 0.5f;
@@ -677,6 +679,14 @@ struct Renderer::Impl {
   uint32_t m_cloudLastRenderFrame = 0u;
   bool     m_cloudDomeHistoryValid = false;
   uint32_t m_cloudDomePeriodThisFrame    = 1u;
+  // How the inputs of the bakes that take turns moved since the last frame (updateBakeDrift, bake_turns.h).
+  AtmosphereArgs m_bakeLastArgs {};
+  bool     m_bakeLastArgsValid = false;
+  float    m_bakeDriftSteps = 0.0f;
+  bool     m_bakeSettingsChanged = true;
+  bool     m_farLutSettingsChanged = true;  // the same without the wind's and the camera's steps
+  // After the dome started over, the frames for which it is still baked whole, so its noise averages out quickly.
+  uint32_t m_cloudDomeSettleFrames = 0u;
   // The dome has no history to blend with this frame (camera cut, or never baked).
   bool     m_cloudDomeResetThisFrame     = true;
   uint32_t m_cloudBakeWindowFrames = 0u;

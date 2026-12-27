@@ -37,6 +37,7 @@
 #include "numos/weather.h"
 
 #include "../src/cloud_shadow_schedule.h"
+#include "../src/bake_turns.h"
 #include "../src/ground_field.h"
 #include "../src/haze_roll.h"
 #include "../src/haze_volumes.h"
@@ -57,7 +58,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 302 + 7 * kMaxMoons);
+  CHECK(infos.size() == 303 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -3688,6 +3689,117 @@ static void testMarchRate() {
   CHECK(stride(mediumOff, 626, 1080) == 1);
 }
 
+// What counts as a drift, a fast change and a jump for the bakes that take turns (src/bake_turns.h).
+static void testBakeTurns() {
+  AtmosphereArgs a {};
+  a.sunDirection = vec3(0.0f, 0.6f, 0.8f);
+  a.sunIlluminance = vec3(4.0f, 4.0f, 3.0f);
+  a.cloudCoverageMean = 0.5f;
+  a.cloudDensity = 20.0f;
+  a.cloudCurlStrengthKm = 0.25f;
+  a.moons[1].direction = vec3(0.0f, 1.0f, 0.0f);
+  const auto steps = [&](auto change) {
+    AtmosphereArgs b = a;
+    change(b);
+    return bakeDriftSteps(a, b);
+  };
+  const auto near = [](float value, float expected) { return std::fabs(value - expected) < 0.02f * expected; };
+  CHECK(steps([](AtmosphereArgs&) {}) == 0.0f);
+  const float turn = 0.1f * 3.14159265f / 180.0f;
+  CHECK(near(steps([&](AtmosphereArgs& b) {
+    b.sunDirection = vec3(0.0f, 0.6f * std::cos(turn) - 0.8f * std::sin(turn), 0.6f * std::sin(turn) + 0.8f * std::cos(turn));
+  }), 1.0f));
+  CHECK(near(steps([](AtmosphereArgs& b) { b.cloudCoverageMean += 0.01f; }), 1.0f));
+  CHECK(near(steps([](AtmosphereArgs& b) { b.cloudDensity *= 0.98f; }), 2.0f));
+  // One channel is enough, measured against the light's largest.
+  CHECK(near(steps([](AtmosphereArgs& b) { b.sunIlluminance.z -= 0.08f; }), 2.0f));
+  // A layer switched on, light that doubles with the pre-exposure, and a value that is no number are jumps.
+  CHECK(steps([](AtmosphereArgs& b) { b.cloudLayer2Enable = 1u; }) >= kBakeJumpSteps);
+  CHECK(steps([](AtmosphereArgs& b) { b.sunIlluminance = b.sunIlluminance * 2.0f; }) >= kBakeJumpSteps);
+  CHECK(steps([](AtmosphereArgs& b) { b.cloudDensity = std::nanf(""); }) >= kBakeJumpSteps);
+  // A moon that is off may move as it likes.
+  const auto moveMoon = [](AtmosphereArgs& b) { b.moons[1].direction = vec3(1.0f, 0.0f, 0.0f); };
+  CHECK(steps(moveMoon) == 0.0f);
+  a.moons[1].enabled = 1.0f;
+  CHECK(steps(moveMoon) >= kBakeJumpSteps);
+  // Holding the drift leaves only the settings different.
+  AtmosphereArgs b = a;
+  b.cloudCoverageMean = 0.9f;
+  b.sunDirection = vec3(1.0f, 0.0f, 0.0f);
+  moveMoon(b);
+  b.cloudPhaseG1 = 0.7f;
+  holdBakeDrift(a, b);
+  CHECK(bakeDriftSteps(a, b) == 0.0f && b.cloudPhaseG1 == 0.7f);
+
+  CHECK(bakeTurn(0.0f, false, 16.0f, 2.0f) == BakeTurn::Part);
+  CHECK(bakeTurn(0.12f, false, 16.0f, 2.0f) == BakeTurn::Part);
+  CHECK(bakeTurn(0.13f, false, 16.0f, 2.0f) == BakeTurn::Whole);
+  CHECK(bakeTurn(0.0f, true, 16.0f, 2.0f) == BakeTurn::Whole);
+  CHECK(bakeTurn(kBakeJumpSteps, false, 16.0f, 2.0f) == BakeTurn::Fresh);
+}
+
+// cloudSecondaryLutDriftInterleave: a slow weather change keeps the dome on its row turns, where without the option any
+// change bakes it whole. A fast one bakes it whole and blended. A jump starts it over in that same frame, and it stays
+// whole while it settles. The far LUT's turns (aerialPerspectiveFarLutInterval) follow the same measure without the
+// option.
+static void testBakeTurnsRenderer() {
+  for (const bool on : { false, true }) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.hazeMode = 1;
+    s.cloudCoverageMean = 0.5f;
+    // The clouds start at a random place, so their own motion would pass a step of the dome's key at random.
+    s.cloudWindSpeed = s.cloudEvolutionSpeed = s.cloudBoilSpeed = 0.0f;
+    s.cloudSecondaryLutDriftInterleave = on;
+    s.aerialPerspectiveFarLutInterval = 4;
+    uint32_t frame = 1u;
+    struct Dome { uint32_t period; bool reset, farWhole; };
+    const auto run = [&]() {
+      renderer.setSettings(s);
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame++);
+      const uint32_t word = gpu.bound<AtmosphereArgs>(PassId::cloud_secondary_lut, 0).back().cloudDomeInterleave;
+      const bool whole = std::count(gpu.passes.begin() + before, gpu.passes.end(), uint32_t(PassId::aerial_perspective_far)) == 1;
+      return Dome { word & 0xFFu, (word & 0x10000u) != 0u, whole };
+    };
+    for (int i = 0; i < 16; ++i) {
+      const Dome d = run();
+      CHECK(d.reset == (i == 0));
+    }
+    CHECK(run().period == 4u);
+    // Slow: 0.05 % a frame, about 25 seconds for the whole range at 80 frames a second.
+    for (int i = 0; i < 12; ++i) {
+      s.cloudDensity *= 1.0005f;
+      const Dome d = run();
+      CHECK(d.period == (on ? 4u : 1u) && !d.reset && !d.farWhole);
+    }
+    // Fast: 1 % a frame.
+    for (int i = 0; i < 4; ++i) {
+      s.cloudDensity *= 1.01f;
+      const Dome d = run();
+      CHECK(d.period == 1u && !d.reset && d.farWhole);
+    }
+    CHECK(run().period == 4u);
+    // A jump, in the frame it happens.
+    s.cloudDensity *= 0.5f;
+    Dome d = run();
+    CHECK(d.period == 1u && d.reset == on && d.farWhole);
+    for (int i = 0; i < 8; ++i) {
+      d = run();
+      CHECK(d.period == (on ? 1u : 4u) && !d.reset && !d.farWhole);
+    }
+    CHECK(run().period == 4u);
+    // A setting that is not weather: whole for its frame, blended.
+    s.cloudPhaseG1 *= 0.9f;
+    d = run();
+    CHECK(d.period == 1u && !d.reset);
+    CHECK(run().period == 4u);
+    renderer.releaseGpuResources(gpu);
+  }
+}
+
 // The clouds' clear-sky skip (docs/cloud-temporal-filter.md, "Clear sky"). With no cloud in the sky the screen
 // pass, its denoise, the dome bake and the cloud sky-light LUT would rewrite targets that already hold their clear
 // constants: from the third clear frame on (both screen ping-pong copies written clear), and once every dome row was
@@ -4503,6 +4615,8 @@ int main(int argc, char** argv) {
   testGroundStandIn();
   testGroundWorld(std::getenv("NUMOS_GROUND_REPORT") != nullptr);
   testMarchRate();
+  testBakeTurns();
+  testBakeTurnsRenderer();
   testCloudClearSkip();
   testCloudHalfMarch();
   testExponentialColumn();
