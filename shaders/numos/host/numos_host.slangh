@@ -1270,6 +1270,10 @@ static uint2 s_numosGlowPixel = uint2(0xffffffffu, 0xffffffffu);
 static float s_numosGlowEnd = -1.0f;
 static vec3 s_numosGlow = vec3(0.0f);
 
+// The haze the last numosApplyHaze of this invocation laid over its radiance, for numosApplySameHaze.
+static NumosAirComposite s_numosLastHaze;
+static bool s_numosLastHazeValid = false;
+
 // The haze v3 composite over `radianceOutput` (see numosApplyAerialPerspective for the arguments).
 // airInScatter and airTransmittance report what it laid over the pixel; v3NearInScatter is the real-time
 // near field's in-scatter at the pixel even when the reference replaced it, for the error view.
@@ -1312,6 +1316,7 @@ void numosApplyHazeWith<V : IHazeVolumes, D : IHazeColumnDepth>(
   airInScatter = vec3(0.0f);
   airTransmittance = vec3(1.0f);
   v3NearInScatter = vec3(0.0f);
+  s_numosLastHazeValid = false;
   if (args.apFroxelSizeX == 0u || hostSkyOverride)
   {
     return;
@@ -1322,9 +1327,8 @@ void numosApplyHazeWith<V : IHazeVolumes, D : IHazeColumnDepth>(
   const vec3 dirWorld = normalize(ray.worldDirection);
   const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
   // The glow depends only on the pixel's ray and where it ends, so a layer of the same pixel that ends at the same
-  // distance reuses it (s_numosGlow*): the sky layer the host tracks beside each radiance layer, and the PSR
-  // layers that all end at the reflecting surface. Up to 8 copies of the per-light tap loop per pixel became one
-  // or two, with an identical result.
+  // distance reuses it (s_numosGlow*), with an identical result. A second radiance under the same air does not need
+  // another evaluation at all: numosApplySameHaze.
   const float glowEnd = primaryMiss ? rangeDistance : min(viewDistance, rangeDistance);
   vec3 glow;
   if (all(pixelCoordinate == s_numosGlowPixel) && glowEnd == s_numosGlowEnd)
@@ -1346,6 +1350,8 @@ void numosApplyHazeWith<V : IHazeVolumes, D : IHazeColumnDepth>(
                                                     glow, saturate(cloudOverPixel.a), v3NearInScatter);
   numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter,
                 airTransmittance);
+  s_numosLastHaze = c;
+  s_numosLastHazeValid = true;
   // The visibility debug views (rtx.atmosphere.aerialPerspectiveDebugView 1, 2, 6 and 7) under v3: the
   // froxels' traced sun and sky visibility. A sealed space shows none, a frame that traced nothing all.
   const uint view = args.apDebugView;
@@ -1364,6 +1370,26 @@ void numosApplyHazeWith<V : IHazeVolumes, D : IHazeColumnDepth>(
     }
     radianceOutput = color * args.apDebugRadianceScale;
   }
+}
+
+// Lays the haze of the last numosApplyHaze over another radiance of the same pixel, at the same distance and under the
+// same cloud: the part of the pixel a host tracks beside the whole (Remix's sky layer, for the upscaler's bias mask).
+// Evaluating the haze costs far more than laying it, and does not depend on the radiance.
+// Leaves the radiance as it is where numosApplyHaze did.
+void numosApplySameHaze(
+  vec3 volumeAttenuation,
+  vec3 radianceThroughput,
+  vec4 cloudOverPixel,
+  inout vec3 radianceOutput)
+{
+  if (!s_numosLastHazeValid)
+  {
+    return;
+  }
+  vec3 airInScatter;
+  vec3 airTransmittance;
+  numosApplyAir(s_numosLastHaze, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, airInScatter,
+                airTransmittance);
 }
 
 // Without the local fog volumes: the per-pixel lamp glow ignores them (hazeGlow).
@@ -1889,6 +1915,106 @@ float numosCloudDepthVisibility(float entryKm, float meanKm, float surfaceKm, fl
   return saturate(frontAlpha / cloudAlpha);
 }
 
+// This frame's cloud over a pixel, for numosLayCloud.
+struct NumosCloudComposite
+{
+  vec4  cloud;                 // premultiplied colour with the haze in front of it, opacity
+  float opaqueVisibility;      // how much of it lies in front of the opaque result,
+  float foregroundVisibility;  // the foreground layer
+  float alphaVisibility;       // and the alpha-blended surface: 0 to 1
+};
+
+// Reads the cloud over a pixel (see numosApplyCloudComposite for the arguments).
+NumosCloudComposite numosEvaluateCloud(
+  Camera camera,
+  AtmosphereArgs args,
+  Texture2D<float4> cloudRender,
+  Texture2D<float4> cloudDepth,
+  Texture3D<float4> apFarScatter,
+  Texture3D<float4> apFarTransmittance,
+  SamplerState apSampler,
+  uint2 pixelCoordinate,
+  bool alphaBlendSurfaceValid,
+  float alphaBlendHitDistance,
+  float foregroundDepthKm,
+  bool performedPSR)
+{
+  NumosCloudComposite c;
+  c.cloud = vec4(0.0f);
+  c.opaqueVisibility = 0.0f;
+  c.foregroundVisibility = 0.0f;
+  c.alphaVisibility = 0.0f;
+  if (args.cloudRenderRTEnable == 0u || performedPSR)
+  {
+    return c;
+  }
+
+  const vec2 depthKm = cloudDepth.Load(int3(pixelCoordinate, 0)).xy;
+  const float entryKm = depthKm.x;
+  const float meanKm = depthKm.y;
+  const vec4 cloudSample = cloudRender.Load(int3(pixelCoordinate, 0));
+  vec4 cloud = vec4(cloudSample.rgb, 1.0f - cloudSample.a);
+
+  // The march already carries the aerial perspective in front of the cloud (cloudAerialPerspective),
+  // but only the atmosphere's. The height fog between the near field's edge and the cloud (the near
+  // field itself is numosApplyAerialPerspective's) is applied here, extinction and in-scatter, and
+  // numosApplyAerialPerspective leaves the cloud's share alone.
+  if (hazeV3Active(args))
+  {
+    // v3 lays its own far fog over the cloud (numosHazeFogCloud), where the legacy fog below is unshadowed.
+    if (args.fogExtinctionPerKm > 0.0f && cloud.a > 0.0f && args.hazeInterior == 0u)
+    {
+      cloud.rgb = numosHazeFogCloud(camera, args, apFarScatter, apFarTransmittance, apSampler, pixelCoordinate, meanKm, cloud);
+    }
+  }
+  else if (args.fogExtinctionPerKm > 0.0f && meanKm > 0.0f && cloud.a > 0.0f)
+  {
+    const vec2 cloudScreenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
+    const CameraDirections cloudRay = cameraScreenUVToDirection(camera, cloudScreenUV, false);
+    const vec3 cloudDirYUp = normalize(worldToAtmosphereYUp(cloudRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0u));
+    const float meanWorld = numosKmToWorld(meanKm, args);
+    const float nearEdgeWorld = min(args.apFroxelRange / max(abs(cloudRay.viewDirection.z), 1e-6f), meanWorld);
+    const float fogTFront = exp(-apFogOpticalDepth(cloudDirYUp, nearEdgeWorld, meanWorld, args));
+    cloud.rgb = cloud.rgb * fogTFront + numosFarFogRadiance(cloudDirYUp, args) * ((1.0f - fogTFront) * cloud.a);
+  }
+
+  c.cloud = cloud;
+  c.opaqueVisibility = 1.0f;
+  // Alpha-blended surfaces and the foreground layer are gated by their own distance.
+  if (foregroundDepthKm > 0.0f && entryKm >= 0.0f)
+  {
+    c.foregroundVisibility = numosCloudDepthVisibility(entryKm, meanKm, foregroundDepthKm, cloud.a);
+  }
+  if (alphaBlendSurfaceValid && entryKm >= 0.0f)
+  {
+    c.alphaVisibility = numosCloudDepthVisibility(entryKm, meanKm, numosWorldToKm(alphaBlendHitDistance, args), cloud.a);
+  }
+  return c;
+}
+
+// Lays an evaluated cloud over the host's radiances. A host that tracks a part of its radiances beside the whole (Remix's
+// sky layer) calls it once for each, with one numosEvaluateCloud.
+void numosLayCloud(
+  NumosCloudComposite c,
+  float backgroundAlpha,
+  vec3 radianceThroughput,
+  inout vec3 radianceOutput,
+  inout vec3 alphaBlendOutput,
+  inout vec3 foregroundRadiance,
+  out vec4 cloudOverPixel)
+{
+  // Premultiplied over, with the same foreground throughput as the sky it replaces.
+  cloudOverPixel = vec4(c.cloud.rgb * c.opaqueVisibility * radianceThroughput, c.cloud.a * c.opaqueVisibility);
+  radianceOutput = radianceOutput * (1.0f - cloudOverPixel.a) + cloudOverPixel.rgb;
+
+  foregroundRadiance = foregroundRadiance * (1.0f - c.cloud.a * c.foregroundVisibility)
+    + c.cloud.rgb * c.foregroundVisibility * saturate(vec3(1.0f) - radianceThroughput);
+
+  // The in-scatter carries the surface's coverage factor so a mostly transparent surface does not receive the cloud twice.
+  alphaBlendOutput = alphaBlendOutput * (1.0f - c.cloud.a * c.alphaVisibility)
+    + c.cloud.rgb * c.alphaVisibility * (1.0f - backgroundAlpha);
+}
+
 // Composites this frame's cloud render (FrameOutputs::cloudRender/cloudDepth) over the host's image:
 // premultiplied-over on the opaque result, depth-aware on a separate foreground layer and on
 // alpha-blended surfaces, with the far-field air's in-scatter in front of the cloud.
@@ -1918,62 +2044,7 @@ void numosApplyCloudComposite(
   bool performedPSR,
   out vec4 cloudOverPixel)
 {
-  cloudOverPixel = vec4(0.0f);
-  if (args.cloudRenderRTEnable == 0u)
-  {
-    return;
-  }
-
-  const vec2 depthKm = cloudDepth.Load(int3(pixelCoordinate, 0)).xy;
-  const float entryKm = depthKm.x;
-  const float meanKm = depthKm.y;
-  const vec4 cloudSample = cloudRender.Load(int3(pixelCoordinate, 0));
-  vec4 cloud = vec4(cloudSample.rgb, 1.0f - cloudSample.a);
-  float opaqueVisibility = performedPSR ? 0.0f : 1.0f;
-
-  // The march already carries the aerial perspective in front of the cloud (cloudAerialPerspective),
-  // but only the atmosphere's. The height fog between the near field's edge and the cloud (the near
-  // field itself is numosApplyAerialPerspective's) is applied here, extinction and in-scatter, and
-  // numosApplyAerialPerspective leaves the cloud's share alone.
-  if (hazeV3Active(args))
-  {
-    // v3 lays its own far fog over the cloud (numosHazeFogCloud), where the legacy fog below is unshadowed.
-    if (args.fogExtinctionPerKm > 0.0f && cloud.a > 0.0f && args.hazeInterior == 0u)
-    {
-      cloud.rgb = numosHazeFogCloud(camera, args, apFarScatter, apFarTransmittance, apSampler, pixelCoordinate, meanKm, cloud);
-    }
-  }
-  else if (args.fogExtinctionPerKm > 0.0f && meanKm > 0.0f && cloud.a > 0.0f)
-  {
-    const vec2 cloudScreenUV = cameraPixelCoordinateToScreenUV(camera, ivec2(pixelCoordinate));
-    const CameraDirections cloudRay = cameraScreenUVToDirection(camera, cloudScreenUV, false);
-    const vec3 cloudDirYUp = normalize(worldToAtmosphereYUp(cloudRay.worldDirection, args.isZUp != 0u, args.flipUpAxis != 0u));
-    const float meanWorld = numosKmToWorld(meanKm, args);
-    const float nearEdgeWorld = min(args.apFroxelRange / max(abs(cloudRay.viewDirection.z), 1e-6f), meanWorld);
-    const float fogTFront = exp(-apFogOpticalDepth(cloudDirYUp, nearEdgeWorld, meanWorld, args));
-    cloud.rgb = cloud.rgb * fogTFront + numosFarFogRadiance(cloudDirYUp, args) * ((1.0f - fogTFront) * cloud.a);
-  }
-
-  // Premultiplied over, with the same foreground throughput as the sky it replaces.
-  radianceOutput = radianceOutput * (1.0f - cloud.a * opaqueVisibility)
-                 + cloud.rgb * opaqueVisibility * radianceThroughput;
-  cloudOverPixel = vec4(cloud.rgb * opaqueVisibility * radianceThroughput, cloud.a * opaqueVisibility);
-
-  if (foregroundDepthKm > 0.0f && entryKm >= 0.0f && !performedPSR) {
-    const float visibility = numosCloudDepthVisibility(entryKm, meanKm, foregroundDepthKm, cloud.a);
-    foregroundRadiance = foregroundRadiance * (1.0f - cloud.a * visibility)
-      + cloud.rgb * visibility * saturate(vec3(1.0f) - radianceThroughput);
-  }
-
-  // Alpha-blended surfaces, gated by their own hit distance; in-scatter carries the surface's
-  // coverage factor so a mostly transparent surface does not receive the cloud twice.
-  if (alphaBlendSurfaceValid && entryKm >= 0.0f && !performedPSR)
-  {
-    const float alphaSurfaceKm = numosWorldToKm(alphaBlendHitDistance, args);
-    const float alphaVisibility = numosCloudDepthVisibility(entryKm, meanKm, alphaSurfaceKm, cloud.a);
-
-    const float alphaTransmittance = 1.0f - cloud.a * alphaVisibility;
-    const vec3  alphaInScatter     = cloud.rgb * alphaVisibility * (1.0f - backgroundAlpha);
-    alphaBlendOutput = alphaBlendOutput * alphaTransmittance + alphaInScatter;
-  }
+  const NumosCloudComposite c = numosEvaluateCloud(camera, args, cloudRender, cloudDepth, apFarScatter, apFarTransmittance,
+    apSampler, pixelCoordinate, alphaBlendSurfaceValid, alphaBlendHitDistance, foregroundDepthKm, performedPSR);
+  numosLayCloud(c, backgroundAlpha, radianceThroughput, radianceOutput, alphaBlendOutput, foregroundRadiance, cloudOverPixel);
 }
