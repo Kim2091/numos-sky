@@ -38,6 +38,16 @@ outputs()                    ◀───      textures, samplers, args buffer, 
 
 The full per-frame contract (call order, when outputs are valid, ownership, barriers, threading) is in the comments of `include/numos/renderer.h` and `include/numos/gpu.h`.
 
+### Baked tables while the weather changes
+
+A blend between two weathers moves the cloud layer's base and depth, the coverage and the air on every frame. Nothing may be baked whole on each of those frames:
+
+- The cloud shadow maps (two maps of four levels) keep every level that still holds the cloud layer and bake the levels again in turn, a few rows per frame. While the layer moves, each level's window is widened by 100 m above and below it, and the rows per frame rise so that a round of all levels ends within 75 m of movement (`src/cloud_shadow_schedule.h`). Only a level whose window the layer has left, after a jump, is baked whole in that frame.
+- The multiscattering table is baked over eight frames while the air drifts. If a part of the medium is more than 9% away from the last finished table, or anything but the medium changed, it is baked whole at once.
+- The transmittance and sky view tables are cheap and are baked whole whenever their inputs change.
+
+`testWeatherBlendBakes` in `tests/main.cpp` counts the rows baked per frame through a ten second and a two second blend.
+
 ## Units and scale
 
 The host's world and NUMOS's own differ by **one similarity transform**, applied where values cross

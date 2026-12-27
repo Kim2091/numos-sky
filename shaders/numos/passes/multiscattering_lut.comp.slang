@@ -51,7 +51,8 @@
 // light's complete multiple scattering (Eq. 11). Neither is baked in; callers apply each once.
 // All orders are included, so dense atmospheres turn milky rather than dark as density rises.
 //
-// The bake re-runs only when the atmosphere parameters change.
+// The bake re-runs only when the atmosphere parameters change: whole after a jump, a few rows per
+// frame while they drift (Renderer::computeLuts).
 
 #include "numos/lib/atmosphere_common.slangh"
 #include "numos/lib/multiscattering_lut_binding_indices.h"
@@ -224,8 +225,10 @@ vec3 computeMultiscattering<let SQRT_DIRECTIONS : int, let STEPS : int>(
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void main(uint2 threadId : SV_DispatchThreadID) {
+void main(uint2 dispatchId : SV_DispatchThreadID) {
   AtmosphereArgs args = atmosphereArgs;
+  // The first row of this chunk: a drifting air is baked a few rows per frame.
+  const uint2 threadId = uint2(dispatchId.x, dispatchId.y + args.cloudShadowBakeRow0);
   // The LUT is indexed by altitude above the planet alone, so the planet centre must sit exactly
   // planetRadius below a sample at (0, altitude, 0); getPlanetCenter would add cameraAltitudeKm.
   args.cameraAltitudeKm = 0.0f;

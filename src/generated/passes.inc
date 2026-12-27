@@ -49,7 +49,7 @@ NUMOS_PASS(haze_v3_lit_medium, "haze_v3_lit_medium.comp.spv", 0x1690f1f88dd2c98d
 NUMOS_PASS(haze_v3_reference, "haze_v3_reference.comp.spv", 0x17465f6887fb3498ull, 8, 8, 1, 0, 399, 17)
 NUMOS_PASS(haze_v3_reference_traced, "haze_v3_reference_traced.comp.spv", 0xbfd8652da90a7e79ull, 8, 8, 1, 0, 416, 18)
 NUMOS_PASS(haze_v3_volume_mask, "haze_v3_volume_mask.comp.spv", 0xf117655fc838638full, 4, 4, 4, 0, 434, 5)
-NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0xac00bc77fdadc371ull, 8, 8, 1, 0, 439, 4)
+NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0x6e222299e2d92b74ull, 8, 8, 1, 0, 439, 4)
 NUMOS_PASS(sky_view_lut, "sky_view_lut.comp.spv", 0x98eada199ed77d22ull, 16, 16, 1, 0, 443, 6)
 NUMOS_PASS(transmittance_lut, "transmittance_lut.comp.spv", 0xbe2a375f59d5f984ull, 16, 16, 1, 0, 449, 2)
 #undef NUMOS_PASS

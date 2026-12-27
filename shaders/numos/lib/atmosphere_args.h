@@ -371,7 +371,8 @@ struct AtmosphereArgs {
   vec4 cloudShadowHalfU[2];
   vec4 cloudShadowCenterV[2];
   vec4 cloudShadowHalfV[2];
-  // The bake dispatch only: map | cascade << 4 | slot << 8, and the first texel row of this chunk.
+  // The bake dispatch only: map | cascade << 4 | slot << 8, and the first texel row of this chunk
+  // (the multiscattering table's bake uses the row too).
   uint cloudShadowBakeTarget;
   uint cloudShadowBakeRow0;
   float nightSkyGain;  // rtx.atmosphere.nightGainStops as the factor in force (twilight-faded), for the star field

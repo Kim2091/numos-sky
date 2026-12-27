@@ -171,7 +171,8 @@ struct Renderer::Impl {
 
   void createLutResources(PassRecorder& rec);
   void dispatchTransmittanceLut(PassRecorder& rec);
-  void dispatchMultiscatteringLut(PassRecorder& rec);
+  // `rows` rows of the table from `row0` on, with the air of `args`.
+  void dispatchMultiscatteringLut(PassRecorder& rec, AtmosphereArgs args, uint32_t row0, uint32_t rows);
   void dispatchSkyViewLut(PassRecorder& rec);
   // Aerial perspective (docs/aerial-perspective-v2.md).
   struct ApGrid {
@@ -286,6 +287,8 @@ struct Renderer::Impl {
   static constexpr uint32_t kTransmittanceLutWidth = 512;
   static constexpr uint32_t kTransmittanceLutHeight = 128;
   static constexpr uint32_t kMultiscatteringLutSize = 32;
+  // Frames one bake of the multiscattering table is spread over while the air only drifts.
+  static constexpr uint32_t kMultiscatteringBakeFrames = 8;
   static constexpr uint32_t kSkyViewLutWidth = 512;
   static constexpr uint32_t kSkyViewLutHeight = 256;
   static constexpr uint32_t kCloudSkyTransmittanceLutWidth = 32;
@@ -466,6 +469,8 @@ struct Renderer::Impl {
     Vector3 dir { 0.0f, 1.0f, 0.0f };
     float   centerU = 0.0f, halfU = 1.0f, centerV = 0.0f, halfV = 1.0f;
     Vector2 bakeCameraCloudXZ { 0.0f, 0.0f };
+    float   slabBaseKm = 0.0f, slabTopKm = 0.0f;  // the cloud layer it was baked for
+    float   slabReachKm = 0.0f;  // how far the layer may move before the window no longer holds it
     uint32_t slot = 0;
     uint32_t bake = 0;  // CloudShadowMapState::bakes when it was baked
   };
@@ -482,6 +487,10 @@ struct Renderer::Impl {
     // The sun's turn per frame, smoothed, for the re-bake rate (cloudShadowMapMaxLagDegrees).
     Vector3  lastSunDir { 0.0f, 0.0f, 0.0f };
     float    sunDegreesPerFrame = 0.0f;
+    // The cloud layer's move per frame, smoothed, for the same.
+    bool     slabKnown = false;
+    float    lastSlabBaseKm = 0.0f, lastSlabTopKm = 0.0f;
+    float    slabKmPerFrame = 0.0f;
   } m_cloudShadow;
   CloudShadowCascade cloudShadowCascadeFor(uint32_t map, uint32_t k, const AtmosphereArgs& current) const;
   void dispatchCloudShadowMapRows(PassRecorder& rec, uint32_t map, uint32_t k, const CloudShadowCascade& params,
@@ -667,6 +676,15 @@ struct Renderer::Impl {
   AtmosphereArgs m_cachedArgs {};
   AtmosphereArgs m_cachedSkyViewKey = {};
   AtmosphereArgs m_cachedTransmittanceMsKey = {};
+  // The multiscattering table while the air drifts: baked a few rows per frame, over the old table.
+  struct MultiscatteringBake {
+    AtmosphereArgs doneKey = {};  // the last table finished
+    AtmosphereArgs jobKey = {};   // the one being baked, and its args
+    AtmosphereArgs jobArgs = {};
+    bool     behind = false;      // the air has moved on since the last bake began
+    bool     jobActive = false;
+    uint32_t jobRow = 0;
+  } m_multiscatteringBake;
   AtmosphereArgs m_cachedVoxelGridKey = {};
 
   float    m_cloudAnchorSpeedEmaKm    = 0.0f;
