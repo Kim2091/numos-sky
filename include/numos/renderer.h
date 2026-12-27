@@ -264,6 +264,10 @@ struct FrameOutputs {
   GpuHandle cloudSkyTransmittanceLut = 0;
   GpuHandle cloudShadowMap = 0;  // the cloud sun-space shadow map (Texture3D, RG16F); see numos_host.slangh
   GpuHandle cloudSecondaryLut = 0;  // with mips
+  GpuHandle hazeSkyTable = 0;  // the v3 haze's fog colour per sky direction (numosHazeSkyFromTable)
+  // The v3 haze's fog colour past the froxel range for the camera's sky rays, per froxel column. A host binds it to
+  // AtmosphereHazeSkyScreen and defines NUMOS_HAZE_SKY_SCREEN; 0 (alpha 0 when read) lights the fog per pixel.
+  GpuHandle hazeSkyScreen = 0;
   GpuHandle cloudRender = 0, cloudDepth = 0;
   // Aerial perspective (docs/aerial-perspective-v2.md): near-field in-scatter, far-field LUT, the
   // near field's radiance cache (for numosAirSegment) and the host's local-light injection target.

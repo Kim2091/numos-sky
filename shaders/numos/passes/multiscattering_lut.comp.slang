@@ -172,8 +172,16 @@ MultiscatterIntegral integrateDirection<let STEPS : int>(
   return result;
 }
 
+// One group works on one texel and shares its directions out over the lanes. A lane that walked all of a texel's
+// directions itself (up to 256 of 40 steps each) would leave most of the GPU idle until it is done, since the table has
+// few texels.
+static const uint kLaneCount = 64;
+groupshared vec3 gs_secondOrderLuminance[kLaneCount];
+groupshared vec3 gs_transferFactor[kLaneCount];
+
+// Every lane of the group calls this with the same values besides its index. Only lane 0 gets the result.
 vec3 computeMultiscattering<let SQRT_DIRECTIONS : int, let STEPS : int>(
-  float altitude, float sunZenithCosAngle, AtmosphereArgs args) {
+  float altitude, float sunZenithCosAngle, AtmosphereArgs args, uint lane) {
   const vec3 samplePos = vec3(0.0f, clamp(altitude, 0.0f, args.atmosphereThickness), 0.0f);
 
   const float sunZenithSinAngle = sqrt(max(0.0f, 1.0f - sunZenithCosAngle * sunZenithCosAngle));
@@ -186,21 +194,32 @@ vec3 computeMultiscattering<let SQRT_DIRECTIONS : int, let STEPS : int>(
   // 4pi/N weight. Those equations also apply p_u to the whole per-direction integral, on top of the
   // p_u that Equation 6 already applies to its own single scattering term. Uniform sphere sampling
   // needs no Jacobian, so the weight below is exact.
-  for (uint i = 0; i < uint(SQRT_DIRECTIONS); ++i) {
-    for (uint j = 0; j < uint(SQRT_DIRECTIONS); ++j) {
-      const float u = (float(i) + 0.5f) / float(SQRT_DIRECTIONS);
-      const float v = (float(j) + 0.5f) / float(SQRT_DIRECTIONS);
+  for (uint k = lane; k < uint(SQRT_DIRECTIONS * SQRT_DIRECTIONS); k += kLaneCount) {
+    const float u = (float(k / uint(SQRT_DIRECTIONS)) + 0.5f) / float(SQRT_DIRECTIONS);
+    const float v = (float(k % uint(SQRT_DIRECTIONS)) + 0.5f) / float(SQRT_DIRECTIONS);
 
-      const float theta = 2.0f * kPi * u;
-      const float cosPhi = 1.0f - 2.0f * v;
-      const float sinPhi = sqrt(max(0.0f, 1.0f - cosPhi * cosPhi));
-      const vec3 rayDir = vec3(sinPhi * cos(theta), cosPhi, sinPhi * sin(theta));
+    const float theta = 2.0f * kPi * u;
+    const float cosPhi = 1.0f - 2.0f * v;
+    const float sinPhi = sqrt(max(0.0f, 1.0f - cosPhi * cosPhi));
+    const vec3 rayDir = vec3(sinPhi * cos(theta), cosPhi, sinPhi * sin(theta));
 
-      const MultiscatterIntegral integral = integrateDirection<STEPS>(samplePos, rayDir, sunDir, args);
+    const MultiscatterIntegral integral = integrateDirection<STEPS>(samplePos, rayDir, sunDir, args);
 
-      secondOrderLuminance += integral.secondOrderLuminance;
-      transferFactor += integral.transferFactor;
-    }
+    secondOrderLuminance += integral.secondOrderLuminance;
+    transferFactor += integral.transferFactor;
+  }
+
+  gs_secondOrderLuminance[lane] = secondOrderLuminance;
+  gs_transferFactor[lane] = transferFactor;
+  GroupMemoryBarrierWithGroupSync();
+  if (lane != 0) {
+    return vec3(0.0f);
+  }
+  secondOrderLuminance = vec3(0.0f);
+  transferFactor = vec3(0.0f);
+  for (uint n = 0; n < kLaneCount; ++n) {
+    secondOrderLuminance += gs_secondOrderLuminance[n];
+    transferFactor += gs_transferFactor[n];
   }
 
   // The sphere solid angle and the outer p_u cancel exactly, leaving the mean over directions.
@@ -223,9 +242,11 @@ vec3 computeMultiscattering<let SQRT_DIRECTIONS : int, let STEPS : int>(
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
-void main(uint2 threadId : SV_DispatchThreadID) {
+[numthreads(kLaneCount, 1, 1)]
+void main(uint2 groupId : SV_GroupID, uint lane : SV_GroupIndex) {
   AtmosphereArgs args = atmosphereArgs;
+  // A small change of the medium bakes the table a few rows per frame, from this row on.
+  const uint2 threadId = uint2(groupId.x, groupId.y + args.cloudShadowBakeRow0);
   // The LUT is indexed by altitude above the planet alone, so the planet centre must sit exactly
   // planetRadius below a sample at (0, altitude, 0); getPlanetCenter would add cameraAltitudeKm.
   args.cameraAltitudeKm = 0.0f;
@@ -244,8 +265,10 @@ void main(uint2 threadId : SV_DispatchThreadID) {
     const float twilightAltitude = textureCoordToUnitRange(twilightUv.y, args.multiscatteringLutSize)
                                  * args.atmosphereThickness;
     const vec3 psi = computeMultiscattering<kTwilightSqrtDirectionCount, kTwilightMarchStepCount>(
-      twilightAltitude, twilightMu, args);
-    multiscatteringLutOutput[threadId] = float4(log2(max(psi, vec3(kMultiscatteringTwilightFloor))), 1.0f);
+      twilightAltitude, twilightMu, args, lane);
+    if (lane == 0) {
+      multiscatteringLutOutput[threadId] = float4(log2(max(psi, vec3(kMultiscatteringTwilightFloor))), 1.0f);
+    }
     return;
   }
 
@@ -256,7 +279,9 @@ void main(uint2 threadId : SV_DispatchThreadID) {
   float sunZenithCosAngle = textureCoordToUnitRange(uv.x, args.multiscatteringLutSize) * 2.0f - 1.0f;  // [-1, 1]
   float altitude = textureCoordToUnitRange(uv.y, args.multiscatteringLutSize) * args.atmosphereThickness;
 
-  vec3 multiScatter = computeMultiscattering<kSqrtDirectionCount, kMarchStepCount>(altitude, sunZenithCosAngle, args);
+  vec3 multiScatter = computeMultiscattering<kSqrtDirectionCount, kMarchStepCount>(altitude, sunZenithCosAngle, args, lane);
 
-  multiscatteringLutOutput[threadId] = float4(multiScatter, 1.0f);
+  if (lane == 0) {
+    multiscatteringLutOutput[threadId] = float4(multiScatter, 1.0f);
+  }
 }

@@ -71,3 +71,18 @@
 #define HAZE_REF_PROBES_X                32
 #define HAZE_REF_PROBES_Y                18
 #define HAZE_REF_PROBE_FLOATS            12
+
+// haze_v3_sky_screen: the fog's colour past the froxel range for the camera's sky rays, per froxel column.
+#define HAZE_SKY_SCREEN_ATMOSPHERE_ARGS        0
+#define HAZE_SKY_SCREEN_CAMERA                 1
+#define HAZE_SKY_SCREEN_OUTPUT                 2
+#define HAZE_SKY_SCREEN_TRANSMITTANCE_INPUT    3
+#define HAZE_SKY_SCREEN_SKY_VIEW_INPUT         4
+#define HAZE_SKY_SCREEN_CLOUD_SKY_INPUT        5
+#define HAZE_SKY_SCREEN_LUT_SAMPLER            6
+#define HAZE_SKY_SCREEN_CLOUD_SHADOW_MAP       7
+#define HAZE_SKY_SCREEN_CLOUD_SAMPLER          8
+#define HAZE_SKY_SCREEN_FAR_SCATTER            9
+#define HAZE_SKY_SCREEN_FAR_TRANSMITTANCE      10
+#define HAZE_SKY_SCREEN_FAR_SAMPLER            11
+#define HAZE_SKY_SCREEN_SLICES                 4

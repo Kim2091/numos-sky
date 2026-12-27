@@ -1763,6 +1763,37 @@ vec3 hazeSegment(vec3 originRel, vec3 originWorld, vec3 dirYUp, vec3 dirWorld, f
 }
 
 // ============================================================================
+// Haze sky table (haze_v3_sky_table.comp.slang)
+// ============================================================================
+// The fog a ray that reaches the sky sees, per direction from the camera: its in-scatter (hazeSegment without air)
+// divided by its opacity. That colour hardly depends on where near the camera the ray starts, so a secondary ray
+// reads it here and computes only its own opacity (hazeSkyTransmittance).
+// uv.x is the azimuth atan2(z, x), uv.y the elevation, denser near the horizon.
+
+vec3 hazeSkyTableUvToDir(vec2 uv) {
+  const float azimuth = uv.x * 2.0f * kPi;
+  const float l = uv.y * 2.0f - 1.0f;
+  const float elevation = l * abs(l) * (0.5f * kPi);
+  return vec3(cos(elevation) * cos(azimuth), sin(elevation), cos(elevation) * sin(azimuth));
+}
+
+vec2 hazeSkyTableDirToUv(vec3 dirYUp) {
+  const float l = sqrt(abs(asin(clamp(dirYUp.y, -1.0f, 1.0f))) * (2.0f / kPi));
+  return vec2(frac(atan2(dirYUp.z, dirYUp.x) * (0.5f / kPi) + 1.0f), 0.5f + 0.5f * (dirYUp.y < 0.0f ? -l : l));
+}
+
+// hazeSegment's transmittance for a ray that reaches the sky, without its in-scatter.
+float hazeSkyTransmittance(float originRelY, vec3 dirYUp, AtmosphereArgs args) {
+  const float y0 = args.apCameraAltitudeKm + originRelY;
+  const float groundKm = hazeGroundLevelKm(y0, dirYUp.y, args);
+  if (!(groundKm < kHazeInfiniteKm)) {
+    return exp(-min(hazeFogColumn(y0, dirYUp.y, kHazeInfiniteKm, args), 80.0f));
+  }
+  return exp(-min(hazeFogColumn(y0, dirYUp.y, groundKm, args), 80.0f))
+       * exp(-min(hazeFogExtinctionAt(y0 + dirYUp.y * groundKm, args) * kHazeInfiniteKm, 80.0f));
+}
+
+// ============================================================================
 // Random numbers (reference)
 // ============================================================================
 
