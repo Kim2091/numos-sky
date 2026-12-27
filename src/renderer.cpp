@@ -324,34 +324,29 @@ namespace {
     args.mieAbsorption = q3(args.mieAbsorption);
   }
 
-  // Neither transmittance nor multiscatter reads the sun direction or any moon field, so a moving
-  // sun re-bakes only the sky-view LUT, not the heavy multiscatter dispatch.
-  void normalizeForTransmittanceMsKey(AtmosphereArgs& args, const Settings& settings) {
-    normalizeForSkyViewLutKey(args, settings);
-
-    args.sunDirection                 = vec3(0.0f, 0.0f, 0.0f);
-    args.sunIlluminance               = vec3(0.0f, 0.0f, 0.0f);
-    args.sunAngularRadius             = 0.0f;
-    args.mieAnisotropy                = 0.0f;
-    args.multiScatterPhysicalStrength = 0.0f;
-    // Both bakes are functions of altitude alone (neither reads the camera's), so climbing must not
-    // re-bake them; normalizeForSkyViewLutKey re-injected it for the sky-view bake only.
-    args.cameraAltitudeKm             = 0.0f;
-
-    args.moonSkyLightMask = 0u;
-    memset(&args.moons[0], 0, sizeof(args.moons));
-    // The night sky lives in the sky-view bake only.
-    args.nightSkyFlags = 0u;
-    args.airglowEmission = vec3(0.0f, 0.0f, 0.0f);
-    args.airglowAltitudeKm = 0.0f;
-    args.airglowThicknessKm = 0.0f;
-    args.zodiacalLightScale = 0.0f;
-    args.nightGlowInScatter = vec3(0.0f, 0.0f, 0.0f);
-    args.nightSkyIlluminance = vec3(0.0f, 0.0f, 0.0f);
-    args.eclipticPoleLocal = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalX = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalY = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalZ = vec3(0.0f, 0.0f, 0.0f);
+  // The transmittance and multiscattering bakes are functions of the air, the planet and the tables'
+  // sizes alone, so their key holds just what they read (transmittance_lut.comp, multiscattering_lut.comp
+  // and what those call in atmosphere_common.slangh; both pin the camera's altitude to 0). A list of
+  // what to leave out would miss each new setting: the rain's cloud fields baked both tables on every
+  // frame of a weather blend. A field that one of the bakes starts to read must be added here.
+  void normalizeForTransmittanceMsKey(AtmosphereArgs& args) {
+    AtmosphereArgs key = {};
+    key.planetRadius = args.planetRadius;
+    key.atmosphereThickness = args.atmosphereThickness;
+    key.atmosphereRadius = args.atmosphereRadius;
+    key.rayleighScattering = args.rayleighScattering;
+    key.rayleighScaleHeight = args.rayleighScaleHeight;
+    key.mieScattering = args.mieScattering;
+    key.mieAbsorption = args.mieAbsorption;
+    key.mieScaleHeight = args.mieScaleHeight;
+    key.ozoneAbsorption = args.ozoneAbsorption;
+    key.ozoneLayerAltitude = args.ozoneLayerAltitude;
+    key.ozoneLayerWidth = args.ozoneLayerWidth;
+    key.groundAlbedo = args.groundAlbedo;
+    key.transmittanceLutWidth = args.transmittanceLutWidth;
+    key.transmittanceLutHeight = args.transmittanceLutHeight;
+    key.multiscatteringLutSize = args.multiscatteringLutSize;
+    args = key;
   }
 
   // Whether the air of two transmittance + multiscattering keys differs by more than a drift: a part of
@@ -1835,8 +1830,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   } else if (m_settings.skyLutCacheKeySplitEnable) {
     AtmosphereArgs currentArgs = getAtmosphereArgs();
     AtmosphereArgs tmsKey = currentArgs;
-    normalizeForTransmittanceMsKey(tmsKey, m_settings);
-    zeroCloudFieldsForSkyKeys(tmsKey, currentArgs.multiScatterPhysicalStrength);
+    normalizeForTransmittanceMsKey(tmsKey);
     quantizeMediumForSkyKeys(tmsKey);
     AtmosphereArgs skyViewKey = currentArgs;
     normalizeForSkyViewLutKey(skyViewKey, m_settings);
@@ -1918,8 +1912,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     zeroCloudFieldsForSkyKeys(m_cachedSkyViewKey, currentArgs.multiScatterPhysicalStrength);
     quantizeMediumForSkyKeys(m_cachedSkyViewKey);
     m_cachedTransmittanceMsKey = currentArgs;
-    normalizeForTransmittanceMsKey(m_cachedTransmittanceMsKey, m_settings);
-    zeroCloudFieldsForSkyKeys(m_cachedTransmittanceMsKey, currentArgs.multiScatterPhysicalStrength);
+    normalizeForTransmittanceMsKey(m_cachedTransmittanceMsKey);
     quantizeMediumForSkyKeys(m_cachedTransmittanceMsKey);
     m_multiscatteringBake.doneKey = m_cachedTransmittanceMsKey;
     m_multiscatteringBake.behind = m_multiscatteringBake.jobActive = false;

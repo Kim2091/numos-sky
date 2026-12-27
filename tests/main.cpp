@@ -1321,6 +1321,18 @@ static void testWeatherBlendBakes() {
   }
   CHECK(shadowRows <= 32u && scatterRows == 0u);
 
+  // Clouds that change their shape while the air stays: nothing for the multiscattering table to do.
+  uint32_t cloudsOnly = 0;
+  for (int i = 0; i < 60; ++i) {
+    s.nubis3ErosionStrength += 0.002f;
+    s.cloudColumnTopShape += 0.002f;
+    s.cloudDensity += 0.05f;
+    s.cloudCoverageMean += 0.001f;
+    run(shadowRows, scatterRows);
+    cloudsOnly += scatterRows;
+  }
+  CHECK(cloudsOnly == 0u);
+
   // Seconds of the blend, up and back down.
   for (const float seconds : { 10.0f, 2.0f }) {
     const int frames = int(seconds * 45.0f);
@@ -1331,6 +1343,8 @@ static void testWeatherBlendBakes() {
         s.cloudBaseHeightMeters = 1300.0f - 500.0f * t;
         s.cloudDepthMeters = 1350.0f + 1200.0f * t;
         s.aerosolDensity = 1.1f * std::pow(4.0f, t);
+        s.nubis3ErosionStrength = 0.4f + 0.3f * t;
+        s.cloudColumnTopShape = 0.3f + 0.4f * t;
         run(shadowRows, scatterRows);
         mostShadow = std::max(mostShadow, shadowRows);
         mostScatter = std::max(mostScatter, scatterRows);

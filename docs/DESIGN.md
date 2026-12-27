@@ -43,7 +43,7 @@ The full per-frame contract (call order, when outputs are valid, ownership, barr
 A blend between two weathers moves the cloud layer's base and depth, the coverage and the air on every frame. Nothing may be baked whole on each of those frames:
 
 - The cloud shadow maps (two maps of four levels) keep every level that still holds the cloud layer and bake the levels again in turn, a few rows per frame. While the layer moves, each level's window is widened by 100 m above and below it, and the rows per frame rise so that a round of all levels ends within 75 m of movement (`src/cloud_shadow_schedule.h`). Only a level whose window the layer has left, after a jump, is baked whole in that frame.
-- The multiscattering table is baked over eight frames while the air drifts. If a part of the medium is more than 9% away from the last finished table, or anything but the medium changed, it is baked whole at once.
+- The multiscattering table is baked over eight frames while the air drifts. If a part of the medium is more than 9% away from the last finished table, or anything but the medium changed, it is baked whole at once. Its key holds only what the bake reads (`normalizeForTransmittanceMsKey`), so clouds that change bake nothing.
 - The transmittance and sky view tables are cheap and are baked whole whenever their inputs change.
 
 `testWeatherBlendBakes` in `tests/main.cpp` counts the rows baked per frame through a ten second and a two second blend.
