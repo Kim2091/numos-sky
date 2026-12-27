@@ -58,7 +58,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 304 + 7 * kMaxMoons);
+  CHECK(infos.size() == 313 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -318,7 +318,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 72);
+  CHECK(passCount() == 74);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -3821,7 +3821,7 @@ static void testBakeTurnsRenderer() {
 // pass, its denoise, the dome bake and the cloud sky-light LUT would rewrite targets that already hold their clear
 // constants: from the third clear frame on (both screen ping-pong copies written clear), and once every dome row was
 // written clear with its mip chain built, none of them is dispatched. Any cloud brings every pass back on its first
-// frame; cirrus keeps the dome bake running; the published cloud render stays the denoised target throughout.
+// frame; cirrus and altocumulus keep the dome bake running; the published cloud render stays the denoised target throughout.
 static void testCloudClearSkip() {
   auto count = [](const LifetimeGpu& gpu, size_t from, std::initializer_list<PassId> ids) {
     uint32_t n = 0u;
@@ -3899,8 +3899,34 @@ static void testCloudClearSkip() {
       const Counts c = run();
       CHECK(c.screen == 0u && c.dome == 1u && c.skyT == 1u);
     }
-    // A resize reallocates the screen targets: two clear frames run again.
+    // Altocumulus likewise. Its map is baked once, on the frame the layer is first drawn and not before; with it
+    // off, nothing of it runs.
     s.cloudCirrusEnable = false;
+    CHECK(count(gpu, 0u, { PassId::cloud_altocumulus_map, PassId::cloud_altocumulus_map_mip }) == 0u);
+    s.cloudAltocumulusEnable = true;
+    renderer.setSettings(s);
+    for (uint32_t k = 0; k < 4u; ++k) {
+      const size_t before = gpu.passes.size();
+      const Counts c = run();
+      CHECK(c.screen == 0u && c.dome == 1u && c.skyT == 1u);
+      CHECK(count(gpu, before, { PassId::cloud_altocumulus_map }) == (k == 0u ? 1u : 0u));
+      CHECK((count(gpu, before, { PassId::cloud_altocumulus_map_mip }) != 0u) == (k == 0u));
+      CHECK(count(gpu, before, { PassId::cloud_cirrus_composite }) == 1u);
+      CHECK(renderer.outputs().cloudRender != published);
+    }
+    // Other weather does not bake it again, another seed does.
+    s.cloudAltocumulusCoverageMean = 0.8f;
+    renderer.setSettings(s);
+    size_t mapFrom = gpu.passes.size();
+    run();
+    CHECK(count(gpu, mapFrom, { PassId::cloud_altocumulus_map }) == 0u);
+    s.cloudAltocumulusNoiseSeed = 2.0f;
+    renderer.setSettings(s);
+    mapFrom = gpu.passes.size();
+    run();
+    CHECK(count(gpu, mapFrom, { PassId::cloud_altocumulus_map }) == 1u);
+    // A resize reallocates the screen targets: two clear frames run again.
+    s.cloudAltocumulusEnable = false;
     renderer.setSettings(s);
     for (uint32_t k = 0; k < 3u; ++k) {
       const size_t before = gpu.passes.size();
@@ -4551,6 +4577,35 @@ static void testWeather() {
     CHECK(decoded.settings.cloudCirrusEnable && decoded.settings.cloudCirrusStreakDirection == 75.0f);
   }
 
+  // Altocumulus likewise; no preset of the library has it.
+  {
+    CHECK(!Settings{}.cloudAltocumulusEnable);
+    for (uint32_t i = 0; i < uint32_t(WeatherPreset::Count); ++i) {
+      CHECK(weatherPreset(WeatherPreset(i), base).cloudAltocumulusEnable == 0.0f);
+    }
+    const WeatherSnapshot fair = weatherPreset(WeatherPreset::Fair, base);
+    WeatherSnapshot broken = fair;
+    broken.cloudAltocumulusEnable = 1.0f;
+    broken.cloudAltocumulusCoverageMean = 0.6f;
+    broken.cloudAltocumulusBaseHeightMeters = 4500.0f;
+    broken.cloudAltocumulusOpticalDepth = 0.8f;
+    const WeatherSnapshot q = blendWeather(fair, broken, 0.25f);
+    CHECK(q.cloudAltocumulusEnable == 1.0f && std::fabs(q.cloudAltocumulusCoverageMean - 0.15f) < 1e-6f);
+    CHECK(q.cloudAltocumulusBaseHeightMeters == 4500.0f && q.cloudAltocumulusOpticalDepth == 0.8f);
+    const WeatherSnapshot back = blendWeather(broken, fair, 0.75f);
+    CHECK(back.cloudAltocumulusEnable == 1.0f && back.cloudAltocumulusBaseHeightMeters == 4500.0f);
+    CHECK(blendWeather(broken, fair, 1.0f).cloudAltocumulusEnable == 0.0f);
+    Settings s = base;
+    applyWeather(broken, s);
+    CHECK(s.cloudAltocumulusEnable && s.cloudAltocumulusCoverageMean == 0.6f);
+    Settings seeded;
+    seeded.cloudAltocumulusEnable = true;
+    seeded.cloudAltocumulusRippleDirection = 75.0f;
+    SeedContents decoded;
+    CHECK(decodeSeed(encodeSeed(seeded), decoded));
+    CHECK(decoded.settings.cloudAltocumulusEnable && decoded.settings.cloudAltocumulusRippleDirection == 75.0f);
+  }
+
   // Names round-trip, case-insensitively.
   for (uint32_t i = 0; i < uint32_t(WeatherPreset::Count); ++i) {
     WeatherPreset p;
@@ -4571,10 +4626,10 @@ static void testWeather() {
   CHECK(blender.current().cloudCoverageMean == weatherPreset(WeatherPreset::Overcast, base).cloudCoverageMean);
 
   // Every field names a float Settings field or a colour component (the X-lists would not compile
-  // otherwise) and is listed once: 32 scalars, then air, aerosol and fog tint RGB.
+  // otherwise) and is listed once: 36 scalars, then air, aerosol and fog tint RGB.
   size_t n = 0;
   const WeatherFieldInfo* f = weatherFields(n);
-  CHECK(n == 41 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[40].member == &WeatherSnapshot::fogTintB);
+  CHECK(n == 45 && f[0].member == &WeatherSnapshot::cloudCoverageMean && f[44].member == &WeatherSnapshot::fogTintB);
 }
 
 // Seeds: a configuration, weather and simulation state survive the trip; damage is rejected.

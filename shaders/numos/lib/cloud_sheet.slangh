@@ -1,0 +1,108 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// Copyright 2026 Veitaserum4
+// SPDX-License-Identifier: Apache-2.0
+
+// What the textured cloud sheets share (lib/cloud_cirrus.slangh, lib/cloud_altocumulus.slangh): where a
+// ray meets the sheet's sphere around the planet, the sky's light on it, and the air in front of it.
+#pragma once
+
+#include "numos/lib/atmosphere_common.slangh"
+
+// Keeps the slant path finite along a ray that grazes the shell.
+static const float kCloudSheetMinSlantCos = 0.05f;
+
+vec2 cloudSheetRotate(vec2 p, vec2 cosSin) {
+  return vec2(p.x * cosSin.x - p.y * cosSin.y, p.x * cosSin.y + p.y * cosSin.x);
+}
+
+// Distance along a ray to the sphere of radius `radius` around the planet, cancellation-free: the
+// radii are thousands of km, the height between them a few. `eyeRadius` is the eye's distance from
+// the centre and `mu` the ray's cosine with the eye's up. False when the shell is out of reach or
+// the planet is in the way.
+bool cloudSheetDistance(float eyeRadius, float mu, float radius, float planetRadius, out float distanceKm) {
+  distanceKm = 0.0f;
+  const float along = eyeRadius * mu;
+  const float heightTerm = (radius - eyeRadius) * (radius + eyeRadius);
+  if (heightTerm >= 0.0f) {
+    // Below the shell: the ray always leaves through it, unless the planet stops it first.
+    if (mu < 0.0f && eyeRadius * sqrt(max(1.0f - mu * mu, 0.0f)) < planetRadius) {
+      return false;
+    }
+    const float root = sqrt(along * along + heightTerm);
+    distanceKm = along > 0.0f ? heightTerm / (along + root) : root - along;
+    return true;
+  }
+  // Above the shell: only a descending ray meets it.
+  const float disc = along * along + heightTerm;
+  if (mu >= 0.0f || disc < 0.0f) {
+    return false;
+  }
+  distanceKm = -heightTerm / (sqrt(disc) - along);
+  return true;
+}
+
+// Where a camera ray meets a sheet `altitudeKm` up.
+struct CloudSheetHit {
+  vec3  position;     // km from the camera
+  float distanceKm;
+  float slantCos;     // the ray's cosine with the sheet's own up there
+  float footprintKm;  // what one output texel covers of the sheet, along its longer side
+};
+
+// `pixelAngle` is the radians one output texel spans.
+bool cloudSheetIntersect(vec3 viewDirYUp, float altitudeKm, float pixelAngle, AtmosphereArgs args, out CloudSheetHit hit) {
+  const vec3 center = getCloudPlanetCenter(args);
+  const float eyeRadius = length(center);
+  const float mu = dot(viewDirYUp, -center) / eyeRadius;
+  const float radius = args.planetRadius + altitudeKm;
+  float t;
+  const bool met = cloudSheetDistance(eyeRadius, mu, radius, args.planetRadius, t);
+  hit.position = viewDirYUp * t;
+  hit.distanceKm = t;
+  hit.slantCos = abs(dot(viewDirYUp, (hit.position - center) / radius));
+  hit.footprintKm = t * pixelAngle / max(hit.slantCos, kCloudSheetMinSlantCos);
+  return met;
+}
+
+// The sky-view LUT along any direction (same encoding as sampleSkyViewLutAbove, signed elevation).
+vec3 cloudSheetSkyRadiance(vec3 dirYUp, Texture2D<float4> skyViewLut, SamplerState lutSampler) {
+  const float elevation = asin(clamp(dirYUp.y, -1.0f, 1.0f));
+  float azimuth = atan2(dirYUp.z, dirYUp.x);
+  if (azimuth < 0.0f) azimuth += 2.0f * kPi;
+  const vec2 uv = vec2(azimuth / (2.0f * kPi), sign(elevation) * sqrt(abs(elevation) / (kPi * 0.5f)) * 0.5f + 0.5f);
+  return sampleAzimuthWrappedLut(skyViewLut, lutSampler, uv, 0.0f).rgb;
+}
+
+// A sheet of `opacity` seen through the air between it and the camera: premultiplied radiance and
+// opacity, so it goes over the sky like the cloud render does. `keyScatter` is the share of the key
+// light (AtmosphereArgs::sunDirection) the sheet sends to the camera, taken at the sheet's own height,
+// where it stays lit after ground sunset; `skyLight` is the sky's light it sends there and
+// `skyAlongRay` the sky behind the sheet (cloudSheetSkyRadiance). The air is what cloudAerialPerspective takes for the march;
+// the sky along the ray already holds the whole column.
+vec4 cloudSheetShade(vec3 viewDirYUp, CloudSheetHit hit, float opacity, vec3 keyScatter, vec3 skyLight, vec3 skyAlongRay,
+                     AtmosphereArgs args, Texture2D<float4> transmittanceLut, SamplerState lutSampler) {
+  const vec3 lightDir = normalize(args.sunDirection);
+  const vec3 keyLight = args.sunIlluminance * evalSunShadowing(hit.position, lightDir, transmittanceLut, lutSampler, args);
+  const vec3 cloudLight = keyLight * keyScatter + skyLight;
+
+  const vec3 toEye = -getPlanetCenter(args);
+  const float eyeLength = length(toEye);
+  const float eyeMu = dot(viewDirYUp, toEye) / eyeLength;
+  const vec3 toHit = hit.position + toEye;
+  const float hitLength = length(toHit);
+  const float hitMu = dot(viewDirYUp, toHit) / hitLength;
+  const vec3 eyeUpward = sampleTransmittanceLut(transmittanceLut, lutSampler, max(eyeLength - args.planetRadius, 0.0f), eyeMu, args);
+  const vec3 hitUpward = sampleTransmittanceLut(transmittanceLut, lutSampler, max(hitLength - args.planetRadius, 0.0f), hitMu, args);
+  const vec3 airT = saturate(eyeUpward / max(hitUpward, vec3(1e-6f)));
+  const vec3 airShare = saturate((1.0f - airT) / max(1.0f - eyeUpward, vec3(1e-4f)));
+  return vec4((cloudLight * airT + skyAlongRay * airShare) * opacity, opacity);
+}
+
+// A sheet and a cloud result (premultiplied radiance, view-ray transmittance), in their order: the
+// sheet lies behind the clouds, unless the eye is above it.
+vec4 cloudSheetWithCloud(vec4 cloud, vec4 sheet, bool eyeAbove) {
+  if (eyeAbove) {
+    return vec4(sheet.rgb + (1.0f - sheet.a) * cloud.rgb, cloud.a * (1.0f - sheet.a));
+  }
+  return vec4(cloud.rgb + cloud.a * sheet.rgb, cloud.a * (1.0f - sheet.a));
+}

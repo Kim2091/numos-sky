@@ -56,6 +56,9 @@ Texture3D<float2> AtmosphereCloudLayer2Map;
 // Cirrus map (cloud_cirrus_map.comp): the shell joins the march, in reflections and sky light.
 layout(binding = 30)
 Texture2D<float2> AtmosphereCloudCirrusMap;
+// Altocumulus map (cloud_altocumulus_map.comp), likewise.
+layout(binding = 31)
+Texture2D<float4> AtmosphereCloudAltocumulusMap;
 
 layout(binding = 5)
 Texture2DArray<float> BlueNoise;
@@ -86,14 +89,18 @@ Texture2D<float4> AtmosphereTransmittanceLut;
 
 
 #include "numos/lib/cloud_march_common.slangh"
-#include "numos/lib/cloud_cirrus.slangh"
+#include "numos/lib/cloud_sheet_layers.slangh"
 
-// The cirrus through a dome texel. One texel spans about 2 pi / width.
-vec4 domeCirrus(uint2 pixelCoord, uint2 lutDim, AtmosphereArgs args) {
-  float unusedDistanceKm;
-  return cirrusEvaluate(cloudDomeUvToDir((vec2(pixelCoord) + 0.5f) / vec2(lutDim)), args, 2.0f * kPi / float(lutDim.x),
-                        AtmosphereCloudCirrusMap, AtmosphereCloudNoise3DSampler, AtmosphereTransmittanceLut,
-                        AtmosphereSkyViewLut, AtmosphereSkyViewSampler, unusedDistanceKm);
+// A dome texel's cloud with the cloud sheets. One texel spans about 2 pi / width.
+vec4 domeWithSheets(vec4 cloud, uint2 pixelCoord, uint2 lutDim, AtmosphereArgs args) {
+  const vec3 dir = cloudDomeUvToDir((vec2(pixelCoord) + 0.5f) / vec2(lutDim));
+  const float texelAngle = 2.0f * kPi / float(lutDim.x);
+  float cirrusKm, altocumulusKm;
+  const vec4 cirrus = cirrusEvaluate(dir, args, texelAngle, AtmosphereCloudCirrusMap, AtmosphereCloudNoise3DSampler,
+                                     AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereSkyViewSampler, cirrusKm);
+  const vec4 altocumulus = altocumulusEvaluate(dir, args, texelAngle, AtmosphereCloudAltocumulusMap, AtmosphereCloudNoise3DSampler,
+                                               AtmosphereTransmittanceLut, AtmosphereSkyViewLut, AtmosphereSkyViewSampler, altocumulusKm);
+  return cloudSheetsWithCloud(cloud, cirrus, cirrusKm, altocumulus, altocumulusKm, args);
 }
 
 [shader("compute")]
@@ -121,8 +128,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInde
   }
   if (args.cloudEnabled < 0.5f || effectiveCoverageMean < 0.01f || args.cloudViewSamples == 0u) {
     if (inBounds) {
-      cloudSecondaryLutOutput[pixelCoord] = cirrusLayerWithCloud(vec4(0.0f, 0.0f, 0.0f, 1.0f),
-                                                                 domeCirrus(pixelCoord, lutDim, args), args);
+      cloudSecondaryLutOutput[pixelCoord] = domeWithSheets(vec4(0.0f, 0.0f, 0.0f, 1.0f), pixelCoord, lutDim, args);
     }
     return;
   }
@@ -167,7 +173,7 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInde
                    accumColor, viewTransmittance,
                    unusedEntryDistanceKm, unusedMeanCloudDepthKm);
 
-  vec4 domeValue = cirrusLayerWithCloud(vec4(accumColor, viewTransmittance), domeCirrus(pixelCoord, lutDim, args), args);
+  vec4 domeValue = domeWithSheets(vec4(accumColor, viewTransmittance), pixelCoord, lutDim, args);
   if (!domeReset) {
     domeValue = lerp(cloudSecondaryLutOutput[pixelCoord], domeValue, kCloudDomeBlend);
   }

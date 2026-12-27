@@ -16,7 +16,7 @@
 
 namespace numos::detail {
 
-// AtmosphereArgs: 260 members, 1772 bytes in the shader layout
+// AtmosphereArgs: 276 members, 1836 bytes in the shader layout
 static_assert(offsetof(AtmosphereArgs, sunDirection) == 0, "AtmosphereArgs::sunDirection offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, planetRadius) == 12, "AtmosphereArgs::planetRadius offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, sunIlluminance) == 16, "AtmosphereArgs::sunIlluminance offset differs from the shader");
@@ -277,7 +277,23 @@ static_assert(offsetof(AtmosphereArgs, hazeSealed) == 1756, "AtmosphereArgs::haz
 static_assert(offsetof(AtmosphereArgs, hazeSkipHidden) == 1760, "AtmosphereArgs::hazeSkipHidden offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeNearJitter) == 1764, "AtmosphereArgs::hazeNearJitter offset differs from the shader");
 static_assert(offsetof(AtmosphereArgs, hazeNearFadeKm) == 1768, "AtmosphereArgs::hazeNearFadeKm offset differs from the shader");
-static_assert(sizeof(AtmosphereArgs) >= 1772, "AtmosphereArgs is smaller than the shader layout");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusEnable) == 1772, "AtmosphereArgs::cloudAltocumulusEnable offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusAltitude) == 1776, "AtmosphereArgs::cloudAltocumulusAltitude offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusCoverageMean) == 1780, "AtmosphereArgs::cloudAltocumulusCoverageMean offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusOpticalDepth) == 1784, "AtmosphereArgs::cloudAltocumulusOpticalDepth offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusWindOffsetX) == 1788, "AtmosphereArgs::cloudAltocumulusWindOffsetX offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusWindOffsetZ) == 1792, "AtmosphereArgs::cloudAltocumulusWindOffsetZ offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusRippleCos) == 1796, "AtmosphereArgs::cloudAltocumulusRippleCos offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusRippleSin) == 1800, "AtmosphereArgs::cloudAltocumulusRippleSin offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusCellSizeKm) == 1804, "AtmosphereArgs::cloudAltocumulusCellSizeKm offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusRippleAmount) == 1808, "AtmosphereArgs::cloudAltocumulusRippleAmount offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusNoiseSeed) == 1812, "AtmosphereArgs::cloudAltocumulusNoiseSeed offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusSunMeanDepth) == 1816, "AtmosphereArgs::cloudAltocumulusSunMeanDepth offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusShadowLive) == 1820, "AtmosphereArgs::cloudAltocumulusShadowLive offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusShadowHalfKm) == 1824, "AtmosphereArgs::cloudAltocumulusShadowHalfKm offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusShadowCenterX) == 1828, "AtmosphereArgs::cloudAltocumulusShadowCenterX offset differs from the shader");
+static_assert(offsetof(AtmosphereArgs, cloudAltocumulusShadowCenterZ) == 1832, "AtmosphereArgs::cloudAltocumulusShadowCenterZ offset differs from the shader");
+static_assert(sizeof(AtmosphereArgs) >= 1836, "AtmosphereArgs is smaller than the shader layout");
 
 // MoonParams: 12 members, 96 bytes in the shader layout
 static_assert(offsetof(MoonParams, direction) == 0, "MoonParams::direction offset differs from the shader");

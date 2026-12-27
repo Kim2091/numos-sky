@@ -97,6 +97,17 @@ namespace {
     off.cloudCirrusOpticalDepth = on.cloudCirrusOpticalDepth;
   }
 
+  bool altocumulusActive(const WeatherSnapshot& w) {
+    return w.cloudAltocumulusEnable > 0.5f && w.cloudAltocumulusCoverageMean > 0.0f;
+  }
+
+  // And for altocumulus.
+  void holdAltocumulus(WeatherSnapshot& off, const WeatherSnapshot& on) {
+    off.cloudAltocumulusCoverageMean = 0.0f;
+    off.cloudAltocumulusBaseHeightMeters = on.cloudAltocumulusBaseHeightMeters;
+    off.cloudAltocumulusOpticalDepth = on.cloudAltocumulusOpticalDepth;
+  }
+
 } // namespace
 
 WeatherSnapshot blendWeather(const WeatherSnapshot& aIn, const WeatherSnapshot& bIn, float t) {
@@ -118,6 +129,11 @@ WeatherSnapshot blendWeather(const WeatherSnapshot& aIn, const WeatherSnapshot& 
     holdCirrus(a, b);
   } else if (cirrusActive(a) && !cirrusActive(b)) {
     holdCirrus(b, a);
+  }
+  if (!altocumulusActive(a) && altocumulusActive(b)) {
+    holdAltocumulus(a, b);
+  } else if (altocumulusActive(a) && !altocumulusActive(b)) {
+    holdAltocumulus(b, a);
   }
   WeatherSnapshot r;
   for (const WeatherFieldInfo& f : kFields) {
@@ -164,7 +180,7 @@ bool weatherPresetFromName(const char* name, WeatherPreset& preset) {
 // its base (cloudDensity 20 /km x 0.5) and thins upward, over the preset's lighter height fog. In the
 // others it is a thin grey sheet high up. Only Fog's low deck (75 %) reaches into the closed-deck
 // model (cloudDeckBodyFieldKm, 70-90 % coverage); the grey-sky presets use broken cloud instead.
-// Cirrus is off in every preset but its own.
+// Cirrus is off in every preset but its own, altocumulus in every one.
 namespace {
 // Overcast, Storm and Drizzle: towering cumulus (type 1, whose bodies keep their lumps down to the
 // base) with small, strongly eroded billows, under a grey layer-2 sheet at 5.5 km. The look is
@@ -196,6 +212,8 @@ WeatherSnapshot weatherPreset(WeatherPreset preset, const Settings& base) {
   w.cloudLayer2CoverageMean = 0.0f;
   w.cloudCirrusEnable = 0.0f;
   w.cloudCirrusCoverageMean = 0.0f;
+  w.cloudAltocumulusEnable = 0.0f;
+  w.cloudAltocumulusCoverageMean = 0.0f;
   switch (preset) {
   case WeatherPreset::Clear:
     w.cloudCoverageMean = 0.0f;

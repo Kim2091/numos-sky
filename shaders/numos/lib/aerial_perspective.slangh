@@ -300,7 +300,7 @@ float apCloudShadowMean(AtmosphereArgs args) {
     return 1.0f;
   }
   const float deck = args.cloudEnabled < 0.5f || args.cloudCoverageMean < 0.01f ? 1.0f : 1.0f - saturate(args.cloudCoverageMean);
-  return lerp(1.0f, deck * exp(-args.cloudCirrusSunMeanDepth), args.cloudShadowStrength);
+  return lerp(1.0f, deck * exp(-(args.cloudCirrusSunMeanDepth + args.cloudAltocumulusSunMeanDepth)), args.cloudShadowStrength);
 }
 
 float apCloudSunTransmittance(vec3 worldPos, AtmosphereArgs args, Texture3D<float2> cloudShadowMap,

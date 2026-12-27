@@ -1223,7 +1223,8 @@ void cloudTilePass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, Atmos
     // From above a cloud sheet, the sheet can lie in front of any surface (cloud_cirrus_composite). A tile the image's
     // edge cuts stays open too: which of its cells hold a sample changes with the march's phase.
     const float eyeKm = args.cameraWorldPosYUpKm.y;
-    const bool aboveSheet = eyeKm >= args.cloudCirrusAltitude;
+    const bool aboveSheet = eyeKm >= args.cloudCirrusAltitude
+                         || (args.cloudAltocumulusEnable != 0u && eyeKm >= args.cloudAltocumulusAltitude);
     gs_tileOpen = aboveSheet || any((tile + 1u) * kCloudScreenTilePixels > outputDim) ? 1u : 0u;
     gs_tileFarthest = 0u;
     gs_tileCosine = asuint(1.0f);

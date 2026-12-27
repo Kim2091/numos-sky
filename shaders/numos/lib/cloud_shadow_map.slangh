@@ -19,8 +19,8 @@
 // each; reads clamp inside a slot). The spare slot is where a cascade is re-baked, a few rows per
 // frame, while lookups keep reading its old slot; each cascade therefore has its own baked
 // direction and window (AtmosphereArgs.cloudShadow*), and they can differ slightly. One last layer
-// holds the cirrus's shadow (cloud_cirrus_shadow.comp); the horizon map has it too, unused, so both
-// share cloudShadowMapCoord.
+// holds the cloud sheets' shadows (cloud_cirrus_shadow.comp: x the cirrus's, y the altocumulus's); the
+// horizon map has it too, unused, so both share cloudShadowMapCoord.
 //
 // The horizon map is the same thing for the horizontal direction toward the sun's azimuth (one
 // channel, body density): the cloud the sunward and anti-sunward horizon light crosses. Its U axis
@@ -231,16 +231,15 @@ float cloudShadowMapSunOpticalDepth(Texture3D<float2> map, SamplerState linearSa
   return sampleCloudShadowMap(map, linearSampler, posKm, w, args).x;
 }
 
-// The sun beam's optical depth through the cirrus from any point (world Y-up km): none above the
-// sheet, and past the shadow layer's window the sheet's mean, faded into over the window's outer 10%.
-float cirrusShadowMapSunOpticalDepth(Texture3D<float2> map, SamplerState linearSampler, vec3 posKm,
-                                     vec3 planetCenterWorldKm, AtmosphereArgs args) {
-  if (args.cloudCirrusShadowLive == 0u) {
-    return 0.0f;
-  }
+// The sun beam's optical depth through a cloud sheet from any point (world Y-up km), from the last
+// layer's channel `channel`: none above the sheet, and past the layer's window (`center`, `halfKm`) the
+// sheet's mean, faded into over the window's outer 10%.
+float cloudSheetShadowMapSunOpticalDepth(Texture3D<float2> map, SamplerState linearSampler, vec3 posKm,
+                                         vec3 planetCenterWorldKm, AtmosphereArgs args, uint channel,
+                                         float altitudeKm, vec2 center, float halfKm, float meanDepth) {
   const vec3 rel = posKm - planetCenterWorldKm;
   const float rho = length(rel);
-  const float radiusKm = args.planetRadius + args.cloudCirrusAltitude;
+  const float radiusKm = args.planetRadius + altitudeKm;
   if (rho >= radiusKm) {
     return 0.0f;
   }
@@ -248,24 +247,45 @@ float cirrusShadowMapSunOpticalDepth(Texture3D<float2> map, SamplerState linearS
   float t0, t1;
   cloudShadowSphereRoots(rho, dot(toSun, rel / rho), radiusKm, t0, t1);
   const vec2 hit = posKm.xz + toSun.xz * t1;
-  const vec2 d = (hit - vec2(args.cloudCirrusShadowCenterX, args.cloudCirrusShadowCenterZ)) / args.cloudCirrusShadowHalfKm;
+  const vec2 d = (hit - center) / halfKm;
   const float edge = max(abs(d.x), abs(d.y));
   if (edge >= 1.0f) {
-    return args.cloudCirrusSunMeanDepth;
+    return meanDepth;
   }
   const float halfTexel = 0.5f / float(kCloudShadowMapSize);
   const vec2 uv = clamp(d * 0.5f + 0.5f, vec2(halfTexel), vec2(1.0f - halfTexel));
   const float layer = (float(kCloudShadowMapCirrusLayer) + 0.5f) / float(kCloudShadowMapLayers);
-  const float depth = map.SampleLevel(linearSampler, vec3(uv, layer), 0).x;
-  return lerp(args.cloudCirrusSunMeanDepth, depth, saturate((1.0f - edge) * 10.0f));
+  const vec2 depths = map.SampleLevel(linearSampler, vec3(uv, layer), 0);
+  return lerp(meanDepth, channel == 0u ? depths.x : depths.y, saturate((1.0f - edge) * 10.0f));
 }
 
-// What the cirrus leaves of the sun for a cloud below it. The sheet's fine streaks are lost on a
-// cloud's soft lighting, so this takes the sheet's mean.
-float cirrusSunMeanKeep(vec3 posKm, vec3 planetCenterWorldKm, AtmosphereArgs args) {
-  if (args.cloudCirrusSunMeanDepth <= 0.0f
-      || length(posKm - planetCenterWorldKm) >= args.planetRadius + args.cloudCirrusAltitude) {
+float cirrusShadowMapSunOpticalDepth(Texture3D<float2> map, SamplerState linearSampler, vec3 posKm,
+                                     vec3 planetCenterWorldKm, AtmosphereArgs args) {
+  if (args.cloudCirrusShadowLive == 0u) {
+    return 0.0f;
+  }
+  return cloudSheetShadowMapSunOpticalDepth(map, linearSampler, posKm, planetCenterWorldKm, args, 0u, args.cloudCirrusAltitude,
+                                            vec2(args.cloudCirrusShadowCenterX, args.cloudCirrusShadowCenterZ),
+                                            args.cloudCirrusShadowHalfKm, args.cloudCirrusSunMeanDepth);
+}
+
+float altocumulusShadowMapSunOpticalDepth(Texture3D<float2> map, SamplerState linearSampler, vec3 posKm,
+                                          vec3 planetCenterWorldKm, AtmosphereArgs args) {
+  if (args.cloudAltocumulusShadowLive == 0u) {
+    return 0.0f;
+  }
+  return cloudSheetShadowMapSunOpticalDepth(map, linearSampler, posKm, planetCenterWorldKm, args, 1u, args.cloudAltocumulusAltitude,
+                                            vec2(args.cloudAltocumulusShadowCenterX, args.cloudAltocumulusShadowCenterZ),
+                                            args.cloudAltocumulusShadowHalfKm, args.cloudAltocumulusSunMeanDepth);
+}
+
+// What the cloud sheets leave of the sun for a cloud below them. Their fine pattern is lost on a
+// cloud's soft lighting, so this takes each sheet's mean.
+float cloudSheetSunMeanKeep(vec3 posKm, vec3 planetCenterWorldKm, AtmosphereArgs args) {
+  if (args.cloudCirrusSunMeanDepth <= 0.0f && args.cloudAltocumulusSunMeanDepth <= 0.0f) {
     return 1.0f;
   }
-  return exp(-args.cloudCirrusSunMeanDepth);
+  const float heightKm = length(posKm - planetCenterWorldKm) - args.planetRadius;
+  return exp(-((heightKm < args.cloudCirrusAltitude ? args.cloudCirrusSunMeanDepth : 0.0f)
+               + (heightKm < args.cloudAltocumulusAltitude ? args.cloudAltocumulusSunMeanDepth : 0.0f)));
 }

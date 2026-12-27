@@ -68,6 +68,10 @@ inline constexpr BakeInput kBakeInputs[] = {
   NUMOS_BAKE_INPUT(Share, cloudCirrusCoverageMean, 1),
   NUMOS_BAKE_INPUT(Relative, cloudCirrusAltitude, 1),
   NUMOS_BAKE_INPUT(Relative, cloudCirrusOpticalDepth, 1),
+  NUMOS_BAKE_INPUT(Switch, cloudAltocumulusEnable, 1),
+  NUMOS_BAKE_INPUT(Share, cloudAltocumulusCoverageMean, 1),
+  NUMOS_BAKE_INPUT(Relative, cloudAltocumulusAltitude, 1),
+  NUMOS_BAKE_INPUT(Relative, cloudAltocumulusOpticalDepth, 1),
 };
 #undef NUMOS_BAKE_INPUT
 

@@ -502,6 +502,26 @@ struct AtmosphereArgs {
   float hazeNearJitter;              // the near-field lookup's screen dither, in froxels (rtx.atmosphere.hazeNearJitter; 0 = none)
   float hazeNearFadeKm;              // the fog and haze fade in from nothing at the camera to full here; 0: off (hazeNearFade)
 
+  // Altocumulus (lib/cloud_altocumulus.slangh): a sheet of thin broken cloud below the cirrus.
+  uint  cloudAltocumulusEnable;
+  float cloudAltocumulusAltitude;       // km
+  float cloudAltocumulusCoverageMean;   // [0,1]
+  float cloudAltocumulusOpticalDepth;   // the thickest cloudlets', looking straight up
+
+  float cloudAltocumulusWindOffsetX;    // km, integrated wind times cloudAltocumulusWindScale
+  float cloudAltocumulusWindOffsetZ;
+  float cloudAltocumulusRippleCos;      // the direction the ripples lie across, in the cloud frame
+  float cloudAltocumulusRippleSin;
+
+  float cloudAltocumulusCellSizeKm;     // one cloudlet and the gap beside it
+  float cloudAltocumulusRippleAmount;   // [0,1]
+  float cloudAltocumulusNoiseSeed;      // the map bake's
+  float cloudAltocumulusSunMeanDepth;   // the key light beam's mean optical depth through the sheet; 0: no effect
+
+  uint  cloudAltocumulusShadowLive;     // 1: the shadow map's cirrus layer holds its shadow in y (light: cloudCirrusShadowDir)
+  float cloudAltocumulusShadowHalfKm;   // that shadow's window on the sheet
+  float cloudAltocumulusShadowCenterX;  // km, the window's centre on the sheet, world Y-up
+  float cloudAltocumulusShadowCenterZ;
 };
 
 NUMOS_SHARED_END

@@ -31,8 +31,8 @@ namespace numos {
 // X(name, kind, label). Every name is a float Settings field of the same unit, or a bool (Flag).
 // Layer 2 blends as a unit: while one end has it off (or at zero coverage), that end takes the other
 // end's height, depth, type and density at zero coverage, so the layer fades in or out where it
-// stands instead of sweeping down from wherever the switched-off settings left it. Cirrus does the
-// same.
+// stands instead of sweeping down from wherever the switched-off settings left it. Cirrus and
+// altocumulus do the same.
 #define NUMOS_WEATHER_FIELDS(X)                                                              \
   X(cloudCoverageMean,         WeatherFieldKind::Scalar,     "Cloud coverage")               \
   X(cloudCoverageSpread,       WeatherFieldKind::Scalar,     "Coverage spread")              \
@@ -52,6 +52,10 @@ namespace numos {
   X(cloudCirrusCoverageMean,   WeatherFieldKind::Scalar,     "Cirrus coverage")              \
   X(cloudCirrusBaseHeightMeters, WeatherFieldKind::Scalar,   "Cirrus height (m)")            \
   X(cloudCirrusOpticalDepth,   WeatherFieldKind::Scalar,     "Cirrus optical depth")         \
+  X(cloudAltocumulusEnable,    WeatherFieldKind::Flag,       "Thin broken clouds")           \
+  X(cloudAltocumulusCoverageMean, WeatherFieldKind::Scalar,  "Thin broken clouds coverage")  \
+  X(cloudAltocumulusBaseHeightMeters, WeatherFieldKind::Scalar, "Thin broken clouds height (m)") \
+  X(cloudAltocumulusOpticalDepth, WeatherFieldKind::Scalar,  "Thin broken clouds optical depth") \
   X(cloudWindSpeed,            WeatherFieldKind::Scalar,     "Wind speed (km/s)")            \
   X(cloudWindDirection,        WeatherFieldKind::Angle,      "Wind direction (deg)")         \
   X(airDensity,                WeatherFieldKind::Scalar,     "Air density")                  \

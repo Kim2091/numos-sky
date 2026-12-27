@@ -2,12 +2,13 @@
 // Copyright 2026 Veitaserum4
 // SPDX-License-Identifier: Apache-2.0
 
-// Layers the cirrus (lib/cloud_cirrus.slangh) with the frame's cloud render, into the texture the host
-// composites. This comes after the temporal and spatial filters and outside their history: the
-// streaks hold no march noise to filter, and the filters would only soften them.
+// Layers the cloud sheets, cirrus (lib/cloud_cirrus.slangh) and altocumulus (lib/cloud_altocumulus.slangh),
+// with the frame's cloud render, into the texture the host composites. This comes after the temporal and
+// spatial filters and outside their history: the sheets hold no march noise to filter, and the filters
+// would only soften them.
 //
-// Scene pixels pass through, unless the eye is above the sheet and the surface is beyond it. Output RGBA16F, the cloud render's
-// format (premultiplied radiance, view-ray transmittance).
+// Scene pixels pass through, unless the eye is above a sheet and the surface is beyond it. Output RGBA16F,
+// the cloud render's format (premultiplied radiance, view-ray transmittance).
 
 #include "numos/util/shader_types.h"
 #include "numos/lib/atmosphere_args.h"
@@ -54,6 +55,9 @@ Texture2D<float> linearViewZ;
 layout(binding = 12)
 Texture2D<uint> cloudScreenTiles;
 
+layout(binding = 13)
+Texture2D<float4> altocumulusMap;
+
 struct CirrusCompositePush {
   float missLinearViewZ;  // FrameInputs: texels at or beyond this are sky
 };
@@ -61,7 +65,18 @@ layout(push_constant)
 ConstantBuffer<CirrusCompositePush> push;
 
 #include "numos/lib/aerial_perspective.slangh"
-#include "numos/lib/cloud_cirrus.slangh"
+#include "numos/lib/cloud_sheet_layers.slangh"
+
+// numosApplyCloudComposite lays the height fog over a cloud it has a depth for. Where only a sheet
+// shows it has none, so the fog in front is applied here, from the near field's edge likewise.
+// Under the v3 haze (hazeV3Active) the host composite fogs such a pixel itself, with the v3 far fog.
+vec3 sheetThroughFog(vec4 sheet, float distanceKm, vec3 viewDirYUp, float viewDirectionZ, AtmosphereArgs args) {
+  const float distanceWorld = numosKmToWorld(distanceKm, args);
+  const float nearEdgeWorld = min(args.apFroxelRange / max(abs(viewDirectionZ), 1e-6f), distanceWorld);
+  const float fogT = exp(-apFogOpticalDepth(viewDirYUp, nearEdgeWorld, distanceWorld, args));
+  const vec3 fogLight = apFarFogRadiance(viewDirYUp, args, transmittanceLut, multiscatteringLut, lutSampler);
+  return sheet.rgb * fogT + fogLight * ((1.0f - fogT) * sheet.a);
+}
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -84,7 +99,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const AtmosphereArgs args = atmosphereArgs;
   const float viewZ = abs(linearViewZ.Load(int3(pixel, 0)));
   const bool miss = viewZ >= push.missLinearViewZ;
-  if (!miss && !cirrusEyeAbove(args)) {
+  if (!miss && !cirrusEyeAbove(args) && !altocumulusEyeAbove(args)) {
     cloudOutput[pixel] = cloud;
     return;
   }
@@ -95,26 +110,30 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const CameraDirections nextRay = cameraScreenUVToDirection(camera, cameraPixelCoordinateToScreenUV(camera, ivec2(pixel) + ivec2(1, 0)), true);
   const float pixelAngle = length(nextRay.worldDirection - ray.worldDirection);
 
-  float distanceKm;
+  float cirrusKm, altocumulusKm;
   vec4 cirrus = cirrusEvaluate(viewDirYUp, args, pixelAngle, cirrusMap, cirrusMapSampler, transmittanceLut, skyViewLut,
-                               lutSampler, distanceKm);
+                               lutSampler, cirrusKm);
+  vec4 altocumulus = altocumulusEvaluate(viewDirYUp, args, pixelAngle, altocumulusMap, cirrusMapSampler, transmittanceLut,
+                                         skyViewLut, lutSampler, altocumulusKm);
   if (!miss) {
+    // Only a sheet between the eye and the surface shows.
     const float forwardPerDistance = max(abs(cameraScreenUVToDirection(camera, screenUV, false).viewDirection.z), 1e-6f);
-    if (distanceKm >= numosWorldToKm(viewZ / forwardPerDistance, args)) {
-      cloudOutput[pixel] = cloud;
-      return;
+    const float surfaceKm = numosWorldToKm(viewZ / forwardPerDistance, args);
+    if (!cirrusEyeAbove(args) || cirrusKm >= surfaceKm) {
+      cirrus = vec4(0.0f);
+    }
+    if (!altocumulusEyeAbove(args) || altocumulusKm >= surfaceKm) {
+      altocumulus = vec4(0.0f);
     }
   }
-  // numosApplyCloudComposite lays the height fog over a cloud it has a depth for. Where only cirrus
-  // shows it has none, so the fog in front is applied here, from the near field's edge likewise.
-  // Under the v3 haze (hazeV3Active) the host composite fogs such a pixel itself, with the v3 far fog.
   const bool hazeV3 = args.apHazeMode != 0u && args.apFroxelSizeX != 0u;
-  if (!hazeV3 && args.fogExtinctionPerKm > 0.0f && depth.y <= 0.0f && distanceKm > 0.0f) {
-    const float distanceWorld = numosKmToWorld(distanceKm, args);
-    const float nearEdgeWorld = min(args.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f), distanceWorld);
-    const float fogT = exp(-apFogOpticalDepth(viewDirYUp, nearEdgeWorld, distanceWorld, args));
-    const vec3 fogLight = apFarFogRadiance(viewDirYUp, args, transmittanceLut, multiscatteringLut, lutSampler);
-    cirrus.rgb = cirrus.rgb * fogT + fogLight * ((1.0f - fogT) * cirrus.a);
+  if (!hazeV3 && args.fogExtinctionPerKm > 0.0f && depth.y <= 0.0f) {
+    if (cirrus.a > 0.0f) {
+      cirrus.rgb = sheetThroughFog(cirrus, cirrusKm, viewDirYUp, ray.viewDirection.z, args);
+    }
+    if (altocumulus.a > 0.0f) {
+      altocumulus.rgb = sheetThroughFog(altocumulus, altocumulusKm, viewDirYUp, ray.viewDirection.z, args);
+    }
   }
-  cloudOutput[pixel] = cirrusLayerWithCloud(cloud, cirrus, args);
+  cloudOutput[pixel] = cloudSheetsWithCloud(cloud, cirrus, cirrusKm, altocumulus, altocumulusKm, args);
 }

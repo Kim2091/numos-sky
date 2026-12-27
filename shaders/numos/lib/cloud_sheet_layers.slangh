@@ -1,0 +1,22 @@
+// Copyright 2026 Kim2091 (Sparkles)
+// SPDX-License-Identifier: Apache-2.0
+
+// The cloud sheets and a cloud result in one, in their order along the ray.
+#pragma once
+
+#include "numos/lib/cloud_altocumulus.slangh"
+#include "numos/lib/cloud_cirrus.slangh"
+
+// `cloud` is premultiplied radiance and view-ray transmittance; a sheet with no hit has zero opacity.
+vec4 cloudSheetsWithCloud(vec4 cloud, vec4 cirrus, float cirrusKm, vec4 altocumulus, float altocumulusKm, AtmosphereArgs args) {
+  if (altocumulus.a <= 0.0f) {
+    return cloudSheetWithCloud(cloud, cirrus, cirrusEyeAbove(args));
+  }
+  // Behind the clouds the nearer sheet is laid first, in front of them the farther one. With the eye
+  // between the sheets a ray meets one of them only.
+  const bool above = altocumulusEyeAbove(args);
+  if ((altocumulusKm <= cirrusKm) != above) {
+    return cloudSheetWithCloud(cloudSheetWithCloud(cloud, altocumulus, above), cirrus, cirrusEyeAbove(args));
+  }
+  return cloudSheetWithCloud(cloudSheetWithCloud(cloud, cirrus, cirrusEyeAbove(args)), altocumulus, above);
+}
