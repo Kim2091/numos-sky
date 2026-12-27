@@ -171,7 +171,7 @@ struct Renderer::Impl {
 
   void createLutResources(PassRecorder& rec);
   void dispatchTransmittanceLut(PassRecorder& rec);
-  void dispatchMultiscatteringLut(PassRecorder& rec);
+  void dispatchMultiscatteringLut(PassRecorder& rec, const AtmosphereArgs& source, uint32_t row0, uint32_t rows);
   void dispatchSkyViewLut(PassRecorder& rec);
   // Aerial perspective (docs/aerial-perspective-v2.md).
   struct ApGrid {
@@ -225,6 +225,8 @@ struct Renderer::Impl {
   bool needsCloudPlacementRebake() const;
   void cacheCloudPlacementBakeInputs();
   void dispatchCloudSkyTransmittanceLut(PassRecorder& rec);
+  void dispatchHazeSkyTable(PassRecorder& rec);
+  void dispatchHazeSkyScreen(PassRecorder& rec);
   void dispatchCloudNvdfOccupancy(PassRecorder& rec);
   void dispatchCloudNvdfJfaPass(PassRecorder& rec, uint32_t mode, uint32_t jumpSizeVoxels,
                                 uint32_t srcIdx, uint32_t dstIdx);
@@ -288,6 +290,8 @@ struct Renderer::Impl {
   static constexpr uint32_t kMultiscatteringLutSize = 32;
   static constexpr uint32_t kSkyViewLutWidth = 512;
   static constexpr uint32_t kSkyViewLutHeight = 256;
+  static constexpr uint32_t kHazeSkyTableWidth = 128;
+  static constexpr uint32_t kHazeSkyTableHeight = 64;
   static constexpr uint32_t kCloudSkyTransmittanceLutWidth = 32;
   static constexpr uint32_t kCloudSkyTransmittanceLutHeight = 16;
   static constexpr uint32_t kCloudVoxelGridX = 256;
@@ -421,6 +425,9 @@ struct Renderer::Impl {
   bool     m_apFarUsageCounted = false; // the last integration counted into m_apFarUsage
 
   Texture m_cloudSkyTransmittanceLut;
+  Texture m_hazeSkyTable;
+  Texture m_hazeSkyScreen;            // created on demand, in the froxel grid's size
+  bool m_hazeSkyScreenValid = false;  // written this frame
   // Cloud sun-space shadow map and the state it was baked for (updateCloudShadowMap).
   Texture m_cloudShadowMap;
   Texture m_cloudHorizonMap;
@@ -466,8 +473,10 @@ struct Renderer::Impl {
     bool     keyValid = false;
     // The cascade being re-baked into its map's spare slot, a few rows per frame.
     bool     jobActive = false;
+    uint32_t nextCascade = 0;  // where the search for the next one starts, over both maps
     uint32_t jobMap = 0, jobCascade = 0, jobRow = 0;
     CloudShadowCascade jobParams;
+    bool     jobStale = false;  // it is re-baked for a change of the cloud field
     // The sun's turn per frame, smoothed, for the re-bake rate (cloudShadowMapMaxLagDegrees).
     Vector3  lastSunDir { 0.0f, 0.0f, 0.0f };
     float    sunDegreesPerFrame = 0.0f;
@@ -656,6 +665,10 @@ struct Renderer::Impl {
   AtmosphereArgs m_cachedArgs {};
   AtmosphereArgs m_cachedSkyViewKey = {};
   AtmosphereArgs m_cachedTransmittanceMsKey = {};
+  // The multiscattering table being re-baked in place, a few rows per frame, for a small change of the medium.
+  bool           m_msLutJobActive = false;
+  uint32_t       m_msLutJobRow = 0;
+  AtmosphereArgs m_msLutJobArgs = {};
   AtmosphereArgs m_cachedVoxelGridKey = {};
 
   float    m_cloudAnchorSpeedEmaKm    = 0.0f;

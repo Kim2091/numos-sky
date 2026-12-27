@@ -323,34 +323,52 @@ namespace {
     args.mieAbsorption = q3(args.mieAbsorption);
   }
 
-  // Neither transmittance nor multiscatter reads the sun direction or any moon field, so a moving
-  // sun re-bakes only the sky-view LUT, not the heavy multiscatter dispatch.
-  void normalizeForTransmittanceMsKey(AtmosphereArgs& args, const Settings& settings) {
-    normalizeForSkyViewLutKey(args, settings);
+  // Whether the transmittance and multiscattering keys differ in the medium alone, and there by less than a quarter
+  // octave, as they do between two steps of a weather transition.
+  bool isSmallMediumChange(const AtmosphereArgs& from, const AtmosphereArgs& to) {
+    AtmosphereArgs rest = from;
+    rest.rayleighScattering = to.rayleighScattering;
+    rest.mieScattering = to.mieScattering;
+    rest.mieAbsorption = to.mieAbsorption;
+    if (memcmp(&rest, &to, sizeof(AtmosphereArgs)) != 0) {
+      return false;
+    }
+    const auto near = [](float a, float b) {
+      return a == b || (a > 0.0f && b > 0.0f && std::abs(std::log2(a / b)) < 0.25f);
+    };
+    const auto near3 = [&](const vec3& a, const vec3& b) { return near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z); };
+    return near3(from.rayleighScattering, to.rayleighScattering) && near3(from.mieScattering, to.mieScattering)
+        && near3(from.mieAbsorption, to.mieAbsorption);
+  }
 
-    args.sunDirection                 = vec3(0.0f, 0.0f, 0.0f);
-    args.sunIlluminance               = vec3(0.0f, 0.0f, 0.0f);
-    args.sunAngularRadius             = 0.0f;
-    args.mieAnisotropy                = 0.0f;
-    args.multiScatterPhysicalStrength = 0.0f;
-    // Both bakes are functions of altitude alone (neither reads the camera's), so climbing must not
-    // re-bake them; normalizeForSkyViewLutKey re-injected it for the sky-view bake only.
-    args.cameraAltitudeKm             = 0.0f;
-
-    args.moonSkyLightMask = 0u;
-    memset(&args.moons[0], 0, sizeof(args.moons));
-    // The night sky lives in the sky-view bake only.
-    args.nightSkyFlags = 0u;
-    args.airglowEmission = vec3(0.0f, 0.0f, 0.0f);
-    args.airglowAltitudeKm = 0.0f;
-    args.airglowThicknessKm = 0.0f;
-    args.zodiacalLightScale = 0.0f;
-    args.nightGlowInScatter = vec3(0.0f, 0.0f, 0.0f);
-    args.nightSkyIlluminance = vec3(0.0f, 0.0f, 0.0f);
-    args.eclipticPoleLocal = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalX = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalY = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalZ = vec3(0.0f, 0.0f, 0.0f);
+  // The transmittance and multiscattering bakes read the planet, its air and aerosols, the table sizes and, through
+  // evalCloudGroundShadow, three cloud fields (see zeroCloudFieldsForSkyKeys). The key holds those alone. Leaving other
+  // fields in, such as the second cloud deck or the fog tint, makes every step of a weather transition look like a
+  // large change, which re-bakes the whole table at once (isSmallMediumChange).
+  // The sun, the moons and the camera's altitude are not read, so they re-bake only the sky-view LUT.
+  // A field these shaders start to read must be added here.
+  void normalizeForTransmittanceMsKey(AtmosphereArgs& args) {
+    AtmosphereArgs key;
+    memset(&key, 0, sizeof(key));
+    key.planetRadius = args.planetRadius;
+    key.atmosphereRadius = args.atmosphereRadius;
+    key.atmosphereThickness = args.atmosphereThickness;
+    key.rayleighScattering = args.rayleighScattering;
+    key.rayleighScaleHeight = args.rayleighScaleHeight;
+    key.mieScattering = args.mieScattering;
+    key.mieAbsorption = args.mieAbsorption;
+    key.mieScaleHeight = args.mieScaleHeight;
+    key.ozoneAbsorption = args.ozoneAbsorption;
+    key.ozoneLayerAltitude = args.ozoneLayerAltitude;
+    key.ozoneLayerWidth = args.ozoneLayerWidth;
+    key.groundAlbedo = args.groundAlbedo;
+    key.transmittanceLutWidth = args.transmittanceLutWidth;
+    key.transmittanceLutHeight = args.transmittanceLutHeight;
+    key.multiscatteringLutSize = args.multiscatteringLutSize;
+    key.cloudEnabled = args.cloudEnabled;
+    key.cloudCoverageMean = args.cloudCoverageMean;
+    key.cloudShadowStrength = args.cloudShadowStrength;
+    memcpy(&args, &key, sizeof(key));
   }
 
   // NUMOS's illuminance unit in lux (FrameOutputs::luxPerUnit): sunIlluminance x sunIntensity is the
@@ -1715,6 +1733,8 @@ void Renderer::Impl::createLutResources(PassRecorder& rec) {
   // transmittance (cloud_sky_transmittance_lut.comp.slang).
   replaceTexture(rec, m_cloudSkyTransmittanceLut, createTexture(rec, "Atmosphere Cloud Sky Transmittance LUT",
     TextureType::Tex2D, Format::RGBA16Float, kCloudSkyTransmittanceLutWidth, kCloudSkyTransmittanceLutHeight, 1, 1));
+  replaceTexture(rec, m_hazeSkyTable, createTexture(rec, "Haze v3 Sky Table", TextureType::Tex2D,
+    Format::RGBA16Float, kHazeSkyTableWidth, kHazeSkyTableHeight, 1, 1));
 
   // Cloud shadow maps (lib/cloud_shadow_map.slangh): per slot, 256^2 rays x 32 depths of cumulative
   // optical depth (sun map: body, soft body; horizon map: body); one slot per cascade plus a spare,
@@ -1807,7 +1827,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   } else if (m_settings.skyLutCacheKeySplitEnable) {
     AtmosphereArgs currentArgs = getAtmosphereArgs();
     AtmosphereArgs tmsKey = currentArgs;
-    normalizeForTransmittanceMsKey(tmsKey, m_settings);
+    normalizeForTransmittanceMsKey(tmsKey);
     zeroCloudFieldsForSkyKeys(tmsKey, currentArgs.multiScatterPhysicalStrength);
     quantizeMediumForSkyKeys(tmsKey);
     AtmosphereArgs skyViewKey = currentArgs;
@@ -1815,18 +1835,38 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     zeroCloudFieldsForSkyKeys(skyViewKey, currentArgs.multiScatterPhysicalStrength);
     quantizeMediumForSkyKeys(skyViewKey);
 
-    const bool tmsDirty = m_lutsNeedRecompute
+    const bool tmsChanged = m_lutsNeedRecompute
         || memcmp(&tmsKey, &m_cachedTransmittanceMsKey, sizeof(AtmosphereArgs)) != 0;
-    const bool skyViewDirty = tmsDirty
+    // The multiscattering bake is by far the heaviest of the three, and a weather transition asks for one every few
+    // frames. For a small change it runs a few rows per frame, over the old table, and the next one starts after it.
+    const bool amortize = !m_lutsNeedRecompute && isSmallMediumChange(m_cachedTransmittanceMsKey, tmsKey);
+    const bool tmsDirty = tmsChanged && !(amortize && m_msLutJobActive);
+    constexpr uint32_t kMsLutRowsPerFrame = 8u;
+    const bool msLutJobEnds = m_msLutJobActive && !(tmsDirty && !amortize)
+        && m_msLutJobRow + kMsLutRowsPerFrame >= 2u * kMultiscatteringLutSize;
+    const bool skyViewDirty = tmsDirty || msLutJobEnds
         || memcmp(&skyViewKey, &m_cachedSkyViewKey, sizeof(AtmosphereArgs)) != 0;
 
     if (tmsDirty) {
       dispatchTransmittanceLut(rec);
       rec.barrier();
-      dispatchMultiscatteringLut(rec);
-      rec.barrier();
+      if (amortize) {
+        m_msLutJobActive = true;
+        m_msLutJobRow = 0u;
+        m_msLutJobArgs = currentArgs;
+      } else {
+        m_msLutJobActive = false;
+        dispatchMultiscatteringLut(rec, currentArgs, 0u, 2u * kMultiscatteringLutSize);
+        rec.barrier();
+      }
 
       m_cachedTransmittanceMsKey = tmsKey;
+    }
+    if (m_msLutJobActive) {
+      dispatchMultiscatteringLut(rec, m_msLutJobArgs, m_msLutJobRow, kMsLutRowsPerFrame);
+      rec.barrier();
+      m_msLutJobRow += kMsLutRowsPerFrame;
+      m_msLutJobActive = m_msLutJobRow < 2u * kMultiscatteringLutSize;
     }
 
     if (m_settings.cloudProfilingLog && (tmsDirty || skyViewDirty)) {
@@ -1845,7 +1885,8 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   } else if (needsLutRecompute()) {
     dispatchTransmittanceLut(rec);
     rec.barrier();
-    dispatchMultiscatteringLut(rec);
+    m_msLutJobActive = false;
+    dispatchMultiscatteringLut(rec, getAtmosphereArgs(), 0u, 2u * kMultiscatteringLutSize);
     rec.barrier();
     dispatchSkyViewLut(rec);
     rec.barrier();
@@ -1859,7 +1900,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     zeroCloudFieldsForSkyKeys(m_cachedSkyViewKey, currentArgs.multiScatterPhysicalStrength);
     quantizeMediumForSkyKeys(m_cachedSkyViewKey);
     m_cachedTransmittanceMsKey = currentArgs;
-    normalizeForTransmittanceMsKey(m_cachedTransmittanceMsKey, m_settings);
+    normalizeForTransmittanceMsKey(m_cachedTransmittanceMsKey);
     zeroCloudFieldsForSkyKeys(m_cachedTransmittanceMsKey, currentArgs.multiScatterPhysicalStrength);
     quantizeMediumForSkyKeys(m_cachedTransmittanceMsKey);
     m_lutsNeedRecompute = false;
@@ -1931,6 +1972,11 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     dispatchCloudSkyTransmittanceLut(rec);
   }
 
+  // Reads the cloud sky-light LUT and the cloud shadow map above.
+  rec.barrier();
+  dispatchHazeSkyTable(rec);
+  dispatchHazeSkyScreen(rec);
+
   // All LUTs are written before the host's ray tracing reads them.
   rec.barrier();
 }
@@ -1989,10 +2035,12 @@ void Renderer::Impl::dispatchTransmittanceLut(PassRecorder& rec) {
   rec.dispatch(groupsX, groupsY, 1);
 }
 
-void Renderer::Impl::dispatchMultiscatteringLut(PassRecorder& rec) {
+void Renderer::Impl::dispatchMultiscatteringLut(PassRecorder& rec, const AtmosphereArgs& source, uint32_t row0,
+                                                uint32_t rows) {
   GpuZone zone(rec.gpu(), "Atmosphere Multiscattering LUT");
 
-  AtmosphereArgs args = getAtmosphereArgs();
+  AtmosphereArgs args = source;
+  args.cloudShadowBakeRow0 = row0;
 
   rec.bindConstants(MULTISCATTERING_LUT_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
   rec.bindTexture(MULTISCATTERING_LUT_TRANSMITTANCE_INPUT, m_transmittanceLut);
@@ -2004,10 +2052,8 @@ void Renderer::Impl::dispatchMultiscatteringLut(PassRecorder& rec) {
 
   rec.setPass(PassId::multiscattering_lut);
   
-  // 8x8 thread groups over both halves.
-  uint32_t groupsX = (kMultiscatteringLutSize + 7) / 8;
-  uint32_t groupsY = (2 * kMultiscatteringLutSize + 7) / 8;
-  rec.dispatch(groupsX, groupsY, 1);
+  // One group per texel, over the rows of both halves.
+  rec.dispatch(kMultiscatteringLutSize, rows, 1);
 }
 
 void Renderer::Impl::dispatchSkyViewLut(PassRecorder& rec) {
@@ -3129,6 +3175,57 @@ void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
   rec.dispatch(1, 1, 1);
 }
 
+// The fog colour per sky direction, for secondary rays (haze_v3_sky_table.comp.slang).
+void Renderer::Impl::dispatchHazeSkyTable(PassRecorder& rec) {
+  AtmosphereArgs args = getAtmosphereArgs();
+  if (args.apHazeMode == 0u || args.apFroxelSizeX == 0u) {
+    return;
+  }
+  GpuZone zone(rec.gpu(), "Haze v3 Sky Table");
+  rec.bindConstants(0, &args, sizeof(AtmosphereArgs));
+  rec.bindTexture(1, m_hazeSkyTable);
+  rec.bindTexture(2, m_transmittanceLut);
+  rec.bindTexture(3, m_skyViewLut);
+  rec.bindTexture(4, m_cloudSkyTransmittanceLut);
+  rec.bindSampler(5, sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge));
+  rec.bindTexture(6, m_cloudShadowMap);
+  rec.bindSampler(7, sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f));
+  rec.setPass(PassId::haze_v3_sky_table);
+  rec.dispatch((kHazeSkyTableWidth + 7u) / 8u, (kHazeSkyTableHeight + 7u) / 8u, 1u);
+}
+
+// The fog's colour past the froxel range for the camera's own sky rays, per froxel column (haze_v3_sky_screen).
+void Renderer::Impl::dispatchHazeSkyScreen(PassRecorder& rec) {
+  m_hazeSkyScreenValid = false;
+  AtmosphereArgs args = getAtmosphereArgs();
+  if (args.apHazeMode == 0u || args.apFroxelSizeX == 0u || args.apFroxelSizeY == 0u || args.hazeInterior != 0u
+      || !m_apFarScatter.isValid() || !m_apFarTransmittance.isValid()) {
+    return;
+  }
+  const Texture& t = m_hazeSkyScreen;
+  if (!(t.isValid() && t.desc.width == args.apFroxelSizeX && t.desc.height == args.apFroxelSizeY)) {
+    replaceTexture(rec, m_hazeSkyScreen, createTexture(rec, "Haze v3 Sky Screen", TextureType::Tex3D,
+      Format::RGBA16Float, args.apFroxelSizeX, args.apFroxelSizeY, HAZE_SKY_SCREEN_SLICES, 1));
+  }
+  GpuZone zone(rec.gpu(), "Haze v3 Sky Screen");
+  const GpuHandle linear = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge);
+  rec.bindConstants(HAZE_SKY_SCREEN_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
+  rec.bindConstants(HAZE_SKY_SCREEN_CAMERA, &m_inputs.camera, sizeof(Camera));
+  rec.bindTexture(HAZE_SKY_SCREEN_OUTPUT, m_hazeSkyScreen);
+  rec.bindTexture(HAZE_SKY_SCREEN_TRANSMITTANCE_INPUT, m_transmittanceLut);
+  rec.bindTexture(HAZE_SKY_SCREEN_SKY_VIEW_INPUT, m_skyViewLut);
+  rec.bindTexture(HAZE_SKY_SCREEN_CLOUD_SKY_INPUT, m_cloudSkyTransmittanceLut);
+  rec.bindSampler(HAZE_SKY_SCREEN_LUT_SAMPLER, linear);
+  rec.bindTexture(HAZE_SKY_SCREEN_CLOUD_SHADOW_MAP, m_cloudShadowMap);
+  rec.bindSampler(HAZE_SKY_SCREEN_CLOUD_SAMPLER, sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::Repeat, 0.0f));
+  rec.bindTexture(HAZE_SKY_SCREEN_FAR_SCATTER, m_apFarScatter);
+  rec.bindTexture(HAZE_SKY_SCREEN_FAR_TRANSMITTANCE, m_apFarTransmittance);
+  rec.bindSampler(HAZE_SKY_SCREEN_FAR_SAMPLER, linear);
+  rec.setPass(PassId::haze_v3_sky_screen);
+  rec.dispatch((args.apFroxelSizeX + 7u) / 8u, (args.apFroxelSizeY + 7u) / 8u, HAZE_SKY_SCREEN_SLICES);
+  m_hazeSkyScreenValid = true;
+}
+
 // Cloud shadow maps (lib/cloud_shadow_map.slangh, cloud_shadow_map.comp.slang): the sun map and the
 // horizon map, four cascades each. Both live in the cloud frame, where the body field does not move,
 // so wind costs nothing. A cascade is re-baked when the sun (for the horizon map, its azimuth) has
@@ -3338,9 +3435,11 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
     1.0f /* unused */, float(current.cloudKeyLight) };
   if (!sm.keyValid || memcmp(key, sm.key, sizeof(key)) != 0) {
     // A different slab or window size changes every window, and a new key light (sun -> moon at dusk)
-    // every direction: re-bake at once, not in turn.
-    const bool geometryChanged = !sm.keyValid || key[0] != sm.key[0] || key[1] != sm.key[1]
-                              || key[2] != sm.key[2] || key[9] != sm.key[9] || key[12] != sm.key[12];
+    // every direction: re-bake at once, not in turn. A weather transition moves the slab a little every step, well
+    // inside the windows' margin, so those steps go in turn as well.
+    const auto slabJumped = [](float from, float to) { return std::abs(to - from) > 0.05f * std::max(from, to); };
+    const bool geometryChanged = !sm.keyValid || key[0] != sm.key[0] || slabJumped(sm.key[1], key[1])
+                              || slabJumped(sm.key[2], key[2]) || key[9] != sm.key[9] || key[12] != sm.key[12];
     for (auto& mapCascades : sm.cascade) {
       for (CloudShadowCascade& cc : mapCascades) {
         cc.stale = true;
@@ -3352,6 +3451,8 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
     if (geometryChanged) {
       sm.jobActive = false;
     }
+    // The cascade being baked holds rows from before this change, so it is due again after the others.
+    sm.jobParams.stale = true;
     memcpy(sm.key, key, sizeof(key));
     sm.keyValid = true;
 
@@ -3388,29 +3489,34 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
     }
   }
 
-  // Start the next re-bake: the first cascade (sun map first, finest first) that is out of date.
+  // Start the next re-bake: the first cascade that is out of date, from the one after the last re-bake on. A weather
+  // transition keeps all of them out of date, and a fixed order would re-bake the first one forever.
   if (!sm.jobActive) {
     const float rebakeDeg = m_settings.cloudShadowMapRebakeDegrees;
     const float cosLimit = std::cos(rebakeDeg * kDegreesToRadians);
     const CloudShadowCascade now0 = cloudShadowCascadeFor(0u, 0u, current);
     const CloudShadowCascade now1 = cloudShadowCascadeFor(1u, 0u, current);
-    for (uint32_t m = 0; m < 2 && !sm.jobActive; ++m) {
+    constexpr uint32_t kCascadesOfBothMaps = 2u * kCloudShadowMapCascades;
+    for (uint32_t n = 0; n < kCascadesOfBothMaps && !sm.jobActive; ++n) {
+      const uint32_t next = (sm.nextCascade + n) % kCascadesOfBothMaps;
+      const uint32_t m = next / kCloudShadowMapCascades;
+      const uint32_t k = next % kCloudShadowMapCascades;
       const Vector3 dirNow = m == 0u ? now0.dir : now1.dir;
-      for (uint32_t k = 0; k < kCloudShadowMapCascades && !sm.jobActive; ++k) {
-        const CloudShadowCascade& cc = sm.cascade[m][k];
-        const float cosTurn = dirNow.x * cc.dir.x + dirNow.y * cc.dir.y + dirNow.z * cc.dir.z;
-        const float driftX = now0.bakeCameraCloudXZ.x - cc.bakeCameraCloudXZ.x;
-        const float driftZ = now0.bakeCameraCloudXZ.y - cc.bakeCameraCloudXZ.y;
-        const float radiusKm = cc.halfU;
-        const bool due = cc.stale || rebakeDeg <= 0.0f || cosTurn < cosLimit
-                      || std::sqrt(driftX * driftX + driftZ * driftZ) > 0.25f * radiusKm;
-        if (due) {
-          sm.jobActive = true;
-          sm.jobMap = m;
-          sm.jobCascade = k;
-          sm.jobRow = 0u;
-          sm.jobParams = cloudShadowCascadeFor(m, k, current);
-        }
+      const CloudShadowCascade& cc = sm.cascade[m][k];
+      const float cosTurn = dirNow.x * cc.dir.x + dirNow.y * cc.dir.y + dirNow.z * cc.dir.z;
+      const float driftX = now0.bakeCameraCloudXZ.x - cc.bakeCameraCloudXZ.x;
+      const float driftZ = now0.bakeCameraCloudXZ.y - cc.bakeCameraCloudXZ.y;
+      const float radiusKm = cc.halfU;
+      const bool due = cc.stale || rebakeDeg <= 0.0f || cosTurn < cosLimit
+                    || std::sqrt(driftX * driftX + driftZ * driftZ) > 0.25f * radiusKm;
+      if (due) {
+        sm.jobActive = true;
+        sm.nextCascade = (next + 1u) % kCascadesOfBothMaps;
+        sm.jobStale = cc.stale;
+        sm.jobMap = m;
+        sm.jobCascade = k;
+        sm.jobRow = 0u;
+        sm.jobParams = cloudShadowCascadeFor(m, k, current);
       }
     }
   }
@@ -3434,6 +3540,10 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
     if (maxLagDeg > 0.0f && sm.sunDegreesPerFrame > 0.0f) {
       const float rowsForLag = float(kCloudShadowMapSize * kCloudShadowMapCascades * 2u) * sm.sunDegreesPerFrame / maxLagDeg;
       rowsSetting = std::max(rowsSetting, int(std::ceil(std::min(rowsForLag, float(kCloudShadowMapSize)))));
+    }
+    // The cloud field changed: twice the rows, so that all cascades follow it within about a second.
+    if (sm.jobStale) {
+      rowsSetting = std::max(rowsSetting, 64);
     }
     const uint32_t rowsPerFrame = uint32_t(std::clamp(rowsSetting, 8, int(kCloudShadowMapSize)));
     const uint32_t rows = std::min(rowsPerFrame, kCloudShadowMapSize - sm.jobRow);
@@ -5110,6 +5220,8 @@ void Renderer::Impl::publishOutputs() {
   o.skyViewLut = m_skyViewLut.handle;
   o.cloudSkyTransmittanceLut = m_cloudSkyTransmittanceLut.handle;
   o.cloudShadowMap = m_cloudShadowMap.handle;
+  o.hazeSkyTable = m_hazeSkyTable.handle;
+  o.hazeSkyScreen = m_hazeSkyScreenValid && m_hazeSkyScreen.isValid() ? m_hazeSkyScreen.handle : 0;
   o.cloudSecondaryLut = m_cloudSecondaryLut.handle;
   o.cloudRender = m_cloudCirrusThisFrame ? m_cloudCirrusRT.handle
                 : m_cloudDenoisedThisFrame ? m_cloudDenoisedRT.handle : m_cloudRenderRT.handle;

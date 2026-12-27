@@ -659,6 +659,29 @@ static bool s_numosHazeSkyFogValid = false;
 static vec4 s_numosHazeSkyFogKey = vec4(0.0f);   // direction, start
 static vec4 s_numosHazeSkyFog = vec4(0.0f);      // in-scatter, transmittance
 
+// The pixel's place on the screen, set by the composites before they ask for the fog past the froxel range of their
+// own camera ray, for the lookup below. Negative: not a camera ray.
+static vec2 s_numosHazeScreenUv = vec2(-1.0f);
+
+// The mean colour of the fog past the froxel range at the pixel, out to `share` of its whole opacity, from the volume
+// lit once per froxel column (haze_v3_sky_screen; FrameOutputs::hazeSkyScreen). False without the volume.
+bool numosHazeSkyScreen(float share, SamplerState apSampler, out vec3 color)
+{
+  color = vec3(0.0f);
+#ifdef NUMOS_HAZE_SKY_SCREEN
+  if (s_numosHazeScreenUv.x < 0.0f)
+  {
+    return false;
+  }
+  const float w = saturate(share) - 0.5f / float(HAZE_SKY_SCREEN_SLICES);
+  const vec4 s = AtmosphereHazeSkyScreen.SampleLevel(apSampler, vec3(s_numosHazeScreenUv, w), 0);
+  color = s.rgb;
+  return s.a > 0.5f;
+#else
+  return false;
+#endif
+}
+
 vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture3D<float4> apFarScatter,
                      Texture3D<float4> apFarTransmittance, SamplerState apSampler, out float fogT)
 {
@@ -668,7 +691,16 @@ vec3 numosHazeSkyFog(vec3 dirYUp, float startWorld, AtmosphereArgs args, Texture
     float t;
     vec3 fog;
     const float groundKm = hazeGroundLevelKm(args.apCameraAltitudeKm, dirYUp.y, args);
-    if (groundKm < kHazeInfiniteKm)
+    vec3 color;
+    if (numosHazeSkyScreen(1.0f, apSampler, color))
+    {
+      const bool toGround = groundKm < kHazeInfiniteKm;
+      float tau = hazeFogOpticalDepth(dirYUp, startWorld, toGround ? numosAirKmToWorld(groundKm, args) : 1e30f, args);
+      tau += toGround ? min(apFogExtinctionAt(0.0f, args) * kHazeInfiniteKm, 80.0f) : 0.0f;
+      t = exp(-min(tau, 80.0f));
+      fog = color * (1.0f - t);
+    }
+    else if (groundKm < kHazeInfiniteKm)
     {
       fog = numosHazeFarFog(dirYUp, startWorld, numosAirKmToWorld(groundKm, args), args, apFarScatter, apFarTransmittance,
                             apSampler, t);
@@ -715,7 +747,19 @@ vec3 numosHazeFogCloud(Camera camera, AtmosphereArgs args, Texture3D<float4> apF
   }
   float fogT;
   vec3 fogS;
-  if (hasDepth)
+  s_numosHazeScreenUv = screenUV;
+  vec3 color;
+  // A ray below the horizon has its share of the fog counted to the ground level, which a cloud's distance is not.
+  const float whole = hasDepth && dirYUp.y >= 0.0f
+    ? 1.0f - exp(-min(hazeFogOpticalDepth(dirYUp, rangeDistance, 1e30f, args), 80.0f)) : 0.0f;
+  const float toCloud = whole > 1e-7f
+    ? 1.0f - exp(-min(hazeFogOpticalDepth(dirYUp, rangeDistance, meanWorld, args), 80.0f)) : 0.0f;
+  if (whole > 1e-7f && numosHazeSkyScreen(toCloud / whole, apSampler, color))
+  {
+    fogT = 1.0f - toCloud;
+    fogS = color * toCloud;
+  }
+  else if (hasDepth)
   {
     fogS = numosHazeFarFog(dirYUp, rangeDistance, meanWorld, args, apFarScatter, apFarTransmittance, apSampler, fogT);
   }
@@ -754,6 +798,22 @@ vec3 numosHazeSegment(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, floa
 #else
   return vec3(0.0f);
 #endif
+}
+
+// numosHazeSegment for a ray that reached the sky, without the air, with the fog's colour from the table baked for the
+// camera (FrameOutputs::hazeSkyTable). Much cheaper, and meant for secondary rays that start near the camera.
+vec3 numosHazeSkyFromTable(AtmosphereArgs args, vec3 originWorld, vec3 dirWorld, Texture2D<float4> hazeSkyTable,
+                           SamplerState lutSampler, out vec3 transmittance)
+{
+  transmittance = vec3(1.0f);
+  if (!hazeV3Active(args))
+  {
+    return vec3(0.0f);
+  }
+  const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, args.isZUp != 0u, args.flipUpAxis != 0u));
+  const float fogT = hazeSkyTransmittance(numosWorldToAirKmYUp(originWorld - args.cameraPosition, args).y, dirYUp, args);
+  transmittance = vec3(fogT);
+  return sampleAzimuthWrappedLut(hazeSkyTable, lutSampler, hazeSkyTableDirToUv(dirYUp), 0.0f).rgb * (1.0f - fogT);
 }
 
 // The share of a distant light's direct beam (the sun, a moon) that the v3 haze's fog lets through to a surface at
@@ -846,6 +906,7 @@ NumosAirComposite numosEvaluateHaze(
   const HazeNear near = hazeNearLookup(hazeIntegrated, apSampler, args, screenUV, dirYUp, forwardPerDistance,
                                        nearDistance);
   v3NearInScatter = near.inScatter + glow;
+  s_numosHazeScreenUv = screenUV;
 
   NumosAirComposite c;
   c.nearS = v3NearInScatter;
