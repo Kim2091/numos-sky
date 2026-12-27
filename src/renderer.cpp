@@ -1293,7 +1293,8 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // reflection dome bake), bit 26 the smoothed lag-cap gradient, bit 27 the stable in-cloud
     // reprojection depth, bit 28 the soft history reset after a weather jump, bit 29 the cross-tile
     // gather of short-history pixels in the exact split quarter march. The half march sets bits 18 and 21
-    // (a cell schedule in separate passes); its passes know their 2x1 cells from their variant.
+    // (a cell schedule in separate passes); its passes know their 2x1 cells from their variant. Bits 30 and 31 belong
+    // to the tiles without cloud (prepareCloudScreenTiles).
     args.cloudScreenInterleave = (m_cloudTemporalHistoryValid ? (1u << 17u) : 0u)
       | (cloudQuarterMarchActive() || cloudHalfMarchActive() ? (1u << 18u) : 0u)
       | (cloudSixteenthMarchActive() ? (1u << 19u) : 0u)
@@ -4843,6 +4844,7 @@ void Renderer::Impl::ensureCloudRenderRT(PassRecorder& rec, uint32_t width, uint
   // The rebuild pass's per-tile flag for the fallback pass: a tile of 16x16 pixels has a pixel to march.
   replaceTexture(rec, m_cloudFallbackTiles, createTexture(rec, "Atmosphere Cloud Fallback Tiles", TextureType::Tex2D,
     Format::R32Uint, (width + 15u) / 16u, (height + 15u) / 16u, 1, 1));
+  replaceTexture(rec, m_cloudScreenTiles, Texture {});  // prepareCloudScreenTiles makes it while it is in use
 
   m_cloudTemporalHistoryValid = false;
   m_cloudClearFrames = 0u;  // new targets hold no clear constants yet
@@ -5532,6 +5534,8 @@ void Renderer::Impl::dispatchPostDepth(IGpu& gpu, GpuHandle linearViewZ, float m
 // Edge-aware spatial filter after the temporal one (cloud_denoise.comp.slang), into its own texture:
 // the host composites that, while m_cloudRenderRT stays next frame's unfiltered history.
 void Renderer::Impl::dispatchCloudDenoise(PassRecorder& rec) {
+  // A tile without cloud keeps the denoised output of the last frame, so there has to be one.
+  const bool tiles = m_cloudScreenTilesThisFrame && m_cloudDenoisedThisFrame;
   m_cloudDenoisedThisFrame = false;
   if (m_settings.cloudSpatialDenoise <= 0.0f || !m_cloudDenoisedRT.isValid() || m_settings.cloudProfilingMode != 0) {
     return;
@@ -5549,13 +5553,14 @@ void Renderer::Impl::dispatchCloudDenoise(PassRecorder& rec) {
     float params[4];
   };
   const CloudDenoiseArgs denoiseArgs { { std::min(m_settings.cloudSpatialDenoise, 1.0f), 0.05f,
-    std::max(m_settings.cloudHistoryDepthTolerance, 0.01f), 0.0f } };
+    std::max(m_settings.cloudHistoryDepthTolerance, 0.01f), tiles ? 1.0f : 0.0f } };
   rec.barrier();
   rec.setPass(PassId::cloud_denoise);
   rec.bindConstants(0, &denoiseArgs, sizeof(denoiseArgs));
   rec.bindTexture(1, m_cloudRenderRT);
   rec.bindTexture(2, m_cloudDepthRT);
   rec.bindTexture(3, m_cloudDenoisedRT);
+  rec.bindTexture(4, m_cloudScreenTiles.isValid() ? m_cloudScreenTiles : m_cloudFallbackTiles);
   rec.dispatch((m_cloudRenderExtentWidth + 7u) / 8u, (m_cloudRenderExtentHeight + 7u) / 8u, 1u);
   m_cloudDenoisedThisFrame = true;
 }
@@ -5780,11 +5785,36 @@ CloudLensArgs makeCloudLensArgs(const FrameInputs& inputs) {
   return args;
 }
 
+// AtmosphereArgs::cloudScreenInterleave flags of the screen passes, as in cloud_screen_tiles.slangh.
+constexpr uint32_t kCloudScreenTilesBit = 1u << 30u;
+constexpr uint32_t kCloudScreenTilesRestartBit = 1u << 31u;
+
 } // namespace
+
+// Whether this frame's screen passes leave out the tiles without cloud (cloudSkipUnseenTiles), and the flags for them.
+// Call it before the history is marked valid. The counts of the frames before start over when they describe other
+// targets, another schedule or dropped history, or when the tile pass did not run last frame.
+void Renderer::Impl::prepareCloudScreenTiles(PassRecorder& rec, bool cellSchedule, AtmosphereArgs& args) {
+  m_cloudScreenTilesThisFrame = m_settings.cloudSkipUnseenTiles && cellSchedule;
+  if (!m_cloudScreenTilesThisFrame) {
+    return;
+  }
+  bool restart = !m_cloudTemporalHistoryValid || m_cloudScreenTilesFrame + 1u != m_cloudRenderFrameIdx
+              || m_cloudScreenTilesLayout != m_cloudFreshLayout;
+  if (!m_cloudScreenTiles.isValid()) {
+    replaceTexture(rec, m_cloudScreenTiles, createTexture(rec, "Atmosphere Cloud Screen Tiles", TextureType::Tex2D,
+      Format::R32Uint, (m_cloudRenderExtentWidth + 15u) / 16u, (m_cloudRenderExtentHeight + 15u) / 16u, 1, 1));
+    restart = true;
+  }
+  m_cloudScreenTilesFrame = m_cloudRenderFrameIdx;
+  m_cloudScreenTilesLayout = m_cloudFreshLayout;
+  args.cloudScreenInterleave |= kCloudScreenTilesBit | (restart ? kCloudScreenTilesRestartBit : 0u);
+}
 
 void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearViewZ) {
   GpuZone zone(rec.gpu(), "Atmosphere Cloud Render (Nubis Cubed)");
   m_cloudClearSkipThisFrame = false;
+  m_cloudScreenTilesThisFrame = false;
 
   if (!m_cloudRenderRT.isValid()) {
     return;  // ensureCloudRenderRT hasn't allocated yet (first frame with zero extent)
@@ -5831,6 +5861,10 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
     return;
   }
 
+  const bool reference = m_settings.cloudProfilingMode == 9;
+  const bool cellSchedule = cloudSixteenthMarchActive() || splitQuarter || half;
+  prepareCloudScreenTiles(rec, cellSchedule && !reference && !clearPath, args);
+
   // Linear/repeat for the cloud volumes, matching the frac() tile wrap of the cloud math. It is
   // mip-capable so the detail-LOD taps can ask for explicit levels of the detail volume.
   const GpuHandle cloudSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::Repeat, SamplerDesc::kLodClampNone);
@@ -5840,6 +5874,7 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   const GpuHandle skyViewSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge, 0.0f);
 
   rec.bindConstants(0, &args, sizeof(AtmosphereArgs));
+  rec.bindTexture(1, m_cloudScreenTiles.isValid() ? m_cloudScreenTiles : m_cloudFallbackTiles);
   rec.bindSampler(2, cloudSampler);
   rec.bindTexture(5, blueNoise());
   rec.bindTexture(6, m_cloudRenderRT);
@@ -5872,7 +5907,13 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   const CloudLensArgs lensArgs = makeCloudLensArgs(m_inputs);
   rec.bindConstants(30, &lensArgs, sizeof(lensArgs));
 
-  const bool reference = m_settings.cloudProfilingMode == 9;
+  if (m_cloudScreenTilesThisFrame) {
+    GpuZone tilesZone(rec.gpu(), "Cloud Screen Tiles");
+    rec.setPass(PassId::cloud_render_tiles);
+    rec.dispatch((m_cloudRenderExtentWidth + 15u) / 16u, (m_cloudRenderExtentHeight + 15u) / 16u, 1);
+    rec.barrier();
+  }
+
   const bool fast = m_settings.cloudPerformancePreset == 1;
   if (reference) {
     // Reference path tracer (cloud_reference.slangh): ground truth for tuning the march.
@@ -5891,7 +5932,7 @@ void Renderer::Impl::dispatchCloudRender(PassRecorder& rec, GpuHandle linearView
   const uint32_t groupHeight = 8u;
   const uint32_t width = m_cloudRenderExtentWidth;
   const uint32_t height = m_cloudRenderExtentHeight;
-  if (cloudSixteenthMarchActive() || splitQuarter || half) {
+  if (cellSchedule) {
     // Cell march in three dispatches: the march pass (one lane per cell) into the fresh buffers, the
     // rebuild pass (one lane per pixel, no march) from them, and the fallback pass (one lane per
     // pixel), which marches the pixels the rebuild marked. The sixteenth march always runs this way:
@@ -6060,6 +6101,8 @@ void Renderer::Impl::dispatchCloudSecondaryLut(PassRecorder& rec) {
 // history and may be what the host would composite, so it is never written. Off, none of this runs
 // and the host composites the cloud render itself.
 void Renderer::Impl::dispatchCloudCirrusComposite(PassRecorder& rec, GpuHandle linearViewZ) {
+  // As in dispatchCloudDenoise: a tile without cloud keeps last frame's output.
+  bool tiles = m_cloudScreenTilesThisFrame && m_cloudCirrusThisFrame;
   m_cloudCirrusThisFrame = false;
   if (!m_settings.cloudCirrusEnable || !m_cloudCirrusMapBaked) {
     return;
@@ -6070,8 +6113,10 @@ void Renderer::Impl::dispatchCloudCirrusComposite(PassRecorder& rec, GpuHandle l
   if (!m_cloudCirrusRT.isValid() || m_cloudCirrusRT.desc.width != width || m_cloudCirrusRT.desc.height != height) {
     replaceTexture(rec, m_cloudCirrusRT, createTexture(rec, "Atmosphere Cloud Render Cirrus", TextureType::Tex2D,
       Format::RGBA16Float, width, height, 1, 1));
+    tiles = false;
   }
-  const AtmosphereArgs args = getCloudArgs();
+  AtmosphereArgs args = getCloudArgs();
+  args.cloudScreenInterleave |= tiles ? kCloudScreenTilesBit : 0u;
   const GpuHandle mapSampler = sampler(rec.gpu(), Filter::Linear, Filter::Linear, AddressMode::Repeat, SamplerDesc::kLodClampNone);
   const GpuHandle lutSampler = sampler(rec.gpu(), Filter::Linear, Filter::Nearest, AddressMode::ClampToEdge, 0.0f);
   rec.barrier();
@@ -6088,6 +6133,7 @@ void Renderer::Impl::dispatchCloudCirrusComposite(PassRecorder& rec, GpuHandle l
   rec.bindTexture(9, m_cloudDepthRT);
   rec.bindTexture(10, m_cloudCirrusRT);
   rec.bindTexture(11, linearViewZ);
+  rec.bindTexture(12, m_cloudScreenTiles.isValid() ? m_cloudScreenTiles : m_cloudFallbackTiles);
   const float missLinearViewZ = m_missLinearViewZ;
   rec.pushConstants(&missLinearViewZ, sizeof(missLinearViewZ));
   rec.dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);

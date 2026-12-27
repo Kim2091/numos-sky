@@ -295,6 +295,34 @@ cloud or cirrus brings every pass back on its first frame. In clear weather on a
 open-world game's options) the cloud passes went from 0.33 to 0.00 ms at 1080p and from 0.54 to 0.00 ms at 1440p; cloudy frames are
 unchanged (`testCloudClearSkip`; the byte-identity checks are in the 2026-12-21 cloud-cost notes).
 
+**Tiles without cloud** (`rtx.atmosphere.cloudSkipUnseenTiles`, off by default, for the cell schedules: half, split
+quarter and sixteenth march). In a room, and over the ground outdoors, every pixel shows a surface in front of the
+clouds. The march and rebuild groups notice that on their own (`cloudReachable`) but still write their empty values,
+and the fallback, the denoise and the sheet composite still run over them. With the option a small pass before the
+march (`cloud_render_tiles`, one group per 16x16 pixels) finds those tiles in this frame's depth and counts for how
+many frames in a row that has been so (`lib/cloud_screen_tiles.slangh`). A tile is open, count 0, as soon as one pixel
+shows the sky, one surface can have a cloud in front of it, the eye is above a cloud sheet, or the image's edge cuts
+the tile. Most closed tiles are settled by one comparison: the farthest surface of the tile lies nearer than the
+nearest point of any cloud layer.
+
+From the third frame in a row on, both ping-pong copies of the color, depth and state targets hold the tile's empty
+values, and so do the fresh samples, the denoised image and the sheet composite. The march, rebuild, denoise and
+composite groups that touch only such tiles then return at once (the denoise and the composite look 3 pixels further,
+as far as the denoise reads). Two would not do: in the second frame the other copy still holds what
+was there before. A random model of the passes that turns tiles, the denoise and the composite on and off gives the same image
+as writing everything with a count of 3, and not with 2.
+
+- The depth is this frame's, so a tile the sky comes back to is marched in that same frame. Its history says "surface",
+  as it would without the option, so the filter starts over there and no old cloud shows.
+- What a skipped tile leaves behind is the surface distance of its last written frame. The gather does not care: two
+  surfaces without cloud always stand in for each other, and a surface never stands in for the sky. The history test
+  can only confuse surfaces of nearly the same distance.
+- The counts start over with new targets, another schedule, dropped history (a cut) and after a frame without the tile
+  pass. The denoise and the composite use them only when they wrote their own output last frame.
+- The reflection dome, the cloud shadow maps and the sky's light are other passes and never skipped.
+
+(`testCloudScreenTiles`. Not measured yet: the GPU zone is "Cloud Screen Tiles", inside the cloud render's.)
+
 **The dome's row turns** (`rtx.atmosphere.cloudSecondaryLutInterleaveMode`, a quarter of the rows a frame by
 default). Any change of the clouds' cache key bakes the whole dome in that frame. The key holds the cloud and air
 values as they are, so a weather transition or a moving moon changes it on every frame and the turns never come to

@@ -32,10 +32,15 @@
 //!> CLOUD_SCREEN_FALLBACK=1 CLOUD_SCREEN_HALF=1
 //!variant cloud_render_fallback_half_fast.comp
 //!> CLOUD_SCREEN_FALLBACK=1 CLOUD_SCREEN_HALF=1 CLOUD_SUN_BEER_MAP=1
+//!variant cloud_render_tiles.comp
+//!> CLOUD_SCREEN_TILES=1
 //!end-variants
 
-// Pass roles of the cell schedules (see main): the march pass, the rebuild pass, the fallback pass,
+// Pass roles of the cell schedules (see main): the tile pass, the march pass, the rebuild pass, the fallback pass,
 // and the full-precision fresh samples of the split quarter march.
+#ifndef CLOUD_SCREEN_TILES
+#define CLOUD_SCREEN_TILES 0
+#endif
 #ifndef CLOUD_SCREEN_MARCH_ONLY
 #define CLOUD_SCREEN_MARCH_ONLY 0
 #endif
@@ -98,7 +103,14 @@ layout(binding = 30)
 ConstantBuffer<CloudLensArgs> cloudLens;
 #include "numos/lib/cloud_lens.slangh"
 
-// Linear repeat sampler for the volume taps, matching the frac() tile wrap. Slot 1 is unused.
+// The tiles without cloud, written by the tile pass and read by the march and rebuild passes.
+#include "numos/lib/cloud_screen_tiles.slangh"
+#if CLOUD_SCREEN_TILES || CLOUD_SCREEN_MARCH_ONLY || CLOUD_SCREEN_REBUILD
+layout(binding = 1, r32ui)
+RWTexture2D<uint> cloudScreenTiles;
+#endif
+
+// Linear repeat sampler for the volume taps, matching the frac() tile wrap.
 layout(binding = 2)
 SamplerState AtmosphereCloudNoise3DSampler;
 
@@ -1184,6 +1196,104 @@ void cloudFallbackPass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, A
 }
 #endif
 
+#if CLOUD_SCREEN_TILES
+// The tile pass (rtx.atmosphere.cloudSkipUnseenTiles), before the cell march: one group per tile of 16x16 pixels, one
+// lane per 2x2. It counts the frames in a row in which every pixel of the tile shows a surface in front of the clouds,
+// from this frame's depth, so a tile the sky comes back to is marched in that same frame.
+groupshared uint gs_tileOpen;       // a pixel shows the sky, or a cloud can lie in front of its surface
+groupshared uint gs_tileFarthest;   // the farthest surface along the camera's forward axis (float bits)
+groupshared uint gs_tileCosine;     // the smallest cosine of a tile corner's ray to that axis (float bits)
+
+// The distance to the nearest point of a cloud layer: no ray enters a cloud before it.
+float cloudClearanceKm(AtmosphereArgs args) {
+  const float eyeKm = args.cameraWorldPosYUpKm.y;
+  const CloudSlab primary = cloudPrimarySlab(args);
+  float clearance = max(primary.altitudeKm - eyeKm, eyeKm - (primary.altitudeKm + primary.thicknessKm));
+  if (args.cloudLayer2Enable != 0u) {
+    const CloudSlab second = cloudSecondSlab(args);
+    clearance = min(clearance, max(second.altitudeKm - eyeKm, eyeKm - (second.altitudeKm + second.thicknessKm)));
+  }
+  return max(clearance, 0.0f);
+}
+
+void cloudTilePass(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, AtmosphereArgs args) {
+  const uint lane = groupThreadId.y * CLOUD_GROUP_X + groupThreadId.x;
+  const uint2 tile = (dispatchId.xy - groupThreadId.xy) * 2u / kCloudScreenTilePixels;
+  if (lane == 0u) {
+    // From above a cloud sheet, the sheet can lie in front of any surface (cloud_cirrus_composite). A tile the image's
+    // edge cuts stays open too: which of its cells hold a sample changes with the march's phase.
+    const float eyeKm = args.cameraWorldPosYUpKm.y;
+    const bool aboveSheet = eyeKm >= args.cloudCirrusAltitude;
+    gs_tileOpen = aboveSheet || any((tile + 1u) * kCloudScreenTilePixels > outputDim) ? 1u : 0u;
+    gs_tileFarthest = 0u;
+    gs_tileCosine = asuint(1.0f);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  float farthest = 0.0f;
+  bool open = false;
+  for (uint sub = 0u; sub < 4u; ++sub) {
+    const uint2 pixelCoord = dispatchId.xy * 2u + uint2(sub & 1u, sub >> 1u);
+    if (all(pixelCoord < outputDim)) {
+      const float linearViewZ = PrimaryLinearViewZ[pixelCoord];
+      if (linearViewZ < args.cloudMissLinearViewZ) {
+        farthest = max(farthest, abs(linearViewZ));
+      } else {
+        open = true;
+      }
+    }
+  }
+  if (open) {
+    InterlockedOr(gs_tileOpen, 1u);
+  }
+  InterlockedMax(gs_tileFarthest, asuint(farthest));
+  if (lane < 4u) {
+    // A ray's length over its depth is convex across the screen, so over the tile it is largest at a corner.
+    const vec2 corner = vec2((tile + uint2(lane & 1u, lane >> 1u)) * kCloudScreenTilePixels);
+    const vec3 cornerRay = cameraScreenUVToDirection(cloudCamera, corner / vec2(outputDim), false).viewDirection;
+    InterlockedMin(gs_tileCosine, asuint(max(abs(cornerRay.z), 1e-3f)));
+  }
+  GroupMemoryBarrierWithGroupSync();
+  // Most tiles over nearby ground and every tile of a room need no test of their own rays. The margins are wider than
+  // cloudReachable's.
+  const float farthestKm = numosWorldToKm(asfloat(gs_tileFarthest) / asfloat(gs_tileCosine), args);
+  if (gs_tileOpen == 0u && !(farthestKm * 1.02f + 0.02f <= cloudClearanceKm(args))) {
+    bool reachable = false;
+    for (uint sub = 0u; sub < 4u && !reachable; ++sub) {
+      const uint2 pixelCoord = dispatchId.xy * 2u + uint2(sub & 1u, sub >> 1u);
+      const CloudViewRay ray = cloudViewRay(pixelCoord, outputDim, vec2(0.0f), cloudLensSlotAtPixel(pixelCoord), args);
+      reachable = cloudReachable(ray, cloudSurfaceDistanceKm(pixelCoord, ray, args), args);
+    }
+    if (reachable) {
+      InterlockedOr(gs_tileOpen, 1u);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (lane == 0u) {
+    const uint before = (args.cloudScreenInterleave & kCloudScreenTilesRestartBit) != 0u ? 0u : cloudScreenTiles[tile];
+    cloudScreenTiles[tile] = gs_tileOpen == 0u ? min(before + 1u, kCloudScreenTileIdle) : 0u;
+  }
+}
+#endif
+
+#if CLOUD_SCREEN_MARCH_ONLY || CLOUD_SCREEN_REBUILD
+// Whether every tile under the group's pixels is idle: its targets already hold what the group would write.
+bool cloudGroupIdle(uint2 originPixel, uint2 groupPixels, uint2 outputDim, AtmosphereArgs args) {
+  if ((args.cloudScreenInterleave & kCloudScreenTilesBit) == 0u) {
+    return false;
+  }
+  const uint2 tile0 = originPixel / kCloudScreenTilePixels;
+  const uint2 tile1 = min(originPixel + groupPixels - 1u, outputDim - 1u) / kCloudScreenTilePixels;
+  for (uint y = tile0.y; y <= tile1.y; ++y) {
+    for (uint x = tile0.x; x <= tile1.x; ++x) {
+      if (cloudScreenTiles[uint2(x, y)] < kCloudScreenTileIdle) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+#endif
+
 #if CLOUD_SCREEN_MARCH_ONLY
 // Writes the samples of a group's cells empty and returns true when none of their pixels can see cloud.
 bool cloudCellMarchOutOfReach(uint3 dispatchId, uint3 groupThreadId, uint2 outputDim, AtmosphereArgs args) {
@@ -1275,6 +1385,11 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
 
   AtmosphereArgs args = atmosphereArgs;
 
+#if CLOUD_SCREEN_TILES
+  cloudTilePass(dispatchId, groupThreadId, outputDim, args);
+  return;
+#endif
+
 #if CLOUD_SCREEN_FALLBACK
   cloudFallbackPass(dispatchId, groupThreadId, outputDim, args);
   return;
@@ -1326,10 +1441,25 @@ void main(uint3 dispatchId : SV_DispatchThreadID, uint3 groupThreadId : SV_Group
   // horizon on its own.
 
 #if CLOUD_SCREEN_MARCH_ONLY
+  {
+#if CLOUD_SCREEN_HALF
+    const uint2 marchCell = uint2(kCloudHalfCell);
+#else
+    const uint2 marchCell = uint2((args.cloudScreenInterleave & 0x80000u) != 0u ? 4u : 2u);
+#endif
+    if (cloudGroupIdle((dispatchId.xy - groupThreadId.xy) * marchCell, uint2(CLOUD_GROUP_X, CLOUD_GROUP_Y) * marchCell,
+                       outputDim, args)) {
+      return;
+    }
+  }
   if (cloudCellMarchOutOfReach(dispatchId, groupThreadId, outputDim, args)) {
     return;
   }
 #elif CLOUD_SCREEN_REBUILD
+  if (cloudGroupIdle((dispatchId.xy - groupThreadId.xy) * uint(kCloudRebuildBlock), uint2(uint(kCloudRebuildGroupPixels)),
+                     outputDim, args)) {
+    return;
+  }
   if (cloudRebuildOutOfReach(dispatchId, groupThreadId, outputDim, args)) {
     return;
   }

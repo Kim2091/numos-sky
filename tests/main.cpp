@@ -58,7 +58,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 303 + 7 * kMaxMoons);
+  CHECK(infos.size() == 304 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -318,7 +318,7 @@ static void testMigration() {
 }
 
 static void testPasses() {
-  CHECK(passCount() == 71);
+  CHECK(passCount() == 72);
   const PassInfo& p = passInfo(PassId::transmittance_lut);
   CHECK(std::string(p.name) == "transmittance_lut");
   CHECK(p.localSize[0] == 16 && p.localSize[1] == 16);
@@ -3895,6 +3895,103 @@ static void testCloudClearSkip() {
   }
 }
 
+// The tiles without cloud (cloudSkipUnseenTiles, docs/cloud-temporal-filter.md "Tiles without cloud"). The tile pass
+// runs once before the march of every cell schedule and never otherwise. Its counts start over on the first frame, a cut,
+// a missed frame, a resize and another schedule. The denoise and the sheet composite use the tiles only when they
+// wrote their output last frame.
+static void testCloudScreenTiles() {
+  constexpr uint32_t kTiles = 1u << 30u;
+  constexpr uint32_t kRestart = 1u << 31u;
+  struct Schedule { int rate; PassId march; };
+  for (const Schedule schedule : { Schedule { 2, PassId::cloud_render_march_full }, Schedule { 3, PassId::cloud_render_march },
+                                   Schedule { 4, PassId::cloud_render_march_half } }) {
+    LifetimeGpu gpu;
+    const GpuHandle depth = gpu.make();
+    Renderer renderer;
+    Settings s;
+    s.cloudCoverageMean = 0.5f;
+    s.cloudMarchRate = schedule.rate;
+    s.cloudPerformancePreset = 0;
+    s.cloudCirrusEnable = true;
+    s.cloudCirrusCoverageMean = 0.5f;
+    uint32_t frame = 1u;
+    PassId march = schedule.march;
+    struct Frame { uint32_t tilePasses, screenBits, sheetBits; bool denoise, order; };
+    const auto run = [&](uint32_t width = 64u, bool cut = false) {
+      renderer.setSettings(s);
+      const size_t before = gpu.passes.size();
+      runHazeFrame(gpu, renderer, depth, frame++, width, 32u, cut);
+      const auto bits = [&](PassId pass) {
+        const std::vector<AtmosphereArgs> args = gpu.bound<AtmosphereArgs>(pass, 0);
+        CHECK(!args.empty());
+        return args.empty() ? 0u : args.back().cloudScreenInterleave & (kTiles | kRestart);
+      };
+      const auto begin = gpu.passes.begin() + before;
+      const auto tiles = std::find(begin, gpu.passes.end(), uint32_t(PassId::cloud_render_tiles));
+      const auto first = std::find(begin, gpu.passes.end(), uint32_t(march));
+      Frame f {};
+      f.tilePasses = uint32_t(std::count(begin, gpu.passes.end(), uint32_t(PassId::cloud_render_tiles)));
+      f.order = tiles < first && first != gpu.passes.end();
+      f.screenBits = bits(march);
+      f.sheetBits = bits(PassId::cloud_cirrus_composite);
+      const std::vector<std::array<float, 4>> denoise = gpu.bound<std::array<float, 4>>(PassId::cloud_denoise, 0);
+      f.denoise = !denoise.empty() && denoise.back()[3] > 0.0f;
+      return f;
+    };
+    // Off, the default: no pass, no texture and no flag.
+    for (int i = 0; i < 3; ++i) {
+      const Frame f = run();
+      CHECK(f.tilePasses == 0u && f.screenBits == 0u && f.sheetBits == 0u && !f.denoise);
+    }
+    CHECK(gpu.liveTextures("Atmosphere Cloud Screen Tiles").empty());
+    // Turned on, the counts start over, while the denoise and the composite have last frame's output already.
+    s.cloudSkipUnseenTiles = true;
+    Frame f = run();
+    CHECK(f.tilePasses == 1u && f.order && f.screenBits == (kTiles | kRestart) && f.sheetBits == kTiles && f.denoise);
+    const std::vector<TextureDesc> texture = gpu.liveTextures("Atmosphere Cloud Screen Tiles");
+    CHECK(texture.size() == 1u && texture[0].width == 4u && texture[0].height == 2u && texture[0].format == Format::R32Uint);
+    const auto steady = [&](const Frame& g) {
+      return g.tilePasses == 1u && g.order && g.screenBits == kTiles && g.sheetBits == kTiles && g.denoise;
+    };
+    for (int i = 0; i < 3; ++i) {
+      CHECK(steady(run()));
+    }
+    CHECK(run(64u, true).screenBits == (kTiles | kRestart));  // a cut
+    CHECK(steady(run()));
+    ++frame;                                                  // a missed frame
+    CHECK(run().screenBits == (kTiles | kRestart));
+    CHECK(steady(run()));
+    f = run(50u);                                             // new targets, whose sheet composite holds nothing yet
+    CHECK(f.screenBits == (kTiles | kRestart) && f.sheetBits == 0u);
+    CHECK(gpu.liveTextures("Atmosphere Cloud Screen Tiles").size() == 1u);
+    CHECK(steady(run(50u)));
+    // The denoise turned off and on again: its first frame writes everything.
+    const float denoise = s.cloudSpatialDenoise;
+    s.cloudSpatialDenoise = 0.0f;
+    run(50u);
+    s.cloudSpatialDenoise = denoise;
+    f = run(50u);
+    CHECK(f.screenBits == kTiles && !f.denoise);
+    CHECK(steady(run(50u)));
+    // Another schedule describes other cells.
+    s.cloudMarchRate = schedule.rate == 4 ? 2 : 4;
+    march = schedule.rate == 4 ? PassId::cloud_render_march_full : PassId::cloud_render_march_half;
+    CHECK(run(50u).screenBits == (kTiles | kRestart));
+    CHECK(steady(run(50u)));
+    // The full rate has no cells to leave out.
+    s.cloudMarchRate = 1;
+    march = PassId::cloud_render;
+    f = run(50u);
+    CHECK(f.tilePasses == 0u && f.screenBits == 0u && f.sheetBits == 0u && !f.denoise);
+    s.cloudMarchRate = schedule.rate;
+    march = schedule.march;
+    CHECK(run(50u).screenBits == (kTiles | kRestart));
+    CHECK(steady(run(50u)));
+    renderer.releaseGpuResources(gpu);
+    CHECK(gpu.live.size() == 1u && gpu.live.count(depth) == 1u);
+  }
+}
+
 // The half march (cloudMarchRate 4, docs/cloud-temporal-filter.md "Half march"): its own three passes with
 // 2x1-cell fresh textures, bits 18 and 21 set, the stride reported as 1 with cloudMarchHalf. Auto takes it
 // only with cloudMarchHalfAuto, where the quarter march fails the magnification tests and the half march
@@ -4618,6 +4715,7 @@ int main(int argc, char** argv) {
   testBakeTurns();
   testBakeTurnsRenderer();
   testCloudClearSkip();
+  testCloudScreenTiles();
   testCloudHalfMarch();
   testExponentialColumn();
   testNightGain();
