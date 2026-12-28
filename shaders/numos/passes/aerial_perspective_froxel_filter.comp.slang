@@ -28,6 +28,11 @@
 // off by default): with large froxels a shaft's edge is a 0/1 step per froxel, which shows as stair steps along
 // a diagonal shaft. The lit medium then reads A from this copy. The tent softens the shafts.
 //
+// Pinholes (haze v3, rtx.atmosphere.hazeSkyVisibilityPinholes): in a closed room or cave one sky ray in thousands
+// finds a crack between two meshes. It leaves a small visibility in a single froxel or cell for half a second, and in
+// a picture exposed for the room the daylight sky makes that a pale square. So a filtered visibility under the
+// setting fades to none. The history keeps the unfiltered value.
+//
 // AP_FILTER_SKY_UPSAMPLE (haze v3 with its sky visibility on the coarse cell grid of haze_v3_sky_visibility): R
 // comes from that grid instead, read trilinearly at the froxel's centre, leaving out the cell columns whose
 // deepest surface lies in front of the froxel (the one-sided rule of hazeColumnTaps): such a cell at this depth
@@ -45,7 +50,7 @@ struct ApFilterArgs {
   uint skyRadius;  // R (sky visibility); 0 copies it
   uint edgeAware;  // 1: the edge test above; 0: every neighbor in the tent
   uint sunRadius;  // A (sun visibility, haze v3); 0 copies it
-  uint pad7;
+  float pinholes;  // R under this share fades to 0 (haze v3, hazeSkyVisibilityPinholes); 0 keeps it
 };
 
 layout(binding = AP_FILTER_ARGS)
@@ -108,6 +113,14 @@ float apFilterSkyUpsample(uint3 froxel, ApFilterArgs a) {
 }
 #endif
 
+float apWithoutPinholes(float visibility, float pinholes) {
+  if (visibility >= pinholes) {
+    return visibility;
+  }
+  const float x = visibility / pinholes;
+  return visibility * x * x * (3.0f - 2.0f * x);
+}
+
 static const int kApLocalFilterMaxRadius = 2;
 static const int kApFilterSide = 2 * kApLocalFilterMaxRadius + 1;
 
@@ -127,6 +140,7 @@ void main(uint3 froxel : SV_DispatchThreadID) {
 #if defined(AP_FILTER_SKY_UPSAMPLE)
     center.r = apFilterSkyUpsample(froxel, a);
 #endif
+    center.r = apWithoutPinholes(center.r, a.pinholes);
     auxOutput[froxel] = center;
     return;
   }
@@ -182,5 +196,6 @@ void main(uint3 froxel : SV_DispatchThreadID) {
 #if defined(AP_FILTER_SKY_UPSAMPLE)
   center.r = apFilterSkyUpsample(froxel, a);
 #endif
+  center.r = apWithoutPinholes(center.r, a.pinholes);
   auxOutput[froxel] = center;
 }

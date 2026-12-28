@@ -3114,8 +3114,9 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
     if (skyOnCells) {
       dispatchHazeSkyVisibility(rec, args, skyCells, depth, surfaceArgs);
     }
-    if (localRadius > 0u || skyFilterRadius > 0u || sunRadius > 0u || m_hazeSkyUpsample) {
-      dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius, sunRadius);
+    const float pinholes = hazeV3SkyShadow ? std::clamp(m_settings.hazeSkyVisibilityPinholes, 0.0f, 0.5f) : 0.0f;
+    if (localRadius > 0u || skyFilterRadius > 0u || sunRadius > 0u || m_hazeSkyUpsample || pinholes > 0.0f) {
+      dispatchApFroxelFilter(rec, args, grid, current, localRadius, skyFilterRadius, sunRadius, pinholes);
       rec.barrier();
       m_hazeSunFiltered = sunRadius > 0u;
     }
@@ -3175,11 +3176,12 @@ void Renderer::Impl::dispatchAerialPerspectiveNear(PassRecorder& rec, GpuHandle 
 // current volume.
 void Renderer::Impl::dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid,
                                             uint32_t current, uint32_t localRadius, uint32_t skyRadius,
-                                            uint32_t sunRadius) {
+                                            uint32_t sunRadius, float pinholes) {
   GpuZone inner(rec.gpu(), "Atmosphere AP Froxel Filter");
   // ApFilterArgs (aerial_perspective_froxel_filter.comp.slang).
-  const uint32_t filterArgs[8] = { localRadius, grid.x, grid.y, grid.z, skyRadius,
-                                   m_settings.aerialPerspectiveEdgeAwareFilter ? 1u : 0u, sunRadius, 0u };
+  uint32_t filterArgs[8] = { localRadius, grid.x, grid.y, grid.z, skyRadius,
+                             m_settings.aerialPerspectiveEdgeAwareFilter ? 1u : 0u, sunRadius, 0u };
+  std::memcpy(&filterArgs[7], &pinholes, sizeof(pinholes));
   rec.bindConstants(AP_FILTER_ARGS, filterArgs, sizeof(filterArgs));
   rec.bindConstants(AP_FILTER_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
   rec.bindTexture(AP_FILTER_INPUT, m_apFroxelAux[current]);

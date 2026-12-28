@@ -464,6 +464,11 @@ One participating medium, evaluated identically by both volumes:
       shaded air (the sky visibility debug view under roofs and in doorways). The volume exists only while the
       option and the cells are on. With the option off every pass and the picture are unchanged byte for byte.
       Viewer, 1920x1080, 12 px / 96 cells (160x90x96), RTX 5080: the filter pass costs 0.029 ms.
+    * `hazeSkyVisibilityPinholes` (0.15; 0 = off; 2026-12-27): the last step of `aerial_perspective_froxel_filter`, for
+      both sky grids: a filtered sky visibility under it is multiplied by a smoothstep from 0. In closed caves and rooms
+      one ray in thousands finds a crack between two meshes and leaves a few percent in one cell; in a picture exposed
+      for the cave, the daylight sky made each of them a pale square. The history keeps the unfiltered value. With the
+      sky traced, the filter pass runs even when every filter radius is 0.
     * `hazeSunShadowMap` (0 by default): the sun's visibility from a ray-traced depth map along the sun instead
       of one sun ray per froxel. 1 uses it, 2 only for grids of 2 M froxels or more, 3 compares (the rays decide,
       `[Haze sun map] compare` log lines every 60 frames count where the map disagrees, and debug views 1 and 6
