@@ -46,4 +46,25 @@ inline int nextCloudShadowLevel(const CloudShadowLevelAge* ages, int count, floa
   return next;
 }
 
+// How far the cloud layer's base or top may move, in km, before the levels baked for the old layer have
+// all been baked again. A blend between two weathers moves both a little on every frame.
+constexpr float kCloudShadowSlabLagKm = 0.075f;
+// What a level's window is widened by above and below the layer while the layer moves, in km.
+constexpr float kCloudShadowSlabMarginKm = 0.1f;
+// A level is never read further from the layer it was baked for than this, in km.
+constexpr float kCloudShadowSlabReachKm = 0.15f;
+// Below this move per frame, in km, the layer counts as still.
+constexpr float kCloudShadowSlabStillKm = 1e-5f;
+
+// The rows to bake per frame so that one round of all levels (`roundRows`) takes no longer than
+// something that moves by `perFrame` needs to get `maxLag` far. At least `rows`, at most one level.
+inline int cloudShadowRowsForLag(int rows, int levelRows, int roundRows, float perFrame, float maxLag) {
+  if (maxLag <= 0.0f || perFrame <= 0.0f) {
+    return rows;
+  }
+  // A frame bakes rows of one level only, so what counts is the whole number of frames a level takes.
+  const float framesPerLevel = std::floor(float(levelRows) * maxLag / (float(roundRows) * perFrame));
+  return std::max(rows, framesPerLevel < 1.0f ? levelRows : int(std::ceil(float(levelRows) / framesPerLevel)));
+}
+
 } // namespace numos

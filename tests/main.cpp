@@ -338,6 +338,7 @@ public:
   size_t created = 0;
   size_t dispatches = 0;
   std::vector<uint32_t> passes;  // every dispatch's pass, in order
+  std::unordered_map<uint32_t, uint32_t> groupRows;  // groups along y per pass; a test clears it per frame
   GpuHandle litLocalVisibility = 0;  // what the last haze_v3_lit_medium bound at HAZE_LIT_LOCAL_VISIBILITY
   GpuHandle litOutput = 0;           // ... at HAZE_LIT_OUTPUT
   GpuHandle litFogLightTable = 0;    // ... at HAZE_LIT_FOG_LIGHT_TABLE
@@ -405,6 +406,7 @@ public:
   void dispatch(const DispatchDesc& d) override {
     ++dispatches;
     passes.push_back(d.pass);
+    groupRows[d.pass] += d.groupsY;
     CHECK(d.pass < passCount() && d.bindingCount == passInfo(d.pass).bindingCount);
     for (uint32_t i = 0; i < d.bindingCount; ++i) {
       CHECK(d.bindings[i].slot == passInfo(d.pass).bindings[i].slot);
@@ -2786,6 +2788,108 @@ static void testSkyLutsStayCached() {
   }
 }
 
+// A blend between two weathers moves the cloud layer and the air a little on every frame. That must not
+// bake the cloud shadow maps (8 levels of 256 rows) or the multiscattering table (64 rows) whole each time.
+static void testWeatherBlendBakes() {
+  CHECK(cloudShadowRowsForLag(32, 256, 2048, 0.0f, 0.25f) == 32);
+  CHECK(cloudShadowRowsForLag(32, 256, 2048, 0.01f, 0.0f) == 32);
+  CHECK(cloudShadowRowsForLag(32, 256, 2048, 0.01f, 0.25f) == 86);  // three frames per level
+  CHECK(cloudShadowRowsForLag(32, 256, 2048, 5.0f, 0.25f) == 256);
+
+  LifetimeGpu gpu;
+  Renderer renderer;
+  Settings s;
+  s.cloudBaseHeightMeters = 1300.0f;
+  s.cloudDepthMeters = 1350.0f;
+  s.aerosolDensity = 1.1f;
+  const float view[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 2, 0, 1 };
+  const float proj[16] = { 1, 0, 0, 0,  0, 1.777f, 0, 0,  0, 0, 1, 1,  0, 0, -0.1f, 0 };
+  uint32_t frame = 0;
+  const auto run = [&](uint32_t& shadowRows, uint32_t& scatterRows) {
+    FrameInputs in;
+    in.frameIndex = ++frame;
+    in.deltaSeconds = 1.0f / 45.0f;
+    in.cameraCut = frame == 1;
+    in.lastCameraCutFrame = 1;
+    in.camera = makeCamera(view, proj, view, proj, 0.0f, 0.0f, 64, 32, 0.1f, false);
+    in.cameraPosition = Vector3(0.0f, 2.0f, 0.0f);
+    in.cameraPositionGame = in.cameraPosition;
+    in.cameraForward = Vector3(0.0f, 0.0f, 1.0f);
+    std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
+    std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
+    in.hostUnitsPerMeter = 1.0f;
+    in.renderWidth = 64;
+    in.renderHeight = 32;
+    gpu.groupRows.clear();
+    renderer.setSettings(s);
+    renderer.beginFrame(gpu, in);
+    shadowRows = 8u * gpu.groupRows[uint32_t(PassId::cloud_shadow_map)];
+    scatterRows = 8u * gpu.groupRows[uint32_t(PassId::multiscattering_lut)];
+  };
+  uint32_t shadowRows = 0, scatterRows = 0;
+  run(shadowRows, scatterRows);
+  CHECK(shadowRows >= 2048u && scatterRows == 64u);  // the first frame bakes all of it
+  for (int i = 0; i < 200; ++i) {
+    run(shadowRows, scatterRows);
+  }
+  CHECK(shadowRows <= 32u && scatterRows == 0u);
+
+  // Clouds that change their shape while the air stays: nothing for the multiscattering table to do.
+  uint32_t cloudsOnly = 0;
+  for (int i = 0; i < 60; ++i) {
+    s.nubis3ErosionStrength += 0.002f;
+    s.cloudColumnTopShape += 0.002f;
+    s.cloudDensity += 0.05f;
+    s.cloudCoverageMean += 0.001f;
+    run(shadowRows, scatterRows);
+    cloudsOnly += scatterRows;
+  }
+  CHECK(cloudsOnly == 0u);
+
+  // Seconds of the blend, up and back down.
+  for (const float seconds : { 10.0f, 2.0f }) {
+    const int frames = int(seconds * 45.0f);
+    for (const bool up : { true, false }) {
+      uint32_t mostShadow = 0, mostScatter = 0, allShadow = 0, allScatter = 0;
+      for (int i = 1; i <= frames; ++i) {
+        const float t = up ? float(i) / float(frames) : 1.0f - float(i) / float(frames);
+        s.cloudBaseHeightMeters = 1300.0f - 500.0f * t;
+        s.cloudDepthMeters = 1350.0f + 1200.0f * t;
+        s.aerosolDensity = 1.1f * std::pow(4.0f, t);
+        s.nubis3ErosionStrength = 0.4f + 0.3f * t;
+        s.cloudColumnTopShape = 0.3f + 0.4f * t;
+        run(shadowRows, scatterRows);
+        mostShadow = std::max(mostShadow, shadowRows);
+        mostScatter = std::max(mostScatter, scatterRows);
+        allShadow += shadowRows;
+        allScatter += scatterRows;
+      }
+      std::printf("weather blend, %g s: shadow map rows per frame %u at most, %u on average; scattering rows %u, %u\n",
+                  seconds, mostShadow, allShadow / frames, mostScatter, allScatter / frames);
+      // A level that is left behind is baked whole, on top of the one whose turn it is, so this also
+      // proves that the layer never leaves a window before its turn comes.
+      CHECK(mostShadow <= 256u && allShadow > 0u);
+      if (seconds == 10.0f) {
+        CHECK(mostShadow <= 80u && mostScatter == 8u);
+      }
+      // The changes still arrive, and then the bakes stop.
+      uint32_t lateScatter = 0;
+      for (int i = 0; i < 200; ++i) {
+        run(shadowRows, scatterRows);
+        lateScatter += scatterRows;
+      }
+      CHECK(lateScatter <= 128u && shadowRows <= 32u && scatterRows == 0u);
+    }
+  }
+
+  // A cut to another weather: everything at once, in that frame.
+  s.cloudBaseHeightMeters = 2500.0f;
+  s.aerosolDensity = 6.0f;
+  run(shadowRows, scatterRows);
+  CHECK(shadowRows >= 2048u && scatterRows == 64u);
+  renderer.releaseGpuResources(gpu);
+}
+
 // World Scale is one similarity transform at the host boundary: a scene shrunk by k in game units,
 // rendered with worldScale and hazeWorldScale k, must give NUMOS exactly the same world. Every NUMOS-space quantity in
 // AtmosphereArgs comes out the same, every game-space one scaled by k, and what NUMOS hands back
@@ -4777,6 +4881,7 @@ int main(int argc, char** argv) {
   testHazeVolumes();
   testHazeSpeedOptionsWithVolumes();
   testSkyLutsStayCached();
+  testWeatherBlendBakes();
   testWorldScaleInvariance();
   testGroundField();
   testGroundLevel();

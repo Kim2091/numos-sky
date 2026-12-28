@@ -382,34 +382,56 @@ namespace {
     args.mieAbsorption = q3(args.mieAbsorption);
   }
 
-  // Neither transmittance nor multiscatter reads the sun direction or any moon field, so a moving
-  // sun re-bakes only the sky-view LUT, not the heavy multiscatter dispatch.
-  void normalizeForTransmittanceMsKey(AtmosphereArgs& args, const Settings& settings) {
-    normalizeForSkyViewLutKey(args, settings);
+  // The transmittance and multiscattering bakes are functions of the air, the planet and the tables'
+  // sizes alone, so their key holds just what they read (transmittance_lut.comp, multiscattering_lut.comp
+  // and what those call in atmosphere_common.slangh; both pin the camera's altitude to 0). A list of
+  // what to leave out would miss each new setting: the rain's cloud fields baked both tables on every
+  // frame of a weather blend. A field that one of the bakes starts to read must be added here.
+  void normalizeForTransmittanceMsKey(AtmosphereArgs& args) {
+    AtmosphereArgs key = {};
+    key.planetRadius = args.planetRadius;
+    key.atmosphereThickness = args.atmosphereThickness;
+    key.atmosphereRadius = args.atmosphereRadius;
+    key.rayleighScattering = args.rayleighScattering;
+    key.rayleighScaleHeight = args.rayleighScaleHeight;
+    key.mieScattering = args.mieScattering;
+    key.mieAbsorption = args.mieAbsorption;
+    key.mieScaleHeight = args.mieScaleHeight;
+    key.ozoneAbsorption = args.ozoneAbsorption;
+    key.ozoneLayerAltitude = args.ozoneLayerAltitude;
+    key.ozoneLayerWidth = args.ozoneLayerWidth;
+    key.groundAlbedo = args.groundAlbedo;
+    key.transmittanceLutWidth = args.transmittanceLutWidth;
+    key.transmittanceLutHeight = args.transmittanceLutHeight;
+    key.multiscatteringLutSize = args.multiscatteringLutSize;
+    args = key;
+  }
 
-    args.sunDirection                 = vec3(0.0f, 0.0f, 0.0f);
-    args.sunIlluminance               = vec3(0.0f, 0.0f, 0.0f);
-    args.sunAngularRadius             = 0.0f;
-    args.mieAnisotropy                = 0.0f;
-    args.multiScatterPhysicalStrength = 0.0f;
-    // Both bakes are functions of altitude alone (neither reads the camera's), so climbing must not
-    // re-bake them; normalizeForSkyViewLutKey re-injected it for the sky-view bake only.
-    args.cameraAltitudeKm             = 0.0f;
-
-    args.moonSkyLightMask = 0u;
-    memset(&args.moons[0], 0, sizeof(args.moons));
-    // The night sky lives in the sky-view bake only.
-    args.nightSkyFlags = 0u;
-    args.airglowEmission = vec3(0.0f, 0.0f, 0.0f);
-    args.airglowAltitudeKm = 0.0f;
-    args.airglowThicknessKm = 0.0f;
-    args.zodiacalLightScale = 0.0f;
-    args.nightGlowInScatter = vec3(0.0f, 0.0f, 0.0f);
-    args.nightSkyIlluminance = vec3(0.0f, 0.0f, 0.0f);
-    args.eclipticPoleLocal = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalX = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalY = vec3(0.0f, 0.0f, 0.0f);
-    args.celestialToLocalZ = vec3(0.0f, 0.0f, 0.0f);
+  // Whether the air of two transmittance + multiscattering keys differs by more than a drift: a part of
+  // the medium by more than 9% (1/8 octave), or anything else at all. A blend between two weathers
+  // drifts; a cut to another place or a changed setting does not.
+  bool skyMediumJumped(const AtmosphereArgs& now, const AtmosphereArgs& baked) {
+    const auto apart = [](float a, float b) {
+      if (a == b) {
+        return false;
+      }
+      return a <= 0.0f || b <= 0.0f || std::fabs(std::log2(a / b)) > 0.125f;
+    };
+    const auto apart3 = [&](const vec3& a, const vec3& b) {
+      return apart(a.x, b.x) || apart(a.y, b.y) || apart(a.z, b.z);
+    };
+    if (apart3(now.rayleighScattering, baked.rayleighScattering) || apart3(now.mieScattering, baked.mieScattering)
+        || apart3(now.mieAbsorption, baked.mieAbsorption) || apart3(now.ozoneAbsorption, baked.ozoneAbsorption)
+        || apart(now.groundAlbedo, baked.groundAlbedo)) {
+      return true;
+    }
+    AtmosphereArgs rest = now;
+    rest.rayleighScattering = baked.rayleighScattering;
+    rest.mieScattering = baked.mieScattering;
+    rest.mieAbsorption = baked.mieAbsorption;
+    rest.ozoneAbsorption = baked.ozoneAbsorption;
+    rest.groundAlbedo = baked.groundAlbedo;
+    return std::memcmp(&rest, &baked, sizeof(AtmosphereArgs)) != 0;
   }
 
   // NUMOS's illuminance unit in lux (FrameOutputs::luxPerUnit): sunIlluminance x sunIntensity is the
@@ -1931,8 +1953,7 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   } else if (m_settings.skyLutCacheKeySplitEnable) {
     AtmosphereArgs currentArgs = getAtmosphereArgs();
     AtmosphereArgs tmsKey = currentArgs;
-    normalizeForTransmittanceMsKey(tmsKey, m_settings);
-    zeroCloudFieldsForSkyKeys(tmsKey, currentArgs.multiScatterPhysicalStrength);
+    normalizeForTransmittanceMsKey(tmsKey);
     quantizeMediumForSkyKeys(tmsKey);
     AtmosphereArgs skyViewKey = currentArgs;
     normalizeForSkyViewLutKey(skyViewKey, m_settings);
@@ -1941,16 +1962,47 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
 
     const bool tmsDirty = m_lutsNeedRecompute
         || !sameAtmosphereKey(tmsKey, m_cachedTransmittanceMsKey);
-    const bool skyViewDirty = tmsDirty
+    bool skyViewDirty = tmsDirty
         || !sameAtmosphereKey(skyViewKey, m_cachedSkyViewKey);
 
     if (tmsDirty) {
       dispatchTransmittanceLut(rec);
       rec.barrier();
-      dispatchMultiscatteringLut(rec);
-      rec.barrier();
 
       m_cachedTransmittanceMsKey = tmsKey;
+    }
+
+    // The multiscattering table is by far the dearest of the three. While the air only drifts, as it
+    // does on every frame of a blend between two weathers, it is baked a few rows per frame and trails
+    // the air by at most two rounds of kMultiscatteringBakeFrames; a jump bakes it whole, at once.
+    MultiscatteringBake& ms = m_multiscatteringBake;
+    constexpr uint32_t kRows = 2u * kMultiscatteringLutSize;
+    constexpr uint32_t kRowsPerFrame = kRows / kMultiscatteringBakeFrames;
+    static_assert(kRowsPerFrame % 8u == 0u, "the bake runs in whole 8x8 groups");
+    if (tmsDirty && (m_lutsNeedRecompute || skyMediumJumped(tmsKey, ms.doneKey))) {
+      dispatchMultiscatteringLut(rec, currentArgs, 0u, kRows);
+      rec.barrier();
+      ms.doneKey = tmsKey;
+      ms.behind = ms.jobActive = false;
+    } else {
+      ms.behind = ms.behind || tmsDirty;
+      if (!ms.jobActive && ms.behind) {
+        ms.jobActive = true;
+        ms.behind = false;
+        ms.jobRow = 0u;
+        ms.jobKey = tmsKey;
+        ms.jobArgs = currentArgs;
+      }
+      if (ms.jobActive) {
+        dispatchMultiscatteringLut(rec, ms.jobArgs, ms.jobRow, kRowsPerFrame);
+        rec.barrier();
+        ms.jobRow += kRowsPerFrame;
+        if (ms.jobRow >= kRows) {
+          ms.doneKey = ms.jobKey;
+          ms.jobActive = false;
+        }
+        skyViewDirty = true;  // it reads the table
+      }
     }
 
     if (m_settings.cloudProfilingLog && (tmsDirty || skyViewDirty)) {
@@ -1969,13 +2021,13 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
   } else if (needsLutRecompute()) {
     dispatchTransmittanceLut(rec);
     rec.barrier();
-    dispatchMultiscatteringLut(rec);
+    AtmosphereArgs currentArgs = getAtmosphereArgs();
+    dispatchMultiscatteringLut(rec, currentArgs, 0u, 2u * kMultiscatteringLutSize);
     rec.barrier();
     dispatchSkyViewLut(rec);
     rec.barrier();
 
     // The split keys are refreshed too, so turning the split on does not force a re-bake.
-    AtmosphereArgs currentArgs = getAtmosphereArgs();
     m_cachedArgs = currentArgs;
     normalizeForSkyLutCache(m_cachedArgs);
     m_cachedSkyViewKey = currentArgs;
@@ -1983,9 +2035,10 @@ void Renderer::Impl::computeLuts(PassRecorder& rec) {
     zeroCloudFieldsForSkyKeys(m_cachedSkyViewKey, currentArgs.multiScatterPhysicalStrength);
     quantizeMediumForSkyKeys(m_cachedSkyViewKey);
     m_cachedTransmittanceMsKey = currentArgs;
-    normalizeForTransmittanceMsKey(m_cachedTransmittanceMsKey, m_settings);
-    zeroCloudFieldsForSkyKeys(m_cachedTransmittanceMsKey, currentArgs.multiScatterPhysicalStrength);
+    normalizeForTransmittanceMsKey(m_cachedTransmittanceMsKey);
     quantizeMediumForSkyKeys(m_cachedTransmittanceMsKey);
+    m_multiscatteringBake.doneKey = m_cachedTransmittanceMsKey;
+    m_multiscatteringBake.behind = m_multiscatteringBake.jobActive = false;
     m_lutsNeedRecompute = false;
   }
 
@@ -2170,11 +2223,11 @@ void Renderer::Impl::dispatchTransmittanceLut(PassRecorder& rec) {
   rec.dispatch(groupsX, groupsY, 1);
 }
 
-void Renderer::Impl::dispatchMultiscatteringLut(PassRecorder& rec) {
+void Renderer::Impl::dispatchMultiscatteringLut(PassRecorder& rec, AtmosphereArgs args, uint32_t row0,
+                                                uint32_t rows) {
   GpuZone zone(rec.gpu(), "Atmosphere Multiscattering LUT");
 
-  AtmosphereArgs args = getAtmosphereArgs();
-
+  args.cloudShadowBakeRow0 = row0;
   rec.bindConstants(MULTISCATTERING_LUT_ATMOSPHERE_ARGS, &args, sizeof(AtmosphereArgs));
   rec.bindTexture(MULTISCATTERING_LUT_TRANSMITTANCE_INPUT, m_transmittanceLut);
 
@@ -2185,9 +2238,9 @@ void Renderer::Impl::dispatchMultiscatteringLut(PassRecorder& rec) {
 
   rec.setPass(PassId::multiscattering_lut);
   
-  // 8x8 thread groups over both halves.
+  // 8x8 thread groups; the two halves are stacked, 2 x kMultiscatteringLutSize rows.
   uint32_t groupsX = (kMultiscatteringLutSize + 7) / 8;
-  uint32_t groupsY = (2 * kMultiscatteringLutSize + 7) / 8;
+  uint32_t groupsY = (rows + 7) / 8;
   rec.dispatch(groupsX, groupsY, 1);
 }
 
@@ -4296,9 +4349,9 @@ void Renderer::Impl::dispatchCloudSkyTransmittanceLut(PassRecorder& rec) {
 // horizon map, four cascades each. Both live in the cloud frame, where the body field does not move,
 // so wind costs nothing. A cascade is re-baked when the sun (for the horizon map, its azimuth) has
 // turned past the cascade's limit (cloudShadowTurnLimit), the camera has drifted a quarter of its
-// window, or the cloud field changed. The cascade that is due the longest goes first, one at a time,
-// cloudShadowMapBakeRowsPerFrame rows per frame, into its map's spare slot, which it takes over when
-// done. Lookups read the old slot meanwhile.
+// window, or the cloud field or the cloud layer's height changed. The cascade that is due the longest
+// goes first, one at a time, cloudShadowMapBakeRowsPerFrame rows per frame, into its map's spare slot,
+// which it takes over when done. Lookups read the old slot meanwhile.
 Renderer::Impl::CloudShadowCascade Renderer::Impl::cloudShadowCascadeFor(uint32_t map, uint32_t k,
                                                                          const AtmosphereArgs& current) const {
   Vector3 sun { current.sunDirection.x, current.sunDirection.y, current.sunDirection.z };
@@ -4328,8 +4381,10 @@ Renderer::Impl::CloudShadowCascade Renderer::Impl::cloudShadowCascadeFor(uint32_
   // Slab points within radiusKm of the camera: y in [base - curvature drop, top], position along
   // the azimuth in camAlong +- radius; v = y cosE - along sinE.
   const float dropKm = radiusKm * radiusKm / (2.0f * current.planetRadius);
-  const float vMin = (baseY - dropKm) * cosE - (camAlong + radiusKm) * sinE;
-  const float vMax = topY * cosE - (camAlong - radiusKm) * sinE;
+  // While the layer itself moves (a blend between two weathers), the window leaves it room to.
+  const float marginKm = m_cloudShadow.slabKmPerFrame > kCloudShadowSlabStillKm ? kCloudShadowSlabMarginKm : 0.0f;
+  const float vMin = (baseY - marginKm - dropKm) * cosE - (camAlong + radiusKm) * sinE;
+  const float vMax = (topY + marginKm) * cosE - (camAlong - radiusKm) * sinE;
   cc.halfU = radiusKm * (1.0f + 2.0f / float(kCloudShadowMapSize));
   cc.halfV = 0.5f * (vMax - vMin) * 1.05f + 2.0f * radiusKm / float(kCloudShadowMapSize);
   // Centres snapped to the cascade's texels, so re-bakes resample the same rays.
@@ -4337,6 +4392,11 @@ Renderer::Impl::CloudShadowCascade Renderer::Impl::cloudShadowCascadeFor(uint32_
   const float texelV = 2.0f * cc.halfV / float(kCloudShadowMapSize);
   cc.centerU = std::round(camU / texelU) * texelU;
   cc.centerV = std::round(0.5f * (vMin + vMax) / texelV) * texelV;
+  cc.slabBaseKm = baseY;
+  cc.slabTopKm = topY;
+  // What the window has to spare beyond the layer, less the half texel the centre was snapped by.
+  const float spareV = cc.halfV - 0.5f * (vMax - vMin) - 0.5f * texelV;
+  cc.slabReachKm = std::min(marginKm + std::max(spareV, 0.0f) / std::max(cosE, 1e-3f), kCloudShadowSlabReachKm);
   cc.valid = true;
   cc.stale = false;
   return cc;
@@ -4538,6 +4598,18 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
   CloudShadowMapState& sm = m_cloudShadow;
   const float windowKm = std::max(m_settings.cloudShadowMapWindowKm, 0.1f);
 
+  // The cloud layer's move since the last frame: up at once, so that a sudden start does not leave a level
+  // behind, and down smoothly. A jump is no move, every level is baked for it below.
+  const float slabBaseKm = current.cloudAltitude;
+  const float slabTopKm = current.cloudAltitude + current.cloudThickness;
+  const float slabMoveKm = !sm.slabKnown ? 0.0f
+    : std::max(std::fabs(slabBaseKm - sm.lastSlabBaseKm), std::fabs(slabTopKm - sm.lastSlabTopKm));
+  const float slabDriftKm = slabMoveKm > kCloudShadowSlabReachKm ? 0.0f : slabMoveKm;
+  sm.slabKmPerFrame = std::max(slabDriftKm, sm.slabKmPerFrame + (slabDriftKm - sm.slabKmPerFrame) * 0.1f);
+  sm.lastSlabBaseKm = slabBaseKm;
+  sm.lastSlabTopKm = slabTopKm;
+  sm.slabKnown = true;
+
   // The cloud field: any change makes every cascade stale (re-baked in turn, not at once). Weather
   // drifts coverage every frame; a 1/512 step bounds the error without re-baking per frame.
   const float key[13] = {
@@ -4547,16 +4619,21 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
     current.cloudNoiseTileKm, current.cloudHexTilingEnable, windowKm, float(m_cloudNvdfPublishCount),
     1.0f /* unused */, float(current.cloudKeyLight) };
   if (!sm.keyValid || memcmp(key, sm.key, sizeof(key)) != 0) {
-    // A different slab or window size changes every window, and a new key light (sun -> moon at dusk)
-    // every direction: re-bake at once, not in turn.
-    const bool geometryChanged = !sm.keyValid || key[0] != sm.key[0] || key[1] != sm.key[1]
-                              || key[2] != sm.key[2] || key[9] != sm.key[9] || key[12] != sm.key[12];
-    for (auto& mapCascades : sm.cascade) {
-      for (CloudShadowCascade& cc : mapCascades) {
+    // A different window size changes every window, and a new key light (sun -> moon at dusk) every
+    // direction: re-bake at once, not in turn. The cloud layer's height is judged per cascade below.
+    const bool geometryChanged = !sm.keyValid || key[0] != sm.key[0] || key[9] != sm.key[9]
+                              || key[12] != sm.key[12];
+    for (uint32_t m = 0; m < 2; ++m) {
+      for (uint32_t k = 0; k < kCloudShadowMapCascades; ++k) {
+        CloudShadowCascade& cc = sm.cascade[m][k];
         cc.stale = true;
         if (geometryChanged) {
           cc.valid = false;
+          cc.slot = k;
         }
+      }
+      if (geometryChanged) {
+        sm.spare[m] = kCloudShadowMapCascades;
       }
     }
     if (geometryChanged) {
@@ -4578,24 +4655,34 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
 
   GpuZone zone(rec.gpu(), "Atmosphere Cloud Shadow Map Bake");
 
-  // A cascade with nothing baked yet is baked whole, this frame, in its own slot.
+  // A cascade with nothing baked yet, or whose window the cloud layer has left, is baked whole, this
+  // frame, in its own slot. A layer that only drifts gets there in turn, before that.
+  const auto holdsLayer = [&](const CloudShadowCascade& cc) {
+    return std::max(std::fabs(slabBaseKm - cc.slabBaseKm), std::fabs(slabTopKm - cc.slabTopKm)) <= cc.slabReachKm;
+  };
+  if (sm.jobActive && !holdsLayer(sm.jobParams)) {
+    sm.jobActive = false;
+  }
   bool barrierDone = false;
   for (uint32_t m = 0; m < 2; ++m) {
     for (uint32_t k = 0; k < kCloudShadowMapCascades; ++k) {
       CloudShadowCascade& cc = sm.cascade[m][k];
-      if (cc.valid) {
+      if (cc.valid && holdsLayer(cc)) {
         continue;
+      }
+      if (sm.jobActive && sm.jobMap == m && sm.jobCascade == k) {
+        sm.jobActive = false;  // baked whole now
       }
       const CloudShadowCascade params = cloudShadowCascadeFor(m, k, current);
       if (!barrierDone) {
         rec.barrier();
         barrierDone = true;
       }
-      dispatchCloudShadowMapRows(rec, m, k, params, k, 0u, kCloudShadowMapSize);
+      const uint32_t slot = cc.slot;
+      dispatchCloudShadowMapRows(rec, m, k, params, slot, 0u, kCloudShadowMapSize);
       cc = params;
-      cc.slot = k;
+      cc.slot = slot;
       cc.bake = sm.bakes++;
-      sm.spare[m] = kCloudShadowMapCascades;
     }
   }
 
@@ -4643,11 +4730,13 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
     sm.lastSunDir = sunNow;
   }
   if (sm.jobActive) {
-    int rowsSetting = m_settings.cloudShadowMapBakeRowsPerFrame;
-    const float maxLagDeg = m_settings.cloudShadowMapMaxLagDegrees;
-    if (maxLagDeg > 0.0f && sm.sunDegreesPerFrame > 0.0f) {
-      const float rowsForLag = float(kCloudShadowMapSize * kCloudShadowMapCascades * 2u) * sm.sunDegreesPerFrame / maxLagDeg;
-      rowsSetting = std::max(rowsSetting, int(std::ceil(std::min(rowsForLag, float(kCloudShadowMapSize)))));
+    // The same for a cloud layer on the move, which must not leave a window before its turn comes.
+    constexpr int kRoundRows = int(kCloudShadowMapSize * kCloudShadowMapCascades * 2u);
+    int rowsSetting = cloudShadowRowsForLag(m_settings.cloudShadowMapBakeRowsPerFrame, int(kCloudShadowMapSize),
+                                            kRoundRows, sm.sunDegreesPerFrame, m_settings.cloudShadowMapMaxLagDegrees);
+    if (sm.slabKmPerFrame > kCloudShadowSlabStillKm) {
+      rowsSetting = cloudShadowRowsForLag(rowsSetting, int(kCloudShadowMapSize), kRoundRows, sm.slabKmPerFrame,
+                                          kCloudShadowSlabLagKm);
     }
     const uint32_t rowsPerFrame = uint32_t(std::clamp(rowsSetting, 8, int(kCloudShadowMapSize)));
     const uint32_t rows = std::min(rowsPerFrame, kCloudShadowMapSize - sm.jobRow);
