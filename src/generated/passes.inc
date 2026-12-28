@@ -7,8 +7,8 @@
 #ifdef NUMOS_PASS
 NUMOS_PASS(aerial_perspective_far, "aerial_perspective_far.comp.spv", 0xd7d27fcd2fb31c37ull, 64, 1, 1, 0, 0, 8)
 NUMOS_PASS(aerial_perspective_far_interval, "aerial_perspective_far_interval.comp.spv", 0x110d326ef806f68dull, 64, 1, 1, 0, 8, 9)
-NUMOS_PASS(aerial_perspective_froxel_filter, "aerial_perspective_froxel_filter.comp.spv", 0xcba2664abdbb0809ull, 8, 8, 1, 0, 17, 5)
-NUMOS_PASS(aerial_perspective_froxel_filter_sky_upsample, "aerial_perspective_froxel_filter_sky_upsample.comp.spv", 0xcb296e7ea6e5900bull, 8, 8, 1, 0, 22, 7)
+NUMOS_PASS(aerial_perspective_froxel_filter, "aerial_perspective_froxel_filter.comp.spv", 0x0334a83d0878ef8eull, 8, 8, 1, 0, 17, 5)
+NUMOS_PASS(aerial_perspective_froxel_filter_sky_upsample, "aerial_perspective_froxel_filter_sky_upsample.comp.spv", 0x1bd3442f62cdd864ull, 8, 8, 1, 0, 22, 7)
 NUMOS_PASS(aerial_perspective_froxel_integrate, "aerial_perspective_froxel_integrate.comp.spv", 0x1f51d11fd3f52f80ull, 8, 8, 1, 0, 29, 12)
 NUMOS_PASS(aerial_perspective_froxel_lighting, "aerial_perspective_froxel_lighting.comp.spv", 0xa74d2e8758407c65ull, 8, 8, 1, 0, 41, 16)
 NUMOS_PASS(aerial_perspective_froxel_lighting_traced, "aerial_perspective_froxel_lighting_traced.comp.spv", 0x807515d947bb7430ull, 8, 8, 1, 0, 57, 17)
