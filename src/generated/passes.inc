@@ -76,7 +76,7 @@ NUMOS_PASS(haze_v3_sky_fog_lut, "haze_v3_sky_fog_lut.comp.spv", 0xf6ce58270bc960
 NUMOS_PASS(haze_v3_sky_visibility, "haze_v3_sky_visibility.comp.spv", 0x2d1a16f238897fb6ull, 8, 8, 1, 0, 823, 11)
 NUMOS_PASS(haze_v3_sun_map, "haze_v3_sun_map.comp.spv", 0xb53a27f2cbf84ca8ull, 8, 8, 1, 0, 834, 3)
 NUMOS_PASS(haze_v3_volume_mask, "haze_v3_volume_mask.comp.spv", 0x7061890558bfb04cull, 4, 4, 4, 0, 837, 5)
-NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0xd409b1f855a936d0ull, 8, 8, 1, 0, 842, 4)
+NUMOS_PASS(multiscattering_lut, "multiscattering_lut.comp.spv", 0x50379796d33329b3ull, 8, 8, 1, 0, 842, 4)
 NUMOS_PASS(sky_view_lut, "sky_view_lut.comp.spv", 0x78dfc9fc78ccfbbeull, 16, 16, 1, 0, 846, 6)
 NUMOS_PASS(transmittance_lut, "transmittance_lut.comp.spv", 0xbd68819b64e8e0ecull, 16, 16, 1, 0, 852, 2)
 #undef NUMOS_PASS
