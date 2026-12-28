@@ -227,7 +227,7 @@ struct Renderer::Impl {
   uint32_t m_hazeLogFrame = 0u;
   void logHazeState(const AtmosphereArgs& args);
   void dispatchApFroxelFilter(PassRecorder& rec, const AtmosphereArgs& args, const ApGrid& grid, uint32_t current,
-                              uint32_t localRadius, uint32_t skyRadius, uint32_t sunRadius = 0u);
+                              uint32_t localRadius, uint32_t skyRadius, uint32_t sunRadius = 0u, float pinholes = 0.0f);
   void ensureAerialPerspectiveResources(PassRecorder& rec, const ApGrid& grid, bool legacyVolumes);
   void resizeShared(PassRecorder& rec, const ApGrid& grid);
   void buildAerialPerspectiveLights(PassRecorder& rec);

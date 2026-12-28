@@ -57,7 +57,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 312 + 7 * kMaxMoons);
+  CHECK(infos.size() == 313 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -1873,6 +1873,10 @@ static void testHazeOpenness() {
     if (c.skyShadow) {
       // ApFilterArgs: B radius 0 (no lamps), the grid, the sky radius 1, edge-aware on.
       CHECK(gpu.filterArgs[0] == 0u && gpu.filterArgs[4] == 1u && gpu.filterArgs[5] == 1u);
+      // Word 7: the share of sky under which a crack's light is left out, by default on.
+      float pinholes = 0.0f;
+      std::memcpy(&pinholes, &gpu.filterArgs[7], sizeof(pinholes));
+      CHECK(pinholes == 0.15f);
       // The lit medium and the composite read the filtered copy.
       CHECK(gpu.litLocalVisibility == renderer.outputs().apFroxelAux);
     }
