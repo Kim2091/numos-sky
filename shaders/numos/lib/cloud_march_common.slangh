@@ -1387,6 +1387,11 @@ bool cloudSlabSpan(vec3 rayDirYUp, vec3 planetCenter, float planetRadiusKm,
   tEntry = 0.0f;
   tExit  = -1.0f;
 
+  // An eye at or under the ground level has the ground at its feet, so no descending ray reaches a slab.
+  // The ground level follows the camera slowly, and a walk down into a valley can take the eye below it.
+  // The planet test below cannot catch this case, because the sphere's near crossing is then behind the eye.
+  if (rayDirYUp.y < 0.0f && -planetCenter.y <= planetRadiusKm) return false;
+
   const float baseRadius = planetRadiusKm + slabAltitudeKm;
   const float topRadius  = planetRadiusKm + slabAltitudeKm + slabThicknessKm;
 
