@@ -54,8 +54,12 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   // One linear placement tap at the voxel-centre tile UV, without hex offsets. The map tiles at
   // cloudNoiseTileKm, the same period as this grid's horizontal domain.
   vec2 tileUV = cloudNvdfVoxelToTileUV(threadId);
-  vec4 placement = cloudPlacementMapSrv.SampleLevel(placementSamplerState, tileUV, 0);
   float hf = cloudNvdfVoxelToHeightFraction(threadId);
+  vec2 placementUV = tileUV;
+  if (args.cloudPainterly > 0.5f) {
+    placementUV += cloudPainterlyWarp(tileUV, hf, args).xz / max(args.cloudNoiseTileKm, 1e-3f);
+  }
+  vec4 placement = cloudPlacementMapSrv.SampleLevel(placementSamplerState, frac(placementUV), 0);
 
   occupancyOutput[threadId] = cloudNvdfEncodeFieldKm(
       cloudCumulusBodyFieldKm(tileUV, hf, placement, saturate(args.nvdfNominalCoverage), args));
