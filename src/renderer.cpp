@@ -167,12 +167,20 @@ namespace {
 
   // The painterly cloud style (rtx.atmosphere.cloudPainterly), as multiples of the matching settings.
   constexpr float kPainterlyProfileDepth = 5.5f;  // nvdfProfileDepthKm: the depth of the torn shell
-  constexpr float kPainterlyStormDepth = 2.5f;    // ... for storm types, which keep firmer, lumpier bodies
+  constexpr float kPainterlyStormDepth = 1.5f;    // ... for storm types, which keep firmer, lumpier bodies
   constexpr float kPainterlyBillowGain = 1.25f;   // cloudBodyBillowGain: the fractal body carries more in its middle scales
-  constexpr float kPainterlyStep = 1.2f;          // cloudViewStepKm: soft edges need fewer samples
+  constexpr float kPainterlyStep = 1.35f;         // cloudViewStepKm: soft edges need fewer samples
   constexpr float kPainterlyStepFloor = 1.6f;     // nubis3AdaptiveStepKm
-  constexpr float kPainterlyLightingLod = 1.6f;   // cloudLightingLodThreshold
+  // cloudLightingLodThreshold: the torn shell is many faint samples in nearly the same light, and lighting
+  // each on its own is most of its cost.
+  constexpr float kPainterlyLightingLod = 10.0f;
+  constexpr float kPainterlyStormLightingLod = 1.6f;  // ... storms have firm lumps instead, each with its own light
   constexpr float kPainterlyNeutral = 0.75f;      // how far cloudColor is pulled to grey
+  // How much of a storm the clouds are: types from 0.85, as in the shaders (cloudPainterlyStorm). In quarter
+  // steps: the body is baked for the result, and a weather change must not re-bake it on every small move.
+  float painterlyStorm(float cloudTypeMean) {
+    return std::round(std::min(std::max((cloudTypeMean - 0.85f) / 0.15f, 0.0f), 1.0f) * 4.0f) * 0.25f;
+  }
 
   float quantizeDirComponent(float v, float stepRad) {
     return std::floor(v / stepRad + 0.5f) * stepRad;
@@ -1233,9 +1241,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
   // and the classic one is untouched. The rest of the style is in the shaders (args.cloudPainterly).
   args.cloudPainterly = m_settings.cloudPainterly ? 1.0f : 0.0f;
   if (m_settings.cloudPainterly) {
-    // Storm types start at 0.85, as in the bake (cloudCumulusBodyFieldKm). In quarter steps: the body is
-    // baked for this depth, and a weather change must not re-bake it on every small move.
-    const float storm = std::round(std::min(std::max((args.cloudTypeMean - 0.85f) / 0.15f, 0.0f), 1.0f) * 4.0f) * 0.25f;
+    const float storm = painterlyStorm(args.cloudTypeMean);
     args.nvdfProfileDepthKm *= kPainterlyProfileDepth + (kPainterlyStormDepth - kPainterlyProfileDepth) * storm;
     args.cloudViewStepKm *= kPainterlyStep;
     args.nubis3AdaptiveStepKm = std::min(args.nubis3AdaptiveStepKm * kPainterlyStepFloor, 0.2f);
@@ -1557,7 +1563,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
 
   args.cloudLightingLodThreshold = m_settings.cloudLightingLodThreshold;
   if (m_settings.cloudPainterly) {
-    args.cloudLightingLodThreshold *= kPainterlyLightingLod;
+    args.cloudLightingLodThreshold *= kPainterlyLightingLod + (kPainterlyStormLightingLod - kPainterlyLightingLod) * painterlyStorm(args.cloudTypeMean);
   }
   args.cloudMissLinearViewZ = m_missLinearViewZ;
   {

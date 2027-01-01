@@ -42,6 +42,8 @@ Texture2D<float4> cloudPlacementMapSrv;
 layout(binding = CLOUD_NVDF_OCCUPANCY_BINDING_SAMPLER)
 SamplerState placementSamplerState;
 
+static const float kPainterlyStormClassic = 0.8f;  // share of the classic body in a painterly storm
+
 [shader("compute")]
 [numthreads(8, 4, 8)]
 void main(uint3 threadId : SV_DispatchThreadID) {
@@ -65,6 +67,12 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   float fieldKm;
   if (args.cloudPainterly > 0.5f) {
     fieldKm = cloudPainterlyBodyFieldKm(tileUV, hf, placement, coverage, args);
+    const float storm = kPainterlyStormClassic * cloudPainterlyStorm(args);
+    if (storm > 0.0f) {
+      const float classicKm = cloudCumulusBodyFieldKm(tileUV, hf, placement, coverage, args)
+                            + kPainterlyGrow * args.nvdfProfileDepthKm;
+      fieldKm = lerp(fieldKm, classicKm, storm);
+    }
   } else {
     fieldKm = cloudCumulusBodyFieldKm(tileUV, hf, placement, coverage, args);
   }

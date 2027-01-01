@@ -1521,6 +1521,12 @@ float cloudDeckBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float coverage
 // The placement map only says where cloud gathers. A tower stands where the fractal is strong enough to
 // outlast the loss, so tops, shoulders, overhangs and gaps come at every scale and no two share a shape.
 // Baked, so none of it costs anything per frame. Signed, in km, positive inside.
+
+// How much of a storm the painterly clouds are, by type (towering types from 0.85): storms keep mostly the
+// classic body and edges, whose firm lumps are what makes them threatening.
+float cloudPainterlyStorm(AtmosphereArgs args) {
+  return smoothstep(0.85f, 1.0f, saturate(args.cloudTypeMean));
+}
 static const float kPainterlyGrow = 0.42f;        // growth of the body, as a share of nvdfProfileDepthKm
 static const float kPainterlyReachKm = 0.7f;      // how far outside the clusters the fractal still makes cloud
 static const float kPainterlyFineReachKm = 0.4f;  // the same for its finer octaves, outside the broad shape
