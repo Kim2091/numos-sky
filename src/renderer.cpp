@@ -168,7 +168,7 @@ namespace {
   // The painterly cloud style (rtx.atmosphere.cloudPainterly), as multiples of the matching settings.
   constexpr float kPainterlyProfileDepth = 5.5f;  // nvdfProfileDepthKm: the depth of the torn shell
   constexpr float kPainterlyStormDepth = 2.5f;    // ... for storm types, which keep firmer, lumpier bodies
-  constexpr float kPainterlyBillowGain = 0.92f;    // cloudBodyBillowGain: weaker small lumps, smoother bodies
+  constexpr float kPainterlyBillowGain = 1.25f;   // cloudBodyBillowGain: the fractal body carries more in its middle scales
   constexpr float kPainterlyStep = 1.2f;          // cloudViewStepKm: soft edges need fewer samples
   constexpr float kPainterlyStepFloor = 1.6f;     // nubis3AdaptiveStepKm
   constexpr float kPainterlyLightingLod = 1.6f;   // cloudLightingLodThreshold

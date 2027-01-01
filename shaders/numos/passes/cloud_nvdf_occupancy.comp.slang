@@ -61,6 +61,12 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   }
   vec4 placement = cloudPlacementMapSrv.SampleLevel(placementSamplerState, frac(placementUV), 0);
 
-  occupancyOutput[threadId] = cloudNvdfEncodeFieldKm(
-      cloudCumulusBodyFieldKm(tileUV, hf, placement, saturate(args.nvdfNominalCoverage), args));
+  const float coverage = saturate(args.nvdfNominalCoverage);
+  float fieldKm;
+  if (args.cloudPainterly > 0.5f) {
+    fieldKm = cloudPainterlyBodyFieldKm(tileUV, hf, placement, coverage, args);
+  } else {
+    fieldKm = cloudCumulusBodyFieldKm(tileUV, hf, placement, coverage, args);
+  }
+  occupancyOutput[threadId] = cloudNvdfEncodeFieldKm(fieldKm);
 }
