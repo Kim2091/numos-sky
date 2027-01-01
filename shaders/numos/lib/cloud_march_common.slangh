@@ -108,10 +108,16 @@ static const float kCloudSunBackLobeWeight = 0.3f;
 // Octave 0 (single scattering) is shadowed on the sharp optical depth; the higher orders on the
 // soft one (see sampleCloudOpticalDepthLive), because multiply scattered light also spreads
 // sideways and blurs every shadow edge over a few hundred metres. With one optical depth for all
-// orders, the soft orders would cast the same hard-edged shadows as the first.
+// orders, the soft orders would cast the same hard-edged shadows as the first. In the painterly style
+// the first order takes kPainterlyFirstOrderSoft of the soft depth too, so light turns across a cloud in
+// broad gradients instead of drawing every small lump's own shadow.
+static const float kPainterlyFirstOrderSoft = 0.4f;
+float cloudSunFirstOrderDepth(float D_sun, float D_sunSoft, AtmosphereArgs args) {
+  return args.cloudPainterly > 0.5f ? lerp(D_sun, D_sunSoft, kPainterlyFirstOrderSoft) : D_sun;
+}
 float evalCloudSunOctaves(vec4 octavePhase, vec4 octavePhase2, uint octaveCount, float octaveA,
-                          float sigma, float D_sun, float D_sunSoft) {
-  float L = octavePhase[0] * exp(-sigma * D_sun);
+                          float sigma, float D_sun, float D_sunSoft, AtmosphereArgs args) {
+  float L = octavePhase[0] * exp(-sigma * cloudSunFirstOrderDepth(D_sun, D_sunSoft, args));
   float a = octaveA;
   for (uint i = 1; i < octaveCount; ++i) {
     L += (i < 4u ? octavePhase[i] : octavePhase2[i - 4u]) * exp(-a * sigma * D_sunSoft);
@@ -192,6 +198,7 @@ float cloudShellExitKm(float altKm, float mu, float planetRadiusKm, float slabAl
 // kCloudLightMarchMaxKm, past which even the softest octave is spent.
 static const float kCloudLightMarchMaxKm = 12.0f;
 static const int   kCloudSunDetailTaps   = 4;     // evenly spaced taps at the start of the sun path
+static const int   kPainterlySunDetailTaps = 2;   // ... enough for the painterly body and its blended first order
 static const float kCloudSunDetailKm     = 0.4f;  // ... over this distance
 static const int   kCloudSunFarTaps      = 8;     // sun path past kCloudLightMarchMaxKm ...
 static const float kCloudSunFarKm        = 150.0f; // ... out to here
@@ -298,7 +305,7 @@ vec2 cloudSlabBodyDensity(vec3 p, float hf, float typeLocal, float coverageLocal
   if (slab.primary) {
     const float sdfKm = cloudBodySdfKm(p, hf, coverageLocal, args, AtmosphereCloudNvdfSdf,
                                        AtmosphereCloudNoise3DSampler);
-    return vec2(saturate(-sdfKm / max(args.nvdfProfileDepthKm, 1e-3f)) * cloudCumulusHeightDensity(hf, args.cloudThickness),
+    return vec2(cloudBodyProfile(-sdfKm, args) * cloudCumulusHeightDensity(hf, args.cloudThickness),
                 cloudSoftBodyDensity(sdfKm, hf, args));
   }
   return cloudStratiformBodyDensityFromFields(cloudStratiformFieldsForLight(p, slab, args), hf, typeLocal,
@@ -550,6 +557,7 @@ static float g_cloudFlashAccum = 0.0f;
 // The last sample's sun + sky light on this ray, reused by samples below cloudLightingLodThreshold.
 static vec3 g_cloudLastLight = vec3(0.0f);
 static bool g_cloudHasLight = false;
+static float g_cloudLightDebt = 0.0f;  // painterly: weight of the samples lit since by the last light
 // Layer 2's share of the ray's depth-companion weight, for the temporal filter's reprojection of a
 // layer that follows the camera (marchCloudLayers sets g_cloudLayer2Share once per ray).
 static float g_cloudLayer2Weight = 0.0f;
@@ -747,7 +755,7 @@ NubisCubedLighting evalNubisCubedSampleCore(
   // sun as it reaches this sample through the atmosphere.
   if (slab.primary) {
     result.direct = evalCloudSunOctaves(ctx.sunOctavePhase, ctx.sunOctavePhase2, ctx.sunOctaveCount,
-                                        args.cloudSunOctaveA, sigma, D_sun, D_sunSoft)
+                                        args.cloudSunOctaveA, sigma, D_sun, D_sunSoft, args)
                   * sunRadianceHere;
   } else {
     result.direct = evalCloudSunOctavesAbsorbing(ctx.sunOctavePhase, ctx.sunOctavePhase2, ctx.sunOctaveCount,
@@ -1151,11 +1159,21 @@ bool integrateCloudSample(float tSampleKm,
                          * saturate((tSampleKm - kCloudLightingLodNearKm) / (kCloudLightingLodFarKm - kCloudLightingLodNearKm));
   }
   bool  refineLighting     = sampleWeight >= lodThreshold;
+  if (slab.primary && args.cloudPainterly > 0.5f && cloudPainterlyStorm(args) < 0.5f) {
+    // The torn shell is many faint samples: by its own weight none would be lit afresh, and the light of
+    // the first would be carried deep into the cloud. Their weights add up instead.
+    g_cloudLightDebt += sampleWeight;
+    refineLighting = g_cloudLightDebt >= lodThreshold;
+    if (refineLighting) {
+      g_cloudLightDebt = 0.0f;
+    }
+  }
 
   vec3 surfaceLight;
   if (refineLighting || !g_cloudHasLight) {
     float softUnused;
     float dSunSoft;
+    const int sunDetailTaps = slab.primary && args.cloudPainterly > 0.5f ? kPainterlySunDetailTaps : kCloudSunDetailTaps;
     // Light paths, marched live on the cloud body (see sampleCloudOpticalDepthLive):
     // the water overhead, for the diffused skylight, and the cloud along the sun ray. Optical
     // depths are in units of args.cloudDensity; this slab's own scale with its densityScale.
@@ -1210,7 +1228,7 @@ bool integrateCloudSample(float tSampleKm,
 #endif
       {
         dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, 0, kCloudSunDetailKm,
-                                           kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
+                                           sunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
         const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, kCloudSunDetailKm, args);
         dSun += far.x;
@@ -1261,7 +1279,7 @@ bool integrateCloudSample(float tSampleKm,
                                                    kCloudLightMarchMaxKm, 0, 0.0f, 4, kCloudSunFarKm, typeLocal,
                                                    coverageLocal, ctx, slab, args, softUnused) * sigmaSlab;
       dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, deck ? 2 : 8, kCloudLightMarchMaxKm,
-                                         deck ? 2 : kCloudSunDetailTaps, kCloudSunDetailKm,
+                                         deck ? 2 : sunDetailTaps, kCloudSunDetailKm,
                                          deck ? 2 : kCloudSunFarTaps, kCloudSunFarKm, typeLocal,
                                          coverageLocal, ctx, slab, args, dSunSoft) * slab.densityScale;
       dSunSoft *= slab.densityScale;
@@ -1494,6 +1512,21 @@ void cloudCrossingFields(vec3 viewDirYUp, CloudSlab slab, float tEntry, float tE
   }
 }
 
+// Painterly style: the march's step as a multiple, from the last sample's depth below the surface
+// (-sdfKm), once it is inside. The torn shell holds strands thinner than a step and far less than opaque, so nearby it is
+// sampled finely, or each pixel would hit or miss them at random and show as grain. The solid core behind
+// it takes longer steps. Far off, a pixel covers many strands and the plain step does.
+static const float kPainterlyShellStep = 0.6f;
+static const float kPainterlyCoreStep = 2.0f;
+static const float kPainterlyShellStepNearKm = 2.0f;
+static const float kPainterlyShellStepFarKm = 6.0f;
+float cloudPainterlyStepScale(float sdfKm, float tKm, AtmosphereArgs args) {
+  const float depth = -sdfKm / max(args.nvdfProfileDepthKm, 1e-3f);
+  const float shell = lerp(kPainterlyShellStep, 1.0f,
+                           smoothstep(kPainterlyShellStepNearKm, kPainterlyShellStepFarKm, tKm));
+  return lerp(shell, kPainterlyCoreStep, smoothstep(0.8f, 1.4f, depth));
+}
+
 void marchCloudSlab(vec3   viewDirYUp,
                     float  pixelJitter,
                     float  pixelJitterStatic,
@@ -1604,6 +1637,7 @@ void marchCloudSlab(vec3   viewDirYUp,
   const float latticePhase = g_cloudLightJitterSeed >= 0.0f
     ? frac(g_cloudLightJitterSeed + 0.7548776662f) : 1.0f;
   bool latticeRestart = true;
+  const bool refineShell = slab.primary && args.cloudPainterly > 0.5f && cloudPainterlyStorm(args) < 0.5f;
   float tailStepKm = 0.0f;
   uint kind = adaptiveMarch ? kStepAdaptive : kStepLattice;
   // The lattice index, the adaptive iteration or the tail segment, by kind.
@@ -1633,6 +1667,9 @@ void marchCloudSlab(vec3   viewDirYUp,
       if (more) {
         stepKm = clamp(args.cloudViewStepKm * sqrt(t * (1.0f / kAdaptiveRefDistKm)),
                        args.nubis3AdaptiveStepKm, adaptiveCeilKm);
+        if (refineShell && sdfStepKm < 0.0f) {
+          stepKm *= cloudPainterlyStepScale(sdfStepKm, t, args);
+        }
         // Lattice restart. Each skip through empty air ends at the body's bounding surface and the
         // fixed steps start from there, so without this the cells would sit at the same offsets
         // from the real (billow-displaced) surface every frame: the sample jitter moves a sample
@@ -1945,6 +1982,7 @@ void marchCloudLayers(vec3  viewDirYUp,
     g_cloudFlashAccum = 0.0f;
 #endif
     g_cloudHasLight = false;
+    g_cloudLightDebt = 0.0f;
     const vec3 emptyAureole = cloudAureoleRadiance(viewDirYUp, viewTransmittance, accumColor, pixelJitter, tMinClamp,
                                                    tMaxClamp, slabs, crossing, crossingCount, ctx, args);
     accumColor *= exitRescale;
@@ -1971,6 +2009,7 @@ void marchCloudLayers(vec3  viewDirYUp,
     // The lighting LOD reuses the last lit sample's light along the ray; never across layers.
     if (layer != lastLayer) {
       g_cloudHasLight = false;
+      g_cloudLightDebt = 0.0f;
       lastLayer = layer;
     }
     marchCloudSlab(viewDirYUp, pixelJitter, pixelJitterStatic, slabs[layer],

@@ -86,7 +86,7 @@ BodySample sampleBody(vec3 worldPosKm, AtmosphereArgs args, vec3 planetCenterWor
   const float altitudeKm = length(worldPosKm - planetCenterWorldKm) - args.planetRadius - args.cloudAltitude;
   const float inShell = altitudeKm >= 0.0f && altitudeKm <= args.cloudThickness ? 1.0f : 0.0f;
   BodySample s;
-  s.hard = inShell * saturate(-sdfKm / max(args.nvdfProfileDepthKm, 1e-3f)) * cloudCumulusHeightDensity(hf, args.cloudThickness);
+  s.hard = inShell * cloudBodyProfile(-sdfKm, args) * cloudCumulusHeightDensity(hf, args.cloudThickness);
   s.soft = inShell * saturate(0.5f - (sdfKm + 0.5f * args.nvdfProfileDepthKm) / 0.5f) * cloudCumulusHeightDensity(hf, args.cloudThickness);
   s.emptyKm = min(boundMinKm - offsetKm - kSoftOutsideKm, boundaryKm);
   return s;

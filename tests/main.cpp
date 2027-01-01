@@ -49,7 +49,7 @@ using namespace numos;
 
 static void testInfos() {
   const auto& infos = settingInfos();
-  CHECK(infos.size() == 273 + 7 * kMaxMoons);
+  CHECK(infos.size() == 274 + 7 * kMaxMoons);
   CHECK(findSetting("rtx.atmosphere.sunSize") != nullptr);
   CHECK(findSetting("rtx.atmosphere.moon3.rotation") != nullptr);
   CHECK(findSetting("rtx.atmosphere.nope") == nullptr);
@@ -176,6 +176,13 @@ static void testMigration() {
   CHECK(mr.moons[1].angularRadius == Settings{}.moons[1].angularRadius);
   CHECK(writeConfig(mr).find("angularRadius") == std::string::npos);
 
+  // The cloud style: painterly unless the config asks for the classic clouds.
+  {
+    Settings style;
+    CHECK(style.cloudPainterly);
+    applyConfig(style, "rtx.atmosphere.cloudPainterly = False\n");
+    CHECK(!style.cloudPainterly);
+  }
   // cloudLayer2Color becomes layer 2's albedo, as its ratio to cloudColor (at most 1).
   Settings l2;
   ExplicitSettings el2;

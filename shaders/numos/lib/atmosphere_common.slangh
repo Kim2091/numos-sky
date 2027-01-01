@@ -1513,6 +1513,87 @@ float cloudDeckBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float coverage
   return min(baseKm * 0.6f, topKm);
 }
 
+// The painterly style's cumulus body (args.cloudPainterly), in place of the cluster-column-and-billow
+// model below. That model has two scales, a round cell and the round lumps on it, and its top is a smooth
+// dome over a flat cut, so every cloud is some kind of bun. Here one fractal field over five octaves, from
+// three times cloudBodyBillowSizeKm down, makes the outline, the height and the top together:
+//   field = cluster waterline + fractal - a loss that grows with height
+// The placement map only says where cloud gathers. A tower stands where the fractal is strong enough to
+// outlast the loss, so tops, shoulders, overhangs and gaps come at every scale and no two share a shape.
+// Baked, so none of it costs anything per frame. Signed, in km, positive inside.
+
+// How much of a storm the painterly clouds are, by type (towering types from 0.85): storms keep mostly the
+// classic body and edges, whose firm lumps are what makes them threatening.
+float cloudPainterlyStorm(AtmosphereArgs args) {
+  return smoothstep(0.85f, 1.0f, saturate(args.cloudTypeMean));
+}
+static const float kPainterlyGrow = 0.42f;        // growth of the body, as a share of nvdfProfileDepthKm
+static const float kPainterlyReachKm = 0.7f;      // how far outside the clusters the fractal still makes cloud
+static const float kPainterlyFineReachKm = 0.4f;  // the same for its finer octaves, outside the broad shape
+static const float kPainterlyWarpKm = 0.9f;       // displacement of the point the field is read at
+static const float kPainterlyWarpCellKm = 2.6f;
+static const float kPainterlyFractal = 1.0f;     // fractal height, x cloudBodyBillowStrength x cloudBodyBillowSizeKm
+static const float kPainterlyTopLossKm = 1.5f;    // loss at a cloud's nominal top
+static const float kPainterlyBaseRag = 0.22f;     // share of the fractal that lifts and drops the base
+
+vec3 cloudPainterlyWarp(vec2 tileUV, float hf, AtmosphereArgs args) {
+  const float tileKm = max(args.cloudNoiseTileKm, 1e-3f);
+  const float cycles = max(1.0f, round(tileKm / kPainterlyWarpCellKm));
+  const vec3 p = vec3(tileUV.x, hf * args.cloudThickness / tileKm, tileUV.y) * cycles;
+  return vec3(fbmNoise3DPeriodic(p, 2, 3.7f, vec3(cycles)), fbmNoise3DPeriodic(p, 2, 19.3f, vec3(cycles)),
+              fbmNoise3DPeriodic(p, 2, 47.9f, vec3(cycles))) * kPainterlyWarpKm;
+}
+
+// The fractal, about [-1, 1], mean 0: x its two broad octaves, y the finer ones. The finer octaves turn from plain to billowed noise (rounded out,
+// creased in) with height: torn low down, heaped higher up.
+vec2 cloudPainterlyFractal(vec3 p, float hf, float tileKm, AtmosphereArgs args) {
+  float cycles = max(2.0f, round(tileKm / (3.0f * max(args.cloudBodyBillowSizeKm, 0.05f))));
+  vec2 sum = vec2(0.0f);
+  float power = 0.0f;
+  float amplitude = 1.0f;
+  [unroll]
+  for (int i = 0; i < 5; ++i) {
+    const float n = perlinNoise3DPeriodic(p * cycles + vec3(7.3f, 2.9f, 5.1f) * float(i + 1), vec3(cycles));
+    const float heaped = 2.0f * abs(n) - 0.45f;
+    const float v = amplitude * lerp(n, heaped, i == 0 ? 0.0f : 0.6f * smoothstep(0.1f, 0.5f, hf));
+    sum += i < 2 ? vec2(v, 0.0f) : vec2(0.0f, v);
+    power += amplitude * amplitude;
+    amplitude *= args.cloudBodyBillowGain;
+    cycles *= 2.0f;
+  }
+  return sum / sqrt(power);
+}
+
+float cloudPainterlyBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float coverage, AtmosphereArgs args) {
+  const float tileKm = max(args.cloudNoiseTileKm, 1e-3f);
+  const float slabKm = max(args.cloudThickness, 1e-3f);
+  const float rough = smoothstep(0.85f, 1.0f, saturate(args.cloudTypeMean));  // storm types
+
+  const float sideKm = (placement.r - (1.0f - coverage)) * 0.5f * max(args.cloudCellSizeKm, 0.1f);
+  const float baseFrac = saturate(placement.b * args.cloudColumnBaseVariation);
+  const float topFrac = lerp(1.0f - saturate(args.cloudColumnTopVariation), 1.0f, saturate(placement.g * 1.4f - 0.2f));
+  const float t = saturate((hf - baseFrac) / max(topFrac - baseFrac, 1e-3f));
+
+  const vec3 p = vec3(tileUV.x, hf * slabKm / tileKm, tileUV.y) + cloudPainterlyWarp(tileUV, hf, args) / tileKm;
+  const vec2 fractalKm = kPainterlyFractal * args.cloudBodyBillowStrength * max(args.cloudBodyBillowSizeKm, 0.05f)
+                        * cloudPainterlyFractal(p, hf, tileKm, args);
+  // Each scale may add cloud only at, or just outside, what the broader ones made; it may cut anywhere.
+  // Otherwise the peaks of the finer octaves stand alone as round puffs all over the clear air.
+  float shapeKm = fractalKm.x * (fractalKm.x > 0.0f ? smoothstep(-kPainterlyReachKm, 0.0f, sideKm) : 1.0f);
+  shapeKm -= kPainterlyTopLossKm * lerp(1.0f, 0.5f, rough) * t * sqrt(t);
+  shapeKm += fractalKm.y * (fractalKm.y > 0.0f ? smoothstep(-kPainterlyFineReachKm, 0.0f, sideKm + shapeKm) : 1.0f);
+  // The detail erodes the outer part of the deep profile away, which would shrink every cloud below its
+  // coverage; the body is grown by the share it takes.
+  shapeKm += kPainterlyGrow * args.nvdfProfileDepthKm;
+
+  const float baseKm = (hf - baseFrac) * slabKm + kPainterlyBaseRag * (fractalKm.x + fractalKm.y);
+  const float topKm = (1.0f - hf) * slabKm;
+  const float cumulusKm = min(min(baseKm, topKm), sideKm + shapeKm);
+  const float deck = cloudDeckAmount(coverage);
+  return deck <= 0.0f ? cumulusKm
+                      : lerp(cumulusKm, cloudDeckBodyFieldKm(tileUV, hf, placement, coverage, args, shapeKm), deck);
+}
+
 // Cumulus body field for the NVDF occupancy bake. Signed, in km, positive inside.
 // The column model alone extrudes the placement map's 2D silhouette into towers with smooth walls.
 // Here the sides and top are displaced by four octaves of inverted Worley noise (rounded lumps from

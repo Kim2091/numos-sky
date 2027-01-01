@@ -427,7 +427,7 @@ struct AtmosphereArgs {
 
   float cloudCirrusShadowCenterZ;
   float cloudCirrusHaloStrength;   // the 22 degree halo; 0: none
-  float padCirrus1;
+  float cloudPainterly;            // 1: painterly main clouds, 0: classic (rtx.atmosphere.cloudPainterly)
   float padCirrus2;
 
   // Height fog colour: the fog's single-scattering albedo per channel is fogAlbedo times this tint.

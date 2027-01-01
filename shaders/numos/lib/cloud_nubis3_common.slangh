@@ -9,7 +9,7 @@
  *
  *   sdf'    = nvdfTap(pos) - coverageOffset          (coverage is a level-set shift)
  *   if (sdf' >= 0) -> empty air, early out
- *   profile = saturate(-sdf' / profileDepth)         (gradient from outside to inside)
+ *   profile = cloudBodyProfile(-sdf')                (gradient from outside to inside)
  *   density = valueErosion(profile, detail noise)
  *
  * The same sampler serves the view march and the shadow and optical-depth bakes, so the rendered
@@ -28,6 +28,24 @@
 // surviving range still reaches 1 (Nubis Cubed p.123).
 float valueErosion(float value, float erosion) {
   return saturate((value - erosion) / max(1.0f - erosion, 1e-4f));
+}
+
+// The body's profile at `depthKm` below its surface. Classic: 0 at the surface to 1 nvdfProfileDepthKm
+// in. Painterly: nvdfProfileDepthKm is the depth of the whole torn shell, and this is the dense core's
+// eased rise in its inner part, at the mean depth the detail leaves it (cloudTearProfile); the thin veil
+// outside it casts no shadow. Every light path and bake uses this one ramp, so a cloud and its shadow agree.
+static const float kPainterlyCoreStart = 0.3f;  // the core's rise, as shares of the shell's depth
+static const float kPainterlyCoreFull  = 0.95f;
+static const float kPainterlyShadowStart = 0.2f;  // the light paths' rise starts where torn strands of the core reach
+vec4 cloudBodyProfile(vec4 depthKm, AtmosphereArgs args) {
+  const vec4 x = depthKm / max(args.nvdfProfileDepthKm, 1e-3f);
+  if (args.cloudPainterly > 0.5f) {
+    return lerp(smoothstep(vec4(kPainterlyShadowStart), vec4(kPainterlyCoreFull), x), saturate(x), cloudPainterlyStorm(args));
+  }
+  return saturate(x);
+}
+float cloudBodyProfile(float depthKm, AtmosphereArgs args) {
+  return cloudBodyProfile(vec4(depthKm), args).x;
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +156,10 @@ float cloudErodeProfile(vec3 perturbed, float heightFraction, float typeLocal, f
                         float cameraDistKm, float detailLodStepKm, AtmosphereArgs args,
                         Texture3D<float4> noise, SamplerState cloudSampler, bool coarseOd);
 
+float cloudTearProfile(vec3 perturbed, float heightFraction, float depth, float cameraDistKm,
+                       float detailLodStepKm, AtmosphereArgs args, Texture3D<float4> noise,
+                       SamplerState cloudSampler, bool coarseOd);
+
 // Water content with height: a parcel condenses more water the higher it has risen above the cloud
 // base (adiabatic liquid water grows with height), so density grows from a quarter at the base to
 // full kCloudFullWaterKm above it, in metres, whatever the deck's depth: a 600 m stratus stays
@@ -206,11 +228,19 @@ float sampleCloudDensityCumulus(vec3 worldPosKm, float heightFraction, float typ
   }
 
   // 2. Profile.
-  const float profile = saturate(-sdfLive / max(args.nvdfProfileDepthKm, 1e-3f));
+  const float depth = -sdfLive / max(args.nvdfProfileDepthKm, 1e-3f);  // 1 at the inner edge of the profile
 
   // 3-5. Detail erosion of the profile.
-  const float density = cloudErodeProfile(perturbed, heightFraction, typeLocal, profile, cameraDistKm,
-                                          detailLodStepKm, args, noise, cloudSampler, coarseOd);
+  float density = 0.0f;
+  const float torn = args.cloudPainterly > 0.5f ? 1.0f - cloudPainterlyStorm(args) : 0.0f;
+  if (torn > 0.0f) {
+    density = cloudTearProfile(perturbed, heightFraction, depth, cameraDistKm, detailLodStepKm, args,
+                               noise, cloudSampler, coarseOd);
+  }
+  if (torn < 1.0f) {
+    density = lerp(cloudErodeProfile(perturbed, heightFraction, typeLocal, saturate(depth), cameraDistKm,
+                                     detailLodStepKm, args, noise, cloudSampler, coarseOd), density, torn);
+  }
   return density * cloudCumulusHeightDensity(heightFraction, args.cloudThickness) * densityScale;
 }
 
@@ -245,6 +275,62 @@ float cloudErodeProfile(vec3 perturbed, float heightFraction, float typeLocal, f
   // 5. Erosion: the detail eats into the shell, less deep inside the body.
   const float erosion = (1.0f - detail) * max(args.nubis3ErosionStrength, 0.0f);
   return valueErosion(profile, erosion * (1.0f - 0.6f * profile));
+}
+
+// ---------------------------------------------------------------------------
+// Steps 3-5 in the painterly style (args.cloudPainterly), with the same three texture taps. `depth` is
+// the depth below the surface as a share of the shell's, unbounded. A dense core, as opaque as the classic body, sits in a shell of thin
+// cloud. The wisps are swirled by the curl, with no direction of their own, as a shared one shows across
+// the whole sky. The large irregular shapes are the baked body's (cloudPainterlyWarp). The wisps move the core's surface in and out, so its edge is torn rather than lumpy, and are all there is of the
+// veil around it. A fragment too small to have a core is veil only: a wisp, not a ball.
+static const float kPainterlyTileKm    = 2.6f;   // wisp volume repeat
+static const float kPainterlyCurl      = 2.2f;   // curl, as a multiple of cloudCurlStrengthKm
+static const float kPainterlyFineScale = 2.43f;
+static const float kPainterlyFineFarKm = 20.0f;  // fine tap fades out by this camera distance
+static const float kPainterlyTear      = 2.2f;   // the core surface's movement, x nubis3ErosionStrength x the shell
+static const float kPainterlyWispMean  = 0.48f;  // the wisp channel's mean
+static const float kPainterlyTearReach = 0.3f;   // the deepest cut, in units of the wisp channel
+static const float kPainterlyVeil      = 0.13f;   // density of the veil's brightest fibres, as a share of the core's
+
+float cloudTearProfile(vec3 perturbed, float heightFraction, float depth, float cameraDistKm,
+                       float detailLodStepKm, AtmosphereArgs args, Texture3D<float4> noise,
+                       SamplerState cloudSampler, bool coarseOd) {
+  // No noise to read where it cannot matter: past the reach of the tears the core is solid, and the
+  // outermost rim is empty.
+  const float tearScale = args.nubis3ErosionStrength * kPainterlyTear;
+  if (depth >= kPainterlyCoreFull + kPainterlyTearReach * tearScale) {
+    return 1.0f;
+  }
+  if (depth <= 0.03f) {
+    return 0.0f;
+  }
+  const vec3 windDir = vec3(args.cloudWindDirUnitX, 0.0f, args.cloudWindDirUnitZ);
+  vec3 p = perturbed + vec3(0.0f, args.cloudEvolutionOffsetY, 0.0f)
+         + windDir * (args.cloudEvolutionOffsetX * heightFraction);
+  const vec2 curl = (noise.SampleLevel(cloudSampler, frac(p / kCumulusCurlTileKm), 0).ba - 0.5f) * 4.0f;
+  p.xz += curl * min(args.cloudCurlStrengthKm * kPainterlyCurl, 0.4f);
+
+  const float freq = 1.0f / kPainterlyTileKm;
+  const vec4 d = noise.SampleLevel(cloudSampler, frac(p * freq), cloudDetailMip(freq, detailLodStepKm, args.cloudDetailLodBias));
+  float wisp = d.g;   // the veil's strands
+  float shape = d.g;  // what moves the core's surface: broad, as fine noise there reads as cotton wool
+  if (!coarseOd && cameraDistKm < kPainterlyFineFarKm) {
+    // The second tap is turned about all three axes: the volume's strands lie flat, and two taps in one
+    // frame would line up into a grain.
+    const vec3 r = vec3(dot(p, vec3(0.36f, 0.48f, -0.8f)), dot(p, vec3(-0.8f, 0.6f, 0.0f)), dot(p, vec3(0.48f, 0.64f, 0.6f)));
+    const float fineFreq = freq * kPainterlyFineScale;
+    const vec4 f = noise.SampleLevel(cloudSampler, frac(r * fineFreq + vec3(0.37f, 0.61f, 0.13f)),
+                                     cloudDetailMip(fineFreq, detailLodStepKm, args.cloudDetailLodBias));
+    const float fineFade = saturate(2.0f - 2.0f * cameraDistKm / kPainterlyFineFarKm);
+    wisp = lerp(wisp, wisp * 0.55f + f.g * 0.45f, fineFade);
+    shape = lerp(shape, shape * 0.8f + f.g * 0.2f, fineFade);
+  }
+
+  const float tear = max(shape - kPainterlyWispMean, -kPainterlyTearReach) * tearScale;
+  const float core = smoothstep(kPainterlyCoreStart, kPainterlyCoreFull, depth + tear);
+  const float fibre = smoothstep(kPainterlyWispMean - 0.1f, kPainterlyWispMean + 0.3f, wisp);
+  const float veil = kPainterlyVeil * fibre * smoothstep(0.03f, 0.5f, depth);
+  return max(core * core, veil);
 }
 
 // ---------------------------------------------------------------------------

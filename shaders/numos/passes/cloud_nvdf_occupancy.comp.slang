@@ -42,6 +42,8 @@ Texture2D<float4> cloudPlacementMapSrv;
 layout(binding = CLOUD_NVDF_OCCUPANCY_BINDING_SAMPLER)
 SamplerState placementSamplerState;
 
+static const float kPainterlyStormClassic = 0.8f;  // share of the classic body in a painterly storm
+
 [shader("compute")]
 [numthreads(8, 4, 8)]
 void main(uint3 threadId : SV_DispatchThreadID) {
@@ -54,9 +56,25 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   // One linear placement tap at the voxel-centre tile UV, without hex offsets. The map tiles at
   // cloudNoiseTileKm, the same period as this grid's horizontal domain.
   vec2 tileUV = cloudNvdfVoxelToTileUV(threadId);
-  vec4 placement = cloudPlacementMapSrv.SampleLevel(placementSamplerState, tileUV, 0);
   float hf = cloudNvdfVoxelToHeightFraction(threadId);
+  vec2 placementUV = tileUV;
+  if (args.cloudPainterly > 0.5f) {
+    placementUV += cloudPainterlyWarp(tileUV, hf, args).xz / max(args.cloudNoiseTileKm, 1e-3f);
+  }
+  vec4 placement = cloudPlacementMapSrv.SampleLevel(placementSamplerState, frac(placementUV), 0);
 
-  occupancyOutput[threadId] = cloudNvdfEncodeFieldKm(
-      cloudCumulusBodyFieldKm(tileUV, hf, placement, saturate(args.nvdfNominalCoverage), args));
+  const float coverage = saturate(args.nvdfNominalCoverage);
+  float fieldKm;
+  if (args.cloudPainterly > 0.5f) {
+    fieldKm = cloudPainterlyBodyFieldKm(tileUV, hf, placement, coverage, args);
+    const float storm = kPainterlyStormClassic * cloudPainterlyStorm(args);
+    if (storm > 0.0f) {
+      const float classicKm = cloudCumulusBodyFieldKm(tileUV, hf, placement, coverage, args)
+                            + kPainterlyGrow * args.nvdfProfileDepthKm;
+      fieldKm = lerp(fieldKm, classicKm, storm);
+    }
+  } else {
+    fieldKm = cloudCumulusBodyFieldKm(tileUV, hf, placement, coverage, args);
+  }
+  occupancyOutput[threadId] = cloudNvdfEncodeFieldKm(fieldKm);
 }
