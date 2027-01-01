@@ -675,6 +675,8 @@ struct Renderer::Impl {
     float billowStrength   = 0.0f;
     float billowSizeKm     = 0.0f;
     float billowGain       = 0.0f;
+    float profileDepthKm   = 0.0f;  // painterly only: the body is grown by a share of it (kPainterlyGrow)
+    float painterly        = 0.0f;
     float deckType         = 0.0f;
   };
   CloudNvdfBakeKey m_cachedNvdfKey = {};

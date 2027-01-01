@@ -1519,6 +1519,10 @@ float cloudDeckBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float coverage
 // cloudBodyBillowSizeKm down to 1/8 of it), growing with height, while the base is a flat cut:
 // cauliflower towers on flat bases, the structure a cumulus has from ~150 m up.
 //   tileUV, hf - the bake's periodic tile coordinate and slab height fraction.
+// Painterly style (args.cloudPainterly): growth of the body, as a share of nvdfProfileDepthKm, and how
+// far outside the undisplaced body its billows may still reach.
+static const float kPainterlyGrow = 0.45f;
+static const float kPainterlyBillowReachKm = 0.45f;
 float cloudCumulusBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float coverage,
                               AtmosphereArgs args) {
   CloudColumn col = computeCloudColumn(placement, coverage, args);
@@ -1553,8 +1557,18 @@ float cloudCumulusBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float cover
   // 0.85 are not affected.
   const float rough = smoothstep(0.85f, 1.0f, saturate(args.cloudTypeMean));
   const float growth = lerp(lerp(0.25f, 0.7f, rough), 1.0f, smoothstep(0.0f, 0.4f, t));
-  const float displacementKm = args.cloudBodyBillowStrength * sizeKm * billow * growth;
+  float displacementKm = args.cloudBodyBillowStrength * sizeKm * billow * growth;
   const float baseLumpKm = 0.35f * rough * args.cloudBodyBillowStrength * sizeKm * billow;
+
+  if (args.cloudPainterly > 0.5f) {
+    // Far from the body only the peaks of the strongest billows are left, each a round ball on its own in
+    // clear air. Fading the outward push with the distance takes those away and keeps the attached ones.
+    const float bodyKm = min(sideKm, topKm);
+    displacementKm *= displacementKm > 0.0f ? smoothstep(-kPainterlyBillowReachKm, 0.0f, bodyKm) : 1.0f;
+    // The detail erodes the outer part of the deep profile away, which would shrink every cloud below its
+    // coverage. The sides and top are grown by the share it takes; the base stays put.
+    displacementKm += kPainterlyGrow * args.nvdfProfileDepthKm;
+  }
 
   const float cumulusKm = min(baseKm + baseLumpKm, min(sideKm, topKm) + displacementKm);
   const float deck = cloudDeckAmount(coverage);

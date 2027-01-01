@@ -165,6 +165,11 @@ namespace {
                 offsetof(AtmosphereArgs, hazeNearFadeKm) + sizeof(args.hazeNearFadeKm) - offsetof(AtmosphereArgs, apHazeMode));
   }
 
+  // The painterly cloud style (rtx.atmosphere.cloudPainterly), as multiples of the matching settings.
+  constexpr float kPainterlyProfileDepth = 6.5f;  // nvdfProfileDepthKm: the depth of the torn shell
+  constexpr float kPainterlyStormDepth = 3.0f;    // ... for storm types, which keep firmer, lumpier bodies
+  constexpr float kPainterlyNeutral = 0.75f;      // how far cloudColor is pulled to grey
+
   float quantizeDirComponent(float v, float stepRad) {
     return std::floor(v / stepRad + 0.5f) * stepRad;
   }
@@ -1220,6 +1225,20 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
   args.cloudBodyBillowGain = std::min(std::max(m_settings.cloudBodyBillowGain, 0.0f), 1.0f);
   args.cloudCurlStrengthKm = std::max(m_settings.cloudCurlStrengthKm, 0.0f);
   args.cloudDiffuseSunStrength = std::min(std::max(m_settings.cloudDiffuseSunStrength, 0.0f), 1.0f);
+  // The painterly style as multiples of the user's own settings, so they act the same way in both styles
+  // and the classic one is untouched. The rest of the style is in the shaders (args.cloudPainterly).
+  args.cloudPainterly = m_settings.cloudPainterly ? 1.0f : 0.0f;
+  if (m_settings.cloudPainterly) {
+    // Storm types start at 0.85, as in the bake (cloudCumulusBodyFieldKm). In quarter steps: the body is
+    // baked for this depth, and a weather change must not re-bake it on every small move.
+    const float storm = std::round(std::min(std::max((args.cloudTypeMean - 0.85f) / 0.15f, 0.0f), 1.0f) * 4.0f) * 0.25f;
+    args.nvdfProfileDepthKm *= kPainterlyProfileDepth + (kPainterlyStormDepth - kPainterlyProfileDepth) * storm;
+    // Most of the cloud colour's blue taken out: it cools the warm light of a low sun.
+    const float grey = (args.cloudColor.x + args.cloudColor.y + args.cloudColor.z) / 3.0f;
+    args.cloudColor = vec3(args.cloudColor.x + (grey - args.cloudColor.x) * kPainterlyNeutral,
+                           args.cloudColor.y + (grey - args.cloudColor.y) * kPainterlyNeutral,
+                           args.cloudColor.z + (grey - args.cloudColor.z) * kPainterlyNeutral);
+  }
   args.cloudSunOctaveA = std::min(std::max(m_settings.cloudSunOctaveA, 0.0f), 1.0f);
   args.cloudSunOctaveB = std::min(std::max(m_settings.cloudSunOctaveB, 0.0f), 1.0f);
   args.cloudSunOctaveC = std::min(std::max(m_settings.cloudSunOctaveC, 0.0f), 1.0f);
@@ -3335,7 +3354,7 @@ void Renderer::Impl::updateCloudShadowMap(PassRecorder& rec) {
     std::round(current.cloudCoverageMean * 512.0f) / 512.0f,
     current.nvdfNominalCoverage, current.nvdfCoverageOffsetKm, current.nvdfProfileDepthKm,
     current.cloudNoiseTileKm, current.cloudHexTilingEnable, windowKm, float(m_cloudNvdfPublishCount),
-    1.0f /* unused */, float(current.cloudKeyLight) };
+    current.cloudPainterly, float(current.cloudKeyLight) };
   if (!sm.keyValid || memcmp(key, sm.key, sizeof(key)) != 0) {
     // A different slab or window size changes every window, and a new key light (sun -> moon at dusk)
     // every direction: re-bake at once, not in turn.
@@ -3669,6 +3688,8 @@ bool Renderer::Impl::needsCloudNvdfRebake() const {
       || m_cachedNvdfKey.billowStrength  != args.cloudBodyBillowStrength
       || m_cachedNvdfKey.billowSizeKm    != cloudNvdfBillowSizeKm(args.cloudBodyBillowSizeKm)
       || m_cachedNvdfKey.billowGain      != cloudNvdfBillowGain(args.cloudBodyBillowGain)
+      || m_cachedNvdfKey.painterly       != args.cloudPainterly
+      || (args.cloudPainterly > 0.5f && m_cachedNvdfKey.profileDepthKm != args.nvdfProfileDepthKm)
       || m_cachedNvdfKey.deckType        != cloudNvdfDeckType(desiredNominalCoverage, args.cloudTypeMean);
 }
 
@@ -3685,6 +3706,8 @@ void Renderer::Impl::cacheCloudNvdfBakeInputs() {
   m_cachedNvdfKey.billowStrength  = args.cloudBodyBillowStrength;
   m_cachedNvdfKey.billowSizeKm    = args.cloudBodyBillowSizeKm;
   m_cachedNvdfKey.billowGain      = args.cloudBodyBillowGain;
+  m_cachedNvdfKey.profileDepthKm  = args.nvdfProfileDepthKm;
+  m_cachedNvdfKey.painterly       = args.cloudPainterly;
   m_cachedNvdfKey.deckType        = args.cloudTypeMean;  // pending args hold cloudNvdfDeckType's value
 }
 
@@ -3795,7 +3818,7 @@ void Renderer::Impl::updateCloudWeatherJump() {
   // Unit-free per-frame changes: coverage and type in their 0-1 range, densities and sizes relative.
   auto relative = [](float a, float b, float floor) { return std::abs(a - b) / std::max(std::max(std::abs(a), std::abs(b)), floor); };
   const float key[kCloudWeatherKeySize] = {
-    s.cloudEnabled ? 1.0f : 0.0f, s.cloudLayer2Enable ? 1.0f : 0.0f,
+    s.cloudEnabled ? (s.cloudPainterly ? 2.0f : 1.0f) : 0.0f, s.cloudLayer2Enable ? 1.0f : 0.0f,
     s.cloudCoverageMean, s.cloudCoverageSpread, s.cloudTypeMean, s.cloudTypeSpread,
     s.cloudLayer2CoverageMean, s.cloudLayer2TypeMean, s.nubis3ErosionStrength,
     s.cloudDensity, s.cloudLayer2DensityScale, s.cloudBaseHeightMeters, s.cloudDepthMeters,

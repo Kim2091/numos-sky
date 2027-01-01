@@ -108,10 +108,16 @@ static const float kCloudSunBackLobeWeight = 0.3f;
 // Octave 0 (single scattering) is shadowed on the sharp optical depth; the higher orders on the
 // soft one (see sampleCloudOpticalDepthLive), because multiply scattered light also spreads
 // sideways and blurs every shadow edge over a few hundred metres. With one optical depth for all
-// orders, the soft orders would cast the same hard-edged shadows as the first.
+// orders, the soft orders would cast the same hard-edged shadows as the first. In the painterly style
+// the first order takes kPainterlyFirstOrderSoft of the soft depth too, so light turns across a cloud in
+// broad gradients instead of drawing every small lump's own shadow.
+static const float kPainterlyFirstOrderSoft = 0.4f;
+float cloudSunFirstOrderDepth(float D_sun, float D_sunSoft, AtmosphereArgs args) {
+  return args.cloudPainterly > 0.5f ? lerp(D_sun, D_sunSoft, kPainterlyFirstOrderSoft) : D_sun;
+}
 float evalCloudSunOctaves(vec4 octavePhase, vec4 octavePhase2, uint octaveCount, float octaveA,
-                          float sigma, float D_sun, float D_sunSoft) {
-  float L = octavePhase[0] * exp(-sigma * D_sun);
+                          float sigma, float D_sun, float D_sunSoft, AtmosphereArgs args) {
+  float L = octavePhase[0] * exp(-sigma * cloudSunFirstOrderDepth(D_sun, D_sunSoft, args));
   float a = octaveA;
   for (uint i = 1; i < octaveCount; ++i) {
     L += (i < 4u ? octavePhase[i] : octavePhase2[i - 4u]) * exp(-a * sigma * D_sunSoft);
@@ -192,6 +198,7 @@ float cloudShellExitKm(float altKm, float mu, float planetRadiusKm, float slabAl
 // kCloudLightMarchMaxKm, past which even the softest octave is spent.
 static const float kCloudLightMarchMaxKm = 12.0f;
 static const int   kCloudSunDetailTaps   = 4;     // evenly spaced taps at the start of the sun path
+static const int   kPainterlySunDetailTaps = 2;   // ... enough for the painterly body and its blended first order
 static const float kCloudSunDetailKm     = 0.4f;  // ... over this distance
 static const int   kCloudSunFarTaps      = 8;     // sun path past kCloudLightMarchMaxKm ...
 static const float kCloudSunFarKm        = 150.0f; // ... out to here
@@ -298,7 +305,7 @@ vec2 cloudSlabBodyDensity(vec3 p, float hf, float typeLocal, float coverageLocal
   if (slab.primary) {
     const float sdfKm = cloudBodySdfKm(p, hf, coverageLocal, args, AtmosphereCloudNvdfSdf,
                                        AtmosphereCloudNoise3DSampler);
-    return vec2(saturate(-sdfKm / max(args.nvdfProfileDepthKm, 1e-3f)) * cloudCumulusHeightDensity(hf, args.cloudThickness),
+    return vec2(cloudBodyProfile(-sdfKm, args) * cloudCumulusHeightDensity(hf, args.cloudThickness),
                 cloudSoftBodyDensity(sdfKm, hf, args));
   }
   return cloudStratiformBodyDensityFromFields(cloudStratiformFieldsForLight(p, slab, args), hf, typeLocal,
@@ -747,7 +754,7 @@ NubisCubedLighting evalNubisCubedSampleCore(
   // sun as it reaches this sample through the atmosphere.
   if (slab.primary) {
     result.direct = evalCloudSunOctaves(ctx.sunOctavePhase, ctx.sunOctavePhase2, ctx.sunOctaveCount,
-                                        args.cloudSunOctaveA, sigma, D_sun, D_sunSoft)
+                                        args.cloudSunOctaveA, sigma, D_sun, D_sunSoft, args)
                   * sunRadianceHere;
   } else {
     result.direct = evalCloudSunOctavesAbsorbing(ctx.sunOctavePhase, ctx.sunOctavePhase2, ctx.sunOctaveCount,
@@ -1156,6 +1163,7 @@ bool integrateCloudSample(float tSampleKm,
   if (refineLighting || !g_cloudHasLight) {
     float softUnused;
     float dSunSoft;
+    const int sunDetailTaps = slab.primary && args.cloudPainterly > 0.5f ? kPainterlySunDetailTaps : kCloudSunDetailTaps;
     // Light paths, marched live on the cloud body (see sampleCloudOpticalDepthLive):
     // the water overhead, for the diffused skylight, and the cloud along the sun ray. Optical
     // depths are in units of args.cloudDensity; this slab's own scale with its densityScale.
@@ -1210,7 +1218,7 @@ bool integrateCloudSample(float tSampleKm,
 #endif
       {
         dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, 0, kCloudSunDetailKm,
-                                           kCloudSunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
+                                           sunDetailTaps, kCloudSunDetailKm, 0, 0.0f, typeLocal,
                                            coverageLocal, ctx, slab, args, dSunSoft);
         const vec2 far = cloudShadowMapOpticalDepth(samplePos, ray, kCloudSunDetailKm, args);
         dSun += far.x;
@@ -1261,7 +1269,7 @@ bool integrateCloudSample(float tSampleKm,
                                                    kCloudLightMarchMaxKm, 0, 0.0f, 4, kCloudSunFarKm, typeLocal,
                                                    coverageLocal, ctx, slab, args, softUnused) * sigmaSlab;
       dSun = sampleCloudOpticalDepthLive(samplePos, ctx.sunDirYUp, deck ? 2 : 8, kCloudLightMarchMaxKm,
-                                         deck ? 2 : kCloudSunDetailTaps, kCloudSunDetailKm,
+                                         deck ? 2 : sunDetailTaps, kCloudSunDetailKm,
                                          deck ? 2 : kCloudSunFarTaps, kCloudSunFarKm, typeLocal,
                                          coverageLocal, ctx, slab, args, dSunSoft) * slab.densityScale;
       dSunSoft *= slab.densityScale;

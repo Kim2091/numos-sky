@@ -38,7 +38,6 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   }
   AtmosphereArgs args = atmosphereArgs;
   const float offsetKm = (args.cloudCoverageMean - args.nvdfNominalCoverage) * args.nvdfCoverageOffsetKm;
-  const float profileKm = max(args.nvdfProfileDepthKm, 1e-3f);
   const float dzKm = args.cloudThickness / float(CLOUD_NVDF_SIZE_Y);
 
   // Per voxel: everything below it plus half its own density, so values sit at voxel centres. The top
@@ -47,7 +46,7 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   for (uint y = 0u; y < CLOUD_NVDF_SIZE_Y; ++y) {
     const float sdfKm = cloudNvdfSdf.Load(int4(int(threadId.x), int(y), int(threadId.y), 0)).r - offsetKm;
     const float heightDensity = cloudCumulusHeightDensity((float(y) + 0.5f) / float(CLOUD_NVDF_SIZE_Y), args.cloudThickness);
-    const vec4 density = saturate(-(sdfKm + kCloudVerticalShrinkLevelsKm) / profileKm) * (heightDensity * dzKm);
+    const vec4 density = cloudBodyProfile(-(sdfKm + kCloudVerticalShrinkLevelsKm), args) * (heightDensity * dzKm);
     const bool top = y + 1u == CLOUD_NVDF_SIZE_Y;
     cloudVerticalOutput[uint3(threadId.x, y, threadId.y)] = belowKm + (top ? 1.0f : 0.5f) * density;
     belowKm += density;

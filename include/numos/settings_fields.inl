@@ -319,6 +319,8 @@ NUMOS_SETTING(int32_t, calendarYear, 2026, "rtx.atmosphere.calendarYear", 1900, 
   "The year of the date the sky is drawn for, used with Day of Year and Time of Day. The real moon's position and phase, and the stars, follow it.")
 NUMOS_SETTING(bool, cloudEnabled, true, "rtx.atmosphere.cloudEnabled", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "Draws the clouds.")
+NUMOS_SETTING(bool, cloudPainterly, true, "rtx.atmosphere.cloudPainterly", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
+  "Draws the main clouds in a soft, painterly style: dense bodies whose edges are torn into long wisps, with light that turns gradually across them. Off gives the classic clouds, with firm, billowy outlines. The other cloud settings apply to both styles. Changing it rebuilds the cloud shape field.")
 NUMOS_SETTING(float, cloudDensity, 20.0f, "rtx.atmosphere.cloudDensity", NUMOS_NO_MIN, NUMOS_NO_MAX, 0,
   "How dense and opaque the clouds are. Higher values give darker, more solid clouds.")
 NUMOS_SETTING(float, cloudAltitude, 1.3f, "rtx.atmosphere.cloudAltitude", NUMOS_NO_MIN, NUMOS_NO_MAX, NUMOS_SETTING_NO_SAVE,
