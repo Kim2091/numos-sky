@@ -166,8 +166,9 @@ namespace {
   }
 
   // The painterly cloud style (rtx.atmosphere.cloudPainterly), as multiples of the matching settings.
-  constexpr float kPainterlyProfileDepth = 6.5f;  // nvdfProfileDepthKm: the depth of the torn shell
-  constexpr float kPainterlyStormDepth = 3.0f;    // ... for storm types, which keep firmer, lumpier bodies
+  constexpr float kPainterlyProfileDepth = 5.5f;  // nvdfProfileDepthKm: the depth of the torn shell
+  constexpr float kPainterlyStormDepth = 2.5f;    // ... for storm types, which keep firmer, lumpier bodies
+  constexpr float kPainterlyBillowGain = 0.92f;    // cloudBodyBillowGain: weaker small lumps, smoother bodies
   constexpr float kPainterlyNeutral = 0.75f;      // how far cloudColor is pulled to grey
 
   float quantizeDirComponent(float v, float stepRad) {
@@ -1233,6 +1234,7 @@ AtmosphereArgs Renderer::Impl::getAtmosphereArgs() const {
     // baked for this depth, and a weather change must not re-bake it on every small move.
     const float storm = std::round(std::min(std::max((args.cloudTypeMean - 0.85f) / 0.15f, 0.0f), 1.0f) * 4.0f) * 0.25f;
     args.nvdfProfileDepthKm *= kPainterlyProfileDepth + (kPainterlyStormDepth - kPainterlyProfileDepth) * storm;
+    args.cloudBodyBillowGain *= 1.0f + (kPainterlyBillowGain - 1.0f) * (1.0f - storm);
     // Most of the cloud colour's blue taken out: it cools the warm light of a low sun.
     const float grey = (args.cloudColor.x + args.cloudColor.y + args.cloudColor.z) / 3.0f;
     args.cloudColor = vec3(args.cloudColor.x + (grey - args.cloudColor.x) * kPainterlyNeutral,

@@ -1521,7 +1521,7 @@ float cloudDeckBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float coverage
 //   tileUV, hf - the bake's periodic tile coordinate and slab height fraction.
 // Painterly style (args.cloudPainterly): growth of the body, as a share of nvdfProfileDepthKm, and how
 // far outside the undisplaced body its billows may still reach.
-static const float kPainterlyGrow = 0.45f;
+static const float kPainterlyGrow = 0.42f;
 static const float kPainterlyBillowReachKm = 0.45f;
 float cloudCumulusBodyFieldKm(vec2 tileUV, float hf, vec4 placement, float coverage,
                               AtmosphereArgs args) {
